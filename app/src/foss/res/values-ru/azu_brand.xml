@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Azu 相簿：App 名稱。新增檔案，覆蓋 main/ 的 Fossify 名稱。 -->
+<resources>
+    <string name="app_launcher_name" translatable="false">Azu 相簿</string>
+</resources>

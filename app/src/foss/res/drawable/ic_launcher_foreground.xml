@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Azu 相簿 圖示（貓臉），取代 Fossify 圖示。新增檔案，不改 main/ 原檔。 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="512" android:viewportHeight="512">
+    <path android:fillColor="#ffffff" android:fillType="evenOdd" android:pathData="M168,232 L170,136 L230,177 Q256,169 282,177 L342,136 L344,232 C352,302 310,352 256,352 C202,352 160,302 168,232 Z M202,250 a14,20 0 1,0 28,0 a14,20 0 1,0 -28,0 Z M282,250 a14,20 0 1,0 28,0 a14,20 0 1,0 -28,0 Z M244,284 L268,284 L256,298 Z"/>
+</vector>

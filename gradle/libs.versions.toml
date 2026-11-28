@@ -17,7 +17,7 @@ exif = "1.0.1"
 #Room
 room = "2.8.5"
 #Fossify
-commons = "7.1.3"
+commons = "7.1.3-azu1" # Azu 相簿：用 commons/ 裡修改過的版本，見 AZU-NOTICE.md
 #Gradle4
 gradlePlugins-agp = "9.2.1"
 #Other

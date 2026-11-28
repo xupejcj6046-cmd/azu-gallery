@@ -1,0 +1,27 @@
+# Azu 相簿：來源與授權
+
+Azu 相簿是 [Fossify Gallery](https://github.com/FossifyOrg/Gallery) 的修改版（衍生作品），不是 Fossify 官方版本，也跟 Fossify 團隊沒有關係。
+
+- 原始程式：Fossify Gallery，Copyright © Fossify 的所有貢獻者；更早的版本來自 Simple Mobile Tools（Simple Gallery）。
+- 共用程式庫：[Fossify Commons](https://github.com/FossifyOrg/Commons) 7.1.3，放在 `commons/`，Copyright © Fossify 的所有貢獻者。
+- 授權：GNU General Public License v3.0（全文見 [LICENSE](LICENSE) 與 [commons/LICENSE](commons/LICENSE)）。Azu 相簿的修改同樣以 GPL-3.0 釋出。
+
+## Azu 相簿改了哪些地方
+
+| 地方 | 改了什麼 |
+|---|---|
+| `gradle.properties`、`app/build.gradle.kts` | 套件名稱改成 `com.azucat.gallery`（程式內部的 namespace 仍是 `org.fossify.gallery`，方便合併上游） |
+| `app/src/foss/res/`（新增檔案） | App 名稱「Azu 相簿」、新圖示、`is_paid_app=true`（不跳評分／捐款視窗） |
+| `app/src/foss/AndroidManifest.xml`（新增） | 19 個圖示顏色入口改用 `com.azucat.gallery` 開頭的名稱 |
+| `gradle/libs.versions.toml` | Commons 版本改成 `7.1.3-azu1`（`commons/` 裡的修改版） |
+| `commons/`（第 2 個 commit 是原版，之後才是修改） | 把 `com.azucat.` 當成正式版（不跳「假冒版」警告、不跳過 SD 卡授權、不鎖主題顏色）；付費版不顯示關於頁的捐款連結 |
+
+## 怎麼編譯
+
+在 `D:\相簿App` 用 PowerShell 執行：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\azu-build.ps1
+```
+
+加上 `-Debug` 是測試版。`-ExecutionPolicy Bypass` 只對這一次執行有效，不會改系統設定。腳本說明寫在檔案開頭。
