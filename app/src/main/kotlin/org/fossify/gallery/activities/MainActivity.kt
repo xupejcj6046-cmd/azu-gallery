@@ -78,6 +78,7 @@ import org.fossify.commons.views.MyGridLayoutManager
 import org.fossify.commons.views.MyRecyclerView
 import org.fossify.gallery.BuildConfig
 import org.fossify.gallery.R
+import org.fossify.gallery.azu.AzuPinchColumns
 import org.fossify.gallery.adapters.DirectoryAdapter
 import org.fossify.gallery.databases.GalleryDatabase
 import org.fossify.gallery.databinding.ActivityMainBinding
@@ -186,6 +187,7 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
     private var mLastMediaHandler = Handler()
     private var mTempShowHiddenHandler = Handler()
     private var mZoomListener: MyRecyclerView.MyZoomListener? = null
+    private var azuPinch: AzuPinchColumns? = null // Azu 相簿
     private var mLastMediaFetcher: MediaFetcher? = null
     private var mDirs = ArrayList<Directory>()
     private var mDirsIgnoringSearch = ArrayList<Directory>()
@@ -898,6 +900,26 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
         } else {
             mZoomListener = null
         }
+        // Azu 相簿：改用跟著手指走、有動畫的雙指縮放，取代上面一次跳一格的做法
+        if (azuPinch == null) {
+            azuPinch = AzuPinchColumns(
+                recycler = binding.directoriesGrid,
+                maxColumns = MAX_COLUMN_COUNT,
+                applyColumns = { columns ->
+                    config.dirColumnCnt = columns
+                    (binding.directoriesGrid.layoutManager as MyGridLayoutManager).spanCount = columns
+                    refreshMenuItems()
+                },
+                onSettled = { start, end ->
+                    getRecyclerAdapter()?.apply {
+                        finishActMode()
+                        if (end < start) notifyItemRangeChanged(0, dirs.size, "azu_resize")
+                    }
+                }
+            )
+        }
+        azuPinch?.enabled = mZoomListener != null
+        mZoomListener = null
     }
 
     private fun createNewFolder() {

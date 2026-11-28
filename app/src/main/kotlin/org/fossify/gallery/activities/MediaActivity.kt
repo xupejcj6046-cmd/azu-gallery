@@ -56,6 +56,7 @@ import org.fossify.commons.models.RadioItem
 import org.fossify.commons.views.MyGridLayoutManager
 import org.fossify.commons.views.MyRecyclerView
 import org.fossify.gallery.R
+import org.fossify.gallery.azu.AzuPinchColumns
 import org.fossify.gallery.adapters.MediaAdapter
 import org.fossify.gallery.asynctasks.GetMediaAsynctask
 import org.fossify.gallery.databases.GalleryDatabase
@@ -136,6 +137,7 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
     private var mTempShowHiddenHandler = Handler()
     private var mCurrAsyncTask: GetMediaAsynctask? = null
     private var mZoomListener: MyRecyclerView.MyZoomListener? = null
+    private var azuPinch: AzuPinchColumns? = null // Azu 相簿
 
     private var mStoredAnimateGifs = true
     private var mStoredCropThumbnails = true
@@ -883,6 +885,28 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
         } else {
             mZoomListener = null
         }
+        // Azu 相簿：改用跟著手指走、有動畫的雙指縮放，取代上面一次跳一格的做法
+        if (azuPinch == null) {
+            azuPinch = AzuPinchColumns(
+                recycler = binding.mediaGrid,
+                maxColumns = MAX_COLUMN_COUNT,
+                applyColumns = { columns ->
+                    config.mediaColumnCnt = columns
+                    (binding.mediaGrid.layoutManager as MyGridLayoutManager).spanCount = columns
+                    handleGridSpacing()
+                    refreshMenuItems()
+                },
+                onSettled = { start, end ->
+                    getMediaAdapter()?.apply {
+                        finishActMode()
+                        // 格子變大才需要重新載入縮圖（不然會糊）；帶 payload 避免閃爍的換頁動畫
+                        if (end < start) notifyItemRangeChanged(0, media.size, "azu_resize")
+                    }
+                }
+            )
+        }
+        azuPinch?.enabled = mZoomListener != null
+        mZoomListener = null
     }
 
     private fun changeColumnCount() {
