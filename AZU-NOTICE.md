@@ -16,7 +16,7 @@ Azu 相簿是 [Fossify Gallery](https://github.com/FossifyOrg/Gallery) 的修改
 | `gradle/libs.versions.toml` | Commons 版本改成 `7.1.3-azu1`（`commons/` 裡的修改版） |
 | `commons/`（第 2 個 commit 是原版，之後才是修改） | 把 `com.azucat.` 當成正式版（不跳「假冒版」警告、不跳過 SD 卡授權、不鎖主題顏色）；付費版不顯示關於頁的捐款連結；改名時不刪原檔、不蓋掉同名檔 |
 | `app/src/main/kotlin/org/fossify/gallery/azu/`（新增） | 看本模式、自然排序、搬移／隱藏前的確認、有動畫的雙指縮放欄位數、指定用哪個 App 開影片 |
-| 原檔裡標了 `Azu 相簿` 的幾行 | 選單入口、刪除／搬移確認、「跳過回收桶」不記住、隱藏失敗不改資料庫、「僅媒體」記住、影片預設用內建播放器 |
+| 原檔裡標了 `Azu 相簿` 的幾行 | 選單入口、刪除／搬移確認、「跳過回收桶」不記住、隱藏失敗不改資料庫、「僅媒體」記住、影片預設用內建播放器、影片讀檔錯誤時自動重試 |
 | `app/src/foss/res/values-zh-rTW/azu_zh_tw_fixes.xml`（新增） | 繁中改成台灣用語、App 名稱 |
 | `README.md` 開頭、`gradle.properties` 版本名稱 | 說明這是修改版；版本名稱 `1.14.3-azuN`、versionCode 從 51 開始自己往上加 |
 | `.github/dependabot.yml`（刪除） | 避免自動開一堆更新請求 |

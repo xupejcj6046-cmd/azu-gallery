@@ -116,6 +116,7 @@ class VideoFragment : ViewPagerFragment(), TextureView.SurfaceTextureListener,
     private var mDuration = 0L
     private var mPositionWhenInit = 0L
     private var mPositionAtPause = 0L
+    private var azuRetriedAfterError = false // Azu 相簿：讀檔錯誤時已經自動重試過
     var mIsPlaying = false
 
     private var mExoPlayer: ExoPlayer? = null
@@ -493,7 +494,10 @@ class VideoFragment : ViewPagerFragment(), TextureView.SurfaceTextureListener,
             return
         }
 
-        val factory = DataSource.Factory { fileDataSource }
+        // Azu 相簿：每次讀檔都給一個新的讀檔物件。上游一直重用同一個（已經關掉的）物件，
+        // 播完從頭重播、要重新打開檔案時，有些手機會出現「Source error」。
+        val appContext = requireContext().applicationContext
+        val factory = DataSource.Factory { if (isContentUri) ContentDataSource(appContext) else FileDataSource() }
         val mediaSource: MediaSource = ProgressiveMediaSource.Factory(factory)
             .createMediaSource(MediaItem.fromUri(fileDataSource.uri!!))
 
@@ -568,6 +572,8 @@ class VideoFragment : ViewPagerFragment(), TextureView.SurfaceTextureListener,
             }
 
             override fun onPlayerErrorChanged(error: PlaybackException?) {
+                // Azu 相簿：讀檔錯誤（像播完重播時重開檔案失敗）先自動重建播放器重試一次
+                if (error != null && azuRecoverFromSourceError(error)) return
                 binding.errorMessageHolder.errorMessage.apply {
                     if (error != null) {
                         binding.videoPreview.beGone()
@@ -771,6 +777,8 @@ class VideoFragment : ViewPagerFragment(), TextureView.SurfaceTextureListener,
             return
         }
 
+        azuRetriedAfterError = false // Azu 相簿：使用者每按一次播放，讀檔出錯時可以再自動重試一次
+
         if (mIsPlaying) {
             pauseVideo()
         } else {
@@ -797,6 +805,8 @@ class VideoFragment : ViewPagerFragment(), TextureView.SurfaceTextureListener,
 
     fun playVideo() {
         if (mExoPlayer == null) {
+            // Azu 相簿：出錯後播放器已釋放，按播放就重建，並把錯誤訊息收起來
+            if (mWasVideoStarted) binding.errorMessageHolder.errorMessage.beGone()
             initExoPlayer()
             return
         }
@@ -932,6 +942,37 @@ class VideoFragment : ViewPagerFragment(), TextureView.SurfaceTextureListener,
             mSeekBar.progress = 0
             mTimerHandler.removeCallbacksAndMessages(null)
         }
+    }
+
+    /**
+     * Azu 相簿：讀檔類錯誤時，釋放播放器、從原位置（播完的話從頭）重建一次。
+     * 已經重試過還是失敗，就釋放播放器並顯示錯誤；之後按播放鍵會再重建，不會卡住。
+     */
+    private fun azuRecoverFromSourceError(error: PlaybackException): Boolean {
+        val isSourceError = error.errorCode in 2000..2999
+        if (!isSourceError || !isAdded) return false
+        val player = mExoPlayer ?: return false
+        val duration = player.duration
+        val position = player.currentPosition
+        val restartFrom = if (duration > 0 && position >= duration - 500) 0L else position
+        val retry = !azuRetriedAfterError
+        azuRetriedAfterError = true
+        mView.post {
+            if (!isAdded) return@post
+            releaseExoPlayer()
+            mPositionAtPause = restartFrom
+            mPositionWhenInit = 0
+            if (retry) {
+                mIsPlaying = false // 讓 videoPrepared() 重新開始播放
+                // 先顯示「播放」；重建成功、開始播放時會自己換回「暫停」
+                mPlayPauseButton.setImageResource(org.fossify.commons.R.drawable.ic_play_outline_vector)
+                initExoPlayer()
+            } else {
+                mIsPlaying = false
+                mPlayPauseButton.setImageResource(org.fossify.commons.R.drawable.ic_play_outline_vector)
+            }
+        }
+        return retry
     }
 
     private fun releaseExoPlayer() {
