@@ -36,6 +36,7 @@ import java.io.File
  * - 捲動模式：圖片由上往下接成一長條（適合條漫）。
  * - 翻頁模式：一次一頁，可以設成「右翻左」（日漫）或「左翻右」。
  * - 每個資料夾各自記住：看到第幾頁、用哪個模式、翻頁方向。
+ * - 翻頁模式可以雙指放大、點兩下放大（AzuPageZoom）。
  */
 class ComicReaderActivity : SimpleActivity() {
 
@@ -59,6 +60,7 @@ class ComicReaderActivity : SimpleActivity() {
     private var rightToLeft = true
     private var currentPage = 0
     private var snapHelper: PagerSnapHelper? = null
+    private var pageZoom: AzuPageZoom? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -91,6 +93,7 @@ class ComicReaderActivity : SimpleActivity() {
 
         setupEdgeToEdge(padTopSystem = listOf(binding.comicTopBar), padBottomSystem = listOf(binding.comicPageNumber))
         setupTapHandling()
+        pageZoom = AzuPageZoom(binding.comicList, isEnabled = { !scrollMode }, onZoomEnd = ::snapToCurrentPage)
         setupList()
     }
 
@@ -103,6 +106,7 @@ class ComicReaderActivity : SimpleActivity() {
 
     private fun setupList() {
         val list = binding.comicList
+        pageZoom?.reset()
         snapHelper?.attachToRecyclerView(null)
         snapHelper = null
 
@@ -138,8 +142,20 @@ class ComicReaderActivity : SimpleActivity() {
             snapHelper?.findSnapView(manager)?.let { manager.getPosition(it) } ?: RecyclerView.NO_POSITION
         }
         if (position != RecyclerView.NO_POSITION && position != currentPage) {
+            pageZoom?.reset()
             currentPage = position
             updatePageNumber()
+        }
+    }
+
+    /** 縮放結束後，列表如果停在兩頁中間，就對齊到最近的一頁 */
+    private fun snapToCurrentPage() {
+        val helper = snapHelper ?: return
+        val manager = binding.comicList.layoutManager ?: return
+        val view = helper.findSnapView(manager) ?: return
+        val distance = helper.calculateDistanceToFinalSnap(manager, view) ?: return
+        if (distance[0] != 0 || distance[1] != 0) {
+            binding.comicList.smoothScrollBy(distance[0], distance[1])
         }
     }
 
@@ -149,6 +165,7 @@ class ComicReaderActivity : SimpleActivity() {
 
     private fun goToPage(page: Int) {
         if (page !in pages.indices) return
+        pageZoom?.reset()
         currentPage = page
         binding.comicList.smoothScrollToPosition(page)
         updatePageNumber()
@@ -200,6 +217,7 @@ class ComicReaderActivity : SimpleActivity() {
         override fun onBindViewHolder(holder: Holder, position: Int) {
             val image = holder.image
             val file = pages[position]
+            pageZoom?.ensureNormal(image)
             if (scrollMode) {
                 image.layoutParams = RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
                 image.adjustViewBounds = true
@@ -229,7 +247,14 @@ class ComicReaderActivity : SimpleActivity() {
                 image.adjustViewBounds = false
                 image.minimumHeight = 0
                 image.scaleType = ImageView.ScaleType.FIT_CENTER
-                Glide.with(image).load(file).fitCenter().into(image)
+                // 載入到螢幕的兩倍大（不超過原圖），放大時才不會糊
+                val metrics = resources.displayMetrics
+                Glide.with(image)
+                    .load(file)
+                    .override(metrics.widthPixels * 2, metrics.heightPixels * 2)
+                    .downsample(DownsampleStrategy.CENTER_INSIDE)
+                    .dontTransform()
+                    .into(image)
             }
         }
 

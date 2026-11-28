@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Azu 相簿：分支版用的設定，預設空白＝維持 Fossify 原本的行為。
+  App 覆蓋 azu_repo_url 後，「關於」頁的 GitHub、已知問題、邀請、隱私權政策都改指向這個網址，
+  並隱藏 Fossify 的 Reddit、Telegram 和客服信箱。
+-->
+<resources>
+    <string name="azu_repo_url" translatable="false" />
+</resources>

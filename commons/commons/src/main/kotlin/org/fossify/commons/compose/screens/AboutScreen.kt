@@ -141,6 +141,7 @@ internal fun AboutSection(
     onFAQClick: () -> Unit,
     onKnownIssuesClick: () -> Unit,
     onEmailClick: () -> Unit,
+    showEmail: Boolean = true, // Azu 相簿：分支版不顯示 Fossify 的客服信箱
 ) {
     SettingsGroup(title = {
         SettingsTitleTextComponent(
@@ -164,11 +165,13 @@ internal fun AboutSection(
             )
         }
 
-        TwoLinerTextItem(
-            click = onEmailClick,
-            text = stringResource(id = R.string.my_email),
-            icon = R.drawable.ic_contact_support_outline_vector
-        )
+        if (showEmail) {
+            TwoLinerTextItem(
+                click = onEmailClick,
+                text = stringResource(id = R.string.my_email),
+                icon = R.drawable.ic_contact_support_outline_vector
+            )
+        }
         SettingsHorizontalDivider()
     }
 }
@@ -178,6 +181,7 @@ internal fun SocialSection(
     onGithubClick: () -> Unit,
     onRedditClick: () -> Unit,
     onTelegramClick: () -> Unit,
+    showFossifyCommunity: Boolean = true, // Azu 相簿：分支版不顯示 Fossify 的 Reddit、Telegram
 ) {
     SettingsGroup(title = {
         SettingsTitleTextComponent(
@@ -191,16 +195,18 @@ internal fun SocialSection(
             icon = R.drawable.ic_github_vector,
             tint = SimpleTheme.colorScheme.onSurface
         )
-        SocialText(
-            click = onRedditClick,
-            text = stringResource(id = R.string.reddit),
-            icon = R.drawable.ic_reddit_vector,
-        )
-        SocialText(
-            click = onTelegramClick,
-            text = stringResource(id = R.string.telegram),
-            icon = R.drawable.ic_telegram_vector,
-        )
+        if (showFossifyCommunity) {
+            SocialText(
+                click = onRedditClick,
+                text = stringResource(id = R.string.reddit),
+                icon = R.drawable.ic_reddit_vector,
+            )
+            SocialText(
+                click = onTelegramClick,
+                text = stringResource(id = R.string.telegram),
+                icon = R.drawable.ic_telegram_vector,
+            )
+        }
         SettingsHorizontalDivider()
     }
 }

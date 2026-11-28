@@ -51,6 +51,10 @@ import org.fossify.commons.models.FAQItem
 class AboutActivity : BaseComposeActivity() {
     private val appName get() = intent.getStringExtra(APP_NAME) ?: ""
 
+    // Azu 相簿：分支版的專案網址（res 的 azu_repo_url），空白就是 Fossify 原版
+    private val azuRepoUrl get() = getString(R.string.azu_repo_url).trimEnd('/')
+    private val isAzuFork get() = azuRepoUrl.isNotEmpty()
+
     private var firstVersionClickTS = 0L
     private var clicksSinceFirstClick = 0
 
@@ -93,6 +97,7 @@ class AboutActivity : BaseComposeActivity() {
                             AboutSection(
                                 setupFAQ = setupFAQ,
                                 setupKnownIssues = showGithubRelations,
+                                showEmail = !isAzuFork,
                                 onFAQClick = ::launchFAQActivity,
                                 onKnownIssuesClick = ::launchIssueTracker,
                                 onEmailClick = {
@@ -105,7 +110,8 @@ class AboutActivity : BaseComposeActivity() {
                         SocialSection(
                             onGithubClick = ::onGithubClick,
                             onRedditClick = ::onRedditClick,
-                            onTelegramClick = ::onTelegramClick
+                            onTelegramClick = ::onTelegramClick,
+                            showFossifyCommunity = !isAzuFork
                         )
                     }
                 ) {
@@ -125,6 +131,7 @@ class AboutActivity : BaseComposeActivity() {
     }
 
     private fun getGithubUrl(): String {
+        if (isAzuFork) return azuRepoUrl
         return "https://github.com/FossifyOrg/${intent.getStringExtra(APP_REPOSITORY_NAME)}"
     }
 
@@ -192,6 +199,10 @@ class AboutActivity : BaseComposeActivity() {
     }
 
     private fun launchIssueTracker() {
+        if (isAzuFork) {
+            launchViewIntent("$azuRepoUrl/issues")
+            return
+        }
         launchViewIntent(
             "${getGithubUrl()}/issues?q=is:open+is:issue+label:bug"
         )
@@ -269,6 +280,10 @@ class AboutActivity : BaseComposeActivity() {
     }
 
     private fun onGithubClick() {
+        if (isAzuFork) {
+            launchViewIntent(azuRepoUrl)
+            return
+        }
         launchViewIntent("https://github.com/FossifyOrg")
     }
 
@@ -282,6 +297,10 @@ class AboutActivity : BaseComposeActivity() {
     }
 
     private fun onPrivacyPolicyClick() {
+        if (isAzuFork) {
+            launchViewIntent("$azuRepoUrl/blob/main/PRIVACY.md")
+            return
+        }
         val appId = baseConfig.appId.removeSuffix(".debug")
             .removePrefix("org.fossify.")
         val url = "https://www.fossify.org/policy/$appId"

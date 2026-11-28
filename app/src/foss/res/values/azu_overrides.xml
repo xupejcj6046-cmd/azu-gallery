@@ -3,7 +3,9 @@
   Azu 相簿：覆蓋 Fossify Commons 的設定。新增檔案，不改原檔。
   is_paid_app=true 會讓 Commons 的 showAutomaticSupportPromptIfEligible() 直接結束，
   也就是不跳「評分」「捐款」視窗；commons/ 裡的 AboutActivity 也用它隱藏「關於」頁的捐款連結。
+  azu_repo_url：「關於」頁的 GitHub、已知問題、邀請、隱私權政策改指向 Azu 相簿的專案頁。
 -->
 <resources>
     <bool name="is_paid_app">true</bool>
+    <string name="azu_repo_url" translatable="false">https://github.com/xupejcj6046-cmd/azu-gallery</string>
 </resources>
