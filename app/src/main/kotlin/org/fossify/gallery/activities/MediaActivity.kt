@@ -57,6 +57,8 @@ import org.fossify.commons.views.MyGridLayoutManager
 import org.fossify.commons.views.MyRecyclerView
 import org.fossify.gallery.R
 import org.fossify.gallery.azu.AzuPinchColumns
+import org.fossify.gallery.azu.VIDEO_PLAYER_AZU_APP
+import org.fossify.gallery.azu.azuOpenVideoWithApp
 import org.fossify.gallery.adapters.MediaAdapter
 import org.fossify.gallery.asynctasks.GetMediaAsynctask
 import org.fossify.gallery.databases.GalleryDatabase
@@ -999,6 +1001,7 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
 
             when (config.videoPlayerType) {
                 VIDEO_PLAYER_SYSTEM -> openSystemDefaultPlayer(path)
+                VIDEO_PLAYER_AZU_APP -> azuOpenVideoWithApp(path) // Azu 相簿：指定的影片 App
                 VIDEO_PLAYER_APP -> if (config.gestureVideoPlayer) launchGesturePlayer(path) else openInViewPager(path)
                 else -> openInViewPager(path) // unreachable by design
             }

@@ -8,6 +8,14 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
+    <!-- Azu 相簿：設定裡「用指定的 App 開影片」要列出手機上能播影片的 App（Android 11 起要先宣告） -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:mimeType="video/*" />
+        </intent>
+    </queries>
+
     <application>
         <!-- Azu 相簿：看本模式 -->
         <activity

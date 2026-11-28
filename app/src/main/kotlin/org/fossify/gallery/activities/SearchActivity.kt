@@ -20,6 +20,8 @@ import org.fossify.gallery.helpers.GridSpacingItemDecoration
 import org.fossify.gallery.helpers.MediaFetcher
 import org.fossify.gallery.helpers.PATH
 import org.fossify.gallery.helpers.SHOW_ALL
+import org.fossify.gallery.azu.VIDEO_PLAYER_AZU_APP
+import org.fossify.gallery.azu.azuOpenVideoWithApp
 import org.fossify.gallery.helpers.VIDEO_PLAYER_APP
 import org.fossify.gallery.helpers.VIDEO_PLAYER_SYSTEM
 import org.fossify.gallery.interfaces.MediaOperationsListener
@@ -167,6 +169,7 @@ class SearchActivity : SimpleActivity(), MediaOperationsListener {
 
         when (config.videoPlayerType) {
             VIDEO_PLAYER_SYSTEM -> openPath(path = path, forceChooser = false)
+            VIDEO_PLAYER_AZU_APP -> azuOpenVideoWithApp(path) // Azu 相簿：指定的影片 App
             VIDEO_PLAYER_APP -> if (config.gestureVideoPlayer) launchGesturePlayer(path) else openInViewPager(path)
             else -> openInViewPager(path) // unreachable by design
         }

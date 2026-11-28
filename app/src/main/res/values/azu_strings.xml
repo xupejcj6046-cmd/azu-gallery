@@ -11,4 +11,9 @@
     <string name="azu_confirm_move_items">Move %d items?</string>
     <string name="azu_confirm_move_folders">Move all photos in %d folder(s)?</string>
     <string name="azu_hide_warning">Hidden items will not show up in this gallery or in other apps, but the files stay on your phone.\n\nTo see them again, use \"Temporarily show hidden\" in the menu.\n\nBefore switching phones or reinstalling the app, unhide them first so you don\'t think they are lost.</string>
+    <string name="azu_open_in_chosen_app">Open in an app of your choice…</string>
+    <string name="azu_open_with_app">Open with %s</string>
+    <string name="azu_pick_video_app">Open videos with</string>
+    <string name="azu_no_video_apps">No other video apps found</string>
+    <string name="azu_video_app_missing">The chosen video app is not available, please pick again</string>
 </resources>

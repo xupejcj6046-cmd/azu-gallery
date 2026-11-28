@@ -13,6 +13,9 @@ import org.fossify.commons.extensions.*
 import org.fossify.commons.helpers.*
 import org.fossify.commons.models.RadioItem
 import org.fossify.gallery.R
+import org.fossify.gallery.azu.VIDEO_PLAYER_AZU_APP
+import org.fossify.gallery.azu.azuPickVideoApp
+import org.fossify.gallery.azu.azuVideoAppLabel
 import org.fossify.gallery.databinding.ActivitySettingsBinding
 import org.fossify.gallery.dialogs.*
 import org.fossify.gallery.extensions.*
@@ -305,6 +308,7 @@ class SettingsActivity : SimpleActivity() {
         binding.settingsOnVideoTapHolder.setOnClickListener {
             val items = arrayListOf(
                 RadioItem(VIDEO_PLAYER_APP, getString(R.string.open_in_app_player)),
+                RadioItem(VIDEO_PLAYER_AZU_APP, getString(R.string.azu_open_in_chosen_app)), // Azu 相簿
                 RadioItem(VIDEO_PLAYER_SYSTEM, getString(R.string.open_system_default_player))
             )
 
@@ -313,13 +317,29 @@ class SettingsActivity : SimpleActivity() {
                 items = items,
                 checkedItemId = config.videoPlayerType
             ) {
-                config.videoPlayerType = it as Int
-                binding.settingsOnVideoTap.text = getVideoPlayerTypeText()
+                // Azu 相簿：選「指定的 App」時，先挑一個 App 才存
+                if (it == VIDEO_PLAYER_AZU_APP) {
+                    azuPickVideoApp {
+                        config.videoPlayerType = VIDEO_PLAYER_AZU_APP
+                        binding.settingsOnVideoTap.text = getVideoPlayerTypeText()
+                    }
+                } else {
+                    config.videoPlayerType = it as Int
+                    binding.settingsOnVideoTap.text = getVideoPlayerTypeText()
+                }
             }
         }
     }
 
-    private fun getVideoPlayerTypeText() = getString(
+    private fun getVideoPlayerTypeText(): String {
+        // Azu 相簿：顯示指定的 App 名稱
+        if (config.videoPlayerType == VIDEO_PLAYER_AZU_APP) {
+            return getString(R.string.azu_open_with_app, azuVideoAppLabel() ?: "?")
+        }
+        return getVideoPlayerTypeTextUpstream()
+    }
+
+    private fun getVideoPlayerTypeTextUpstream() = getString(
         when (config.videoPlayerType) {
             VIDEO_PLAYER_APP -> R.string.open_in_app_player
             else -> R.string.open_system_default_player

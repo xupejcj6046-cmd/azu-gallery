@@ -10,4 +10,9 @@
     <string name="azu_confirm_move_items">確定要搬移 %d 個項目嗎？</string>
     <string name="azu_confirm_move_folders">確定要搬移 %d 個資料夾裡的所有照片嗎？</string>
     <string name="azu_hide_warning">隱藏後，這些項目不會出現在相簿和其他 App 裡，但檔案還在手機上。\n\n想再看到它們，請用選單裡的「暫時顯示隱藏項目」。\n\n換手機或重新安裝 App 之前，請先解除隱藏，免得以為照片不見了。</string>
+    <string name="azu_open_in_chosen_app">用指定的 App 開啟…</string>
+    <string name="azu_open_with_app">用「%s」開啟</string>
+    <string name="azu_pick_video_app">要用哪個 App 開影片？</string>
+    <string name="azu_no_video_apps">手機上找不到其他能播影片的 App</string>
+    <string name="azu_video_app_missing">找不到你指定的影片 App，請重新選一次</string>
 </resources>
