@@ -1,61 +1,151 @@
 <?xml version="1.0" encoding="utf-8"?>
-<androidx.constraintlayout.widget.ConstraintLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<!-- Azu 相簿：畫圖工具列改成兩排（上排選工具，下排粗細、顏色、復原、重做） -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     xmlns:tools="http://schemas.android.com/tools"
     android:id="@+id/bottom_editor_draw_actions_wrapper"
     android:layout_width="match_parent"
-    android:layout_height="@dimen/bottom_actions_height"
-    android:layout_alignParentBottom="true">
+    android:layout_height="wrap_content"
+    android:orientation="vertical">
 
-    <org.fossify.commons.views.MySeekBar
-        android:id="@+id/bottom_draw_width"
-        android:layout_width="0dp"
-        android:layout_height="0dp"
-        android:layout_marginLeft="@dimen/activity_margin"
-        android:layout_marginRight="@dimen/activity_margin"
-        android:max="100"
-        android:progress="50"
-        app:layout_constraintBottom_toBottomOf="@id/bottom_draw_color"
-        app:layout_constraintLeft_toLeftOf="parent"
-        app:layout_constraintRight_toLeftOf="@+id/bottom_draw_color"
-        app:layout_constraintTop_toTopOf="@+id/bottom_draw_color" />
+    <HorizontalScrollView
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="center_horizontal"
+        android:scrollbars="none">
 
-    <ImageView
-        android:id="@+id/bottom_draw_color_clickable"
-        android:layout_width="@dimen/bottom_editor_color_picker_size"
-        android:layout_height="@dimen/bottom_editor_color_picker_size"
-        android:layout_marginEnd="@dimen/small_margin"
-        android:background="?attr/selectableItemBackgroundBorderless"
-        android:contentDescription="@string/change_color"
-        app:layout_constraintBottom_toBottomOf="parent"
-        app:layout_constraintRight_toLeftOf="@+id/bottom_draw_undo"
-        app:layout_constraintTop_toTopOf="parent" />
+        <LinearLayout
+            android:id="@+id/azu_draw_tools"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:paddingStart="@dimen/small_margin"
+            android:paddingEnd="@dimen/small_margin">
 
-    <ImageView
-        android:id="@+id/bottom_draw_color"
-        android:layout_width="@dimen/bottom_editor_color_picker_size"
-        android:layout_height="@dimen/bottom_editor_color_picker_size"
-        android:layout_marginEnd="@dimen/small_margin"
-        android:clickable="false"
-        android:contentDescription="@null"
-        android:padding="@dimen/small_margin"
-        app:layout_constraintBottom_toBottomOf="parent"
-        app:layout_constraintRight_toLeftOf="@+id/bottom_draw_undo"
-        app:layout_constraintTop_toTopOf="parent"
-        tools:src="@drawable/circle_background" />
+            <ImageView
+                android:id="@+id/azu_tool_pen"
+                style="@style/AzuEditorToolButton"
+                android:contentDescription="@string/azu_tool_pen"
+                android:src="@drawable/ic_draw_vector" />
 
-    <ImageView
-        android:id="@+id/bottom_draw_undo"
-        android:layout_width="@dimen/bottom_editor_color_picker_size"
-        android:layout_height="@dimen/bottom_editor_color_picker_size"
-        android:layout_marginEnd="@dimen/normal_margin"
-        android:background="?attr/selectableItemBackgroundBorderless"
-        android:clickable="false"
-        android:contentDescription="@string/undo"
-        android:padding="@dimen/medium_margin"
-        android:src="@drawable/ic_undo_vector"
-        app:layout_constraintBottom_toBottomOf="parent"
-        app:layout_constraintRight_toRightOf="parent"
-        app:layout_constraintTop_toTopOf="parent" />
+            <ImageView
+                android:id="@+id/azu_tool_line"
+                style="@style/AzuEditorToolButton"
+                android:contentDescription="@string/azu_tool_line"
+                android:src="@drawable/azu_ic_line" />
 
-</androidx.constraintlayout.widget.ConstraintLayout>
+            <ImageView
+                android:id="@+id/azu_tool_arrow"
+                style="@style/AzuEditorToolButton"
+                android:contentDescription="@string/azu_tool_arrow"
+                android:src="@drawable/azu_ic_arrow" />
+
+            <ImageView
+                android:id="@+id/azu_tool_rect"
+                style="@style/AzuEditorToolButton"
+                android:contentDescription="@string/azu_tool_rect"
+                android:src="@drawable/azu_ic_rect" />
+
+            <ImageView
+                android:id="@+id/azu_tool_oval"
+                style="@style/AzuEditorToolButton"
+                android:contentDescription="@string/azu_tool_oval"
+                android:src="@drawable/azu_ic_oval" />
+
+            <ImageView
+                android:id="@+id/azu_tool_mosaic"
+                style="@style/AzuEditorToolButton"
+                android:contentDescription="@string/azu_tool_mosaic"
+                android:src="@drawable/azu_ic_mosaic" />
+
+            <ImageView
+                android:id="@+id/azu_tool_text"
+                style="@style/AzuEditorToolButton"
+                android:contentDescription="@string/azu_tool_text"
+                android:src="@drawable/azu_ic_text" />
+
+            <View
+                android:layout_width="1dp"
+                android:layout_height="28dp"
+                android:layout_gravity="center_vertical"
+                android:layout_marginStart="@dimen/small_margin"
+                android:layout_marginEnd="@dimen/small_margin"
+                android:background="#66FFFFFF" />
+
+            <ImageView
+                android:id="@+id/azu_tool_fill"
+                style="@style/AzuEditorToolButton"
+                android:contentDescription="@string/azu_tool_fill"
+                android:src="@drawable/azu_ic_fill_off" />
+
+        </LinearLayout>
+    </HorizontalScrollView>
+
+    <androidx.constraintlayout.widget.ConstraintLayout
+        android:layout_width="match_parent"
+        android:layout_height="@dimen/bottom_actions_height">
+
+        <org.fossify.commons.views.MySeekBar
+            android:id="@+id/bottom_draw_width"
+            android:layout_width="0dp"
+            android:layout_height="0dp"
+            android:layout_marginLeft="@dimen/activity_margin"
+            android:layout_marginRight="@dimen/activity_margin"
+            android:max="100"
+            android:progress="50"
+            app:layout_constraintBottom_toBottomOf="@id/bottom_draw_color"
+            app:layout_constraintLeft_toLeftOf="parent"
+            app:layout_constraintRight_toLeftOf="@+id/bottom_draw_color"
+            app:layout_constraintTop_toTopOf="@+id/bottom_draw_color" />
+
+        <ImageView
+            android:id="@+id/bottom_draw_color_clickable"
+            android:layout_width="@dimen/bottom_editor_color_picker_size"
+            android:layout_height="@dimen/bottom_editor_color_picker_size"
+            android:layout_marginEnd="@dimen/small_margin"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/change_color"
+            app:layout_constraintBottom_toBottomOf="parent"
+            app:layout_constraintRight_toLeftOf="@+id/bottom_draw_undo"
+            app:layout_constraintTop_toTopOf="parent" />
+
+        <ImageView
+            android:id="@+id/bottom_draw_color"
+            android:layout_width="@dimen/bottom_editor_color_picker_size"
+            android:layout_height="@dimen/bottom_editor_color_picker_size"
+            android:layout_marginEnd="@dimen/small_margin"
+            android:clickable="false"
+            android:contentDescription="@null"
+            android:padding="@dimen/small_margin"
+            app:layout_constraintBottom_toBottomOf="parent"
+            app:layout_constraintRight_toLeftOf="@+id/bottom_draw_undo"
+            app:layout_constraintTop_toTopOf="parent"
+            tools:src="@drawable/circle_background" />
+
+        <ImageView
+            android:id="@+id/bottom_draw_undo"
+            android:layout_width="@dimen/bottom_editor_color_picker_size"
+            android:layout_height="@dimen/bottom_editor_color_picker_size"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/undo"
+            android:padding="@dimen/medium_margin"
+            android:src="@drawable/ic_undo_vector"
+            app:layout_constraintBottom_toBottomOf="parent"
+            app:layout_constraintRight_toLeftOf="@+id/azu_draw_redo"
+            app:layout_constraintTop_toTopOf="parent" />
+
+        <ImageView
+            android:id="@+id/azu_draw_redo"
+            android:layout_width="@dimen/bottom_editor_color_picker_size"
+            android:layout_height="@dimen/bottom_editor_color_picker_size"
+            android:layout_marginEnd="@dimen/normal_margin"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/redo"
+            android:padding="@dimen/medium_margin"
+            android:src="@drawable/azu_ic_redo"
+            app:layout_constraintBottom_toBottomOf="parent"
+            app:layout_constraintRight_toRightOf="parent"
+            app:layout_constraintTop_toTopOf="parent" />
+
+    </androidx.constraintlayout.widget.ConstraintLayout>
+</LinearLayout>

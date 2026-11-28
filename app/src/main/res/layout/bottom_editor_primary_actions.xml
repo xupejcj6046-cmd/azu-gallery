@@ -15,7 +15,7 @@
         android:padding="@dimen/normal_margin"
         android:src="@drawable/ic_photo_filter_vector"
         app:layout_constraintBottom_toBottomOf="parent"
-        app:layout_constraintEnd_toStartOf="@+id/bottom_primary_crop_rotate"
+        app:layout_constraintEnd_toStartOf="@+id/azu_primary_adjust"
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintTop_toTopOf="parent" />
 
@@ -28,8 +28,8 @@
         android:padding="@dimen/normal_margin"
         android:src="@drawable/ic_crop_rotate_vector"
         app:layout_constraintBottom_toBottomOf="parent"
-        app:layout_constraintEnd_toStartOf="@+id/bottom_primary_draw"
-        app:layout_constraintStart_toEndOf="@+id/bottom_primary_filter"
+        app:layout_constraintEnd_toStartOf="@+id/azu_primary_geometry"
+        app:layout_constraintStart_toEndOf="@+id/azu_primary_adjust"
         app:layout_constraintTop_toTopOf="parent" />
 
     <ImageView
@@ -42,6 +42,33 @@
         android:src="@drawable/ic_draw_vector"
         app:layout_constraintBottom_toBottomOf="parent"
         app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintStart_toEndOf="@+id/azu_primary_geometry"
+        app:layout_constraintTop_toTopOf="parent" />
+
+    <!-- Azu 相簿：新增「調整」和「拉直與梯形校正」 -->
+    <ImageView
+        android:id="@+id/azu_primary_adjust"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:background="?attr/selectableItemBackgroundBorderless"
+        android:contentDescription="@string/azu_adjust"
+        android:padding="@dimen/normal_margin"
+        android:src="@drawable/azu_ic_adjust"
+        app:layout_constraintBottom_toBottomOf="parent"
+        app:layout_constraintEnd_toStartOf="@+id/bottom_primary_crop_rotate"
+        app:layout_constraintStart_toEndOf="@+id/bottom_primary_filter"
+        app:layout_constraintTop_toTopOf="parent" />
+
+    <ImageView
+        android:id="@+id/azu_primary_geometry"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:background="?attr/selectableItemBackgroundBorderless"
+        android:contentDescription="@string/azu_geometry"
+        android:padding="@dimen/normal_margin"
+        android:src="@drawable/azu_ic_perspective"
+        app:layout_constraintBottom_toBottomOf="parent"
+        app:layout_constraintEnd_toStartOf="@+id/bottom_primary_draw"
         app:layout_constraintStart_toEndOf="@+id/bottom_primary_crop_rotate"
         app:layout_constraintTop_toTopOf="parent" />
 

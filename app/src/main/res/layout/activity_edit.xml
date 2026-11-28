@@ -37,7 +37,9 @@
                                            bottom_aspect_ratios,
                                            bottom_editor_filter_actions,
                                            bottom_editor_crop_rotate_actions,
-                                           bottom_editor_draw_actions" />
+                                           bottom_editor_draw_actions,
+                                           azu_editor_adjust_actions,
+                                           azu_editor_geometry_actions" />
 
         <ImageView
             android:id="@+id/default_image_view"
@@ -62,7 +64,8 @@
             app:layout_constraintTop_toTopOf="parent"
             app:layout_constraintVertical_bias="0" />
 
-        <org.fossify.gallery.views.EditorDrawCanvas
+        <!-- Azu 相簿：換成新的標記畫布 -->
+        <org.fossify.gallery.azu.AzuMarkupView
             android:id="@+id/editor_draw_canvas"
             android:layout_width="0dp"
             android:layout_height="0dp"
@@ -73,6 +76,17 @@
             app:layout_constraintStart_toStartOf="parent"
             app:layout_constraintTop_toTopOf="parent"
             app:layout_constraintVertical_bias="0" />
+
+        <!-- Azu 相簿：拉直與梯形校正 -->
+        <org.fossify.gallery.azu.AzuGeometryView
+            android:id="@+id/azu_geometry_view"
+            android:layout_width="0dp"
+            android:layout_height="0dp"
+            android:visibility="gone"
+            app:layout_constraintBottom_toTopOf="@id/bottom_actions_barrier"
+            app:layout_constraintEnd_toEndOf="parent"
+            app:layout_constraintStart_toStartOf="parent"
+            app:layout_constraintTop_toTopOf="parent" />
 
         <RelativeLayout
             android:id="@+id/bottom_editor_actions_background"
@@ -120,6 +134,22 @@
             android:visibility="gone"
             app:layout_constraintBottom_toTopOf="@id/bottom_editor_primary_actions"
             tools:visibility="visible" />
+
+        <include
+            android:id="@+id/azu_editor_adjust_actions"
+            layout="@layout/azu_editor_adjust_actions"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:visibility="gone"
+            app:layout_constraintBottom_toTopOf="@id/bottom_editor_primary_actions" />
+
+        <include
+            android:id="@+id/azu_editor_geometry_actions"
+            layout="@layout/azu_editor_geometry_actions"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:visibility="gone"
+            app:layout_constraintBottom_toTopOf="@id/bottom_editor_primary_actions" />
 
     </androidx.constraintlayout.widget.ConstraintLayout>
 </androidx.coordinatorlayout.widget.CoordinatorLayout>

@@ -25,6 +25,7 @@ import com.canhub.cropper.CropImageView
 import com.zomato.photofilters.FilterPack
 import com.zomato.photofilters.imageprocessors.Filter
 import org.fossify.commons.dialogs.ColorPickerDialog
+import org.fossify.commons.dialogs.ConfirmationDialog
 import org.fossify.commons.extensions.applyColorFilter
 import org.fossify.commons.extensions.setFillWithStroke
 import org.fossify.commons.extensions.beGone
@@ -38,6 +39,9 @@ import org.fossify.commons.extensions.getFilenameFromPath
 import org.fossify.commons.extensions.getProperBackgroundColor
 import org.fossify.commons.extensions.getProperPrimaryColor
 import org.fossify.commons.extensions.getProperTextColor
+import org.fossify.commons.extensions.getAlertDialogBuilder
+import org.fossify.commons.extensions.setupDialogStuff
+import org.fossify.commons.extensions.showKeyboard
 import org.fossify.commons.extensions.getRealPathFromURI
 import org.fossify.commons.extensions.isGone
 import org.fossify.commons.extensions.isPathOnOTG
@@ -56,6 +60,11 @@ import org.fossify.commons.models.FileDirItem
 import org.fossify.gallery.BuildConfig
 import org.fossify.gallery.R
 import org.fossify.gallery.adapters.FiltersAdapter
+import org.fossify.gallery.azu.AzuAdjust
+import org.fossify.gallery.azu.AzuAdjustParams
+import org.fossify.gallery.azu.AzuGeometryView
+import org.fossify.gallery.azu.AzuMarkupView
+import org.fossify.gallery.azu.azuLoadEditableBitmap
 import org.fossify.gallery.databinding.ActivityEditBinding
 import org.fossify.gallery.dialogs.OtherAspectRatioDialog
 import org.fossify.gallery.dialogs.ResizeDialog
@@ -100,6 +109,8 @@ class EditActivity : BaseCropActivity() {
         private const val PRIMARY_ACTION_FILTER = 1
         private const val PRIMARY_ACTION_CROP_ROTATE = 2
         private const val PRIMARY_ACTION_DRAW = 3
+        private const val PRIMARY_ACTION_ADJUST = 4     // Azu 相簿
+        private const val PRIMARY_ACTION_GEOMETRY = 5   // Azu 相簿
 
         private const val CROP_ROTATE_NONE = 0
         private const val CROP_ROTATE_ASPECT_RATIO = 1
@@ -124,6 +135,16 @@ class EditActivity : BaseCropActivity() {
     private val binding by viewBinding(ActivityEditBinding::inflate)
 
     private var overwriteRequested = false
+
+    // Azu 相簿：調整、拉直與梯形校正、原尺寸圖片
+    private val azuAdjust = AzuAdjustParams()
+    private var azuAdjustKey = 0
+    private var azuFilteredPreview: Bitmap? = null
+    private var azuPreviewSeq = 0
+    private var azuFullBitmap: Bitmap? = null
+    private var azuFullLoading = false
+    private val azuFullWaiters = ArrayList<(Bitmap) -> Unit>()
+    private var wasGeometryLoaded = false
 
     override val cropImageView: CropImageView
         get() = binding.cropImageView
@@ -161,6 +182,10 @@ class EditActivity : BaseCropActivity() {
         isEditingWithThirdParty = false
         binding.bottomEditorDrawActions.bottomDrawWidth.setColors(getProperTextColor(), getProperPrimaryColor(), getProperBackgroundColor())
         setupTopAppBar(binding.editorAppbar, NavigationIcon.Arrow)
+        // Azu 相簿：有改過就先問要不要放棄
+        binding.editorToolbar.setNavigationOnClickListener {
+            if (!onBackPressedCompat()) finish()
+        }
     }
 
     override fun onStop() {
@@ -258,6 +283,7 @@ class EditActivity : BaseCropActivity() {
         binding.defaultImageView.beVisible()
         binding.cropImageView.beGone()
         binding.editorDrawCanvas.beGone()
+        binding.azuGeometryView.beGone()
 
         val options = RequestOptions()
             .skipMemoryCache(true)
@@ -299,11 +325,15 @@ class EditActivity : BaseCropActivity() {
                         }
                     } else {
                         filterInitialBitmap = bitmap
+                        // Azu 相簿：套用「調整」的預覽
+                        binding.defaultImageView.post { azuRefreshAdjustPreview() }
                     }
 
                     if (isCropIntent) {
                         binding.bottomEditorPrimaryActions.bottomPrimaryFilter.beGone()
                         binding.bottomEditorPrimaryActions.bottomPrimaryDraw.beGone()
+                        binding.bottomEditorPrimaryActions.azuPrimaryAdjust.beGone()
+                        binding.bottomEditorPrimaryActions.azuPrimaryGeometry.beGone()
                     }
 
                     return false
@@ -314,6 +344,7 @@ class EditActivity : BaseCropActivity() {
     private fun loadCropImageView() {
         binding.defaultImageView.beGone()
         binding.editorDrawCanvas.beGone()
+        binding.azuGeometryView.beGone()
         binding.cropImageView.apply {
             beVisible()
             setImageUriAsync(uri)
@@ -330,46 +361,13 @@ class EditActivity : BaseCropActivity() {
     private fun loadDrawCanvas() {
         binding.defaultImageView.beGone()
         binding.cropImageView.beGone()
+        binding.azuGeometryView.beGone()
         binding.editorDrawCanvas.beVisible()
 
+        // Azu 相簿：載入「原尺寸」的圖來畫，存檔才不會被縮成螢幕大小
         if (!wasDrawCanvasPositioned) {
             wasDrawCanvasPositioned = true
-            binding.editorDrawCanvas.onGlobalLayout {
-                ensureBackgroundThread {
-                    fillCanvasBackground()
-                }
-            }
-        }
-    }
-
-    private fun fillCanvasBackground() {
-        val size = Point()
-        windowManager.defaultDisplay.getSize(size)
-        val options = RequestOptions()
-            .format(DecodeFormat.PREFER_ARGB_8888)
-            .skipMemoryCache(true)
-            .diskCacheStrategy(DiskCacheStrategy.NONE)
-            .fitCenter()
-
-        try {
-            val builder = Glide.with(applicationContext)
-                .asBitmap()
-                .load(uri)
-                .apply(options)
-                .into(binding.editorDrawCanvas.width, binding.editorDrawCanvas.height)
-
-            val bitmap = builder.get()
-            runOnUiThread {
-                binding.editorDrawCanvas.apply {
-                    updateBackgroundBitmap(bitmap)
-                    layoutParams.width = bitmap.width
-                    layoutParams.height = bitmap.height
-                    y = (height - bitmap.height) / 2f
-                    requestLayout()
-                }
-            }
-        } catch (e: Exception) {
-            showErrorToast(e)
+            azuWithFullBitmap { binding.editorDrawCanvas.setImage(it) }
         }
     }
 
@@ -383,15 +381,29 @@ class EditActivity : BaseCropActivity() {
         when {
             binding.cropImageView.isVisible() -> cropImage()
             binding.editorDrawCanvas.isVisible() -> saveDrawnImage()
+            binding.azuGeometryView.isVisible() -> azuSaveGeometryImage()
             else -> saveFilteredImage(overwrite)
         }
     }
 
     private fun saveDrawnImage() {
-        saveBitmap(
-            overwrite = overwriteRequested,
-            bitmap = binding.editorDrawCanvas.getBitmap()
-        )
+        // Azu 相簿：在背景把標記畫到原尺寸的圖上
+        if (!binding.editorDrawCanvas.hasImage) {
+            toast(R.string.azu_loading_image)
+            return
+        }
+        toast(org.fossify.commons.R.string.saving)
+        ensureBackgroundThread {
+            val bitmap = try {
+                binding.editorDrawCanvas.render()
+            } catch (e: OutOfMemoryError) {
+                toast(org.fossify.commons.R.string.out_of_memory_error)
+                null
+            } ?: return@ensureBackgroundThread
+            runOnUiThread {
+                saveBitmap(overwrite = overwriteRequested, bitmap = bitmap, showSavingToast = false)
+            }
+        }
     }
 
     override fun onImageCropped(bitmap: Bitmap?, error: Exception?) {
@@ -432,13 +444,15 @@ class EditActivity : BaseCropActivity() {
     }
 
     private fun withFilteredImage(callback: (Bitmap) -> Unit) {
-        val currentFilter = getFiltersAdapter()?.getCurrentFilter()?.filter ?: return
+        // Azu 相簿：沒開過濾鏡也能存（只有「調整」的情況），濾鏡之後再套用調整
+        val currentFilter = getFiltersAdapter()?.getCurrentFilter()?.filter
+        val adjust = azuAdjust.copy()
         freeMemory()
         ensureBackgroundThread {
             try {
                 val original = getOriginalBitmap()
-                currentFilter.processFilter(original)
-                callback(original)
+                currentFilter?.processFilter(original)
+                callback(AzuAdjust.apply(original, adjust))
             } catch (_: OutOfMemoryError) {
                 toast(org.fossify.commons.R.string.out_of_memory_error)
             }
@@ -464,14 +478,9 @@ class EditActivity : BaseCropActivity() {
             when {
                 binding.defaultImageView.isVisible() -> {
                     val currentFilter = getFiltersAdapter()?.getCurrentFilter()
-                    if (currentFilter == null) {
-                        toast(org.fossify.commons.R.string.unknown_error_occurred)
-                        return@ensureBackgroundThread
-                    }
-
                     val originalBitmap = getOriginalBitmap()
-                    currentFilter.filter.processFilter(originalBitmap)
-                    shareBitmap(originalBitmap)
+                    currentFilter?.filter?.processFilter(originalBitmap)
+                    shareBitmap(AzuAdjust.apply(originalBitmap, azuAdjust.copy()))
                 }
 
                 binding.cropImageView.isVisible() -> {
@@ -481,7 +490,8 @@ class EditActivity : BaseCropActivity() {
                     }
                 }
 
-                binding.editorDrawCanvas.isVisible() -> shareBitmap(binding.editorDrawCanvas.getBitmap())
+                binding.editorDrawCanvas.isVisible() -> binding.editorDrawCanvas.render()?.let { shareBitmap(it) }
+                binding.azuGeometryView.isVisible() -> binding.azuGeometryView.render()?.let { shareBitmap(it) }
             }
         }
     }
@@ -505,6 +515,8 @@ class EditActivity : BaseCropActivity() {
         setupCropRotateActionButtons()
         setupAspectRatioButtons()
         setupDrawButtons()
+        setupAzuAdjust()
+        setupAzuGeometry()
     }
 
     private fun setupPrimaryActionButtons() {
@@ -519,6 +531,12 @@ class EditActivity : BaseCropActivity() {
         binding.bottomEditorPrimaryActions.bottomPrimaryDraw.setOnClickListener {
             bottomDrawClicked()
         }
+
+        // Azu 相簿
+        binding.bottomEditorPrimaryActions.azuPrimaryAdjust.setOnClickListener { azuPrimaryClicked(PRIMARY_ACTION_ADJUST) }
+        binding.bottomEditorPrimaryActions.azuPrimaryGeometry.setOnClickListener { azuPrimaryClicked(PRIMARY_ACTION_GEOMETRY) }
+        binding.bottomEditorPrimaryActions.azuPrimaryAdjust.showContentDescriptionOnLongClick()
+        binding.bottomEditorPrimaryActions.azuPrimaryGeometry.showContentDescriptionOnLongClick()
         arrayOf(
             binding.bottomEditorPrimaryActions.bottomPrimaryFilter,
             binding.bottomEditorPrimaryActions.bottomPrimaryCropRotate,
@@ -647,10 +665,88 @@ class EditActivity : BaseCropActivity() {
         binding.bottomEditorDrawActions.bottomDrawUndo.setOnClickListener {
             binding.editorDrawCanvas.undo()
         }
+
+        setupAzuMarkupTools()
+    }
+
+    // Azu 相簿：畫圖工具（手繪、直線、箭頭、方框、圓框、馬賽克、文字）
+    private fun azuToolButtons() = binding.bottomEditorDrawActions.let {
+        listOf(
+            it.azuToolPen to AzuMarkupView.Tool.PEN,
+            it.azuToolLine to AzuMarkupView.Tool.LINE,
+            it.azuToolArrow to AzuMarkupView.Tool.ARROW,
+            it.azuToolRect to AzuMarkupView.Tool.RECT,
+            it.azuToolOval to AzuMarkupView.Tool.OVAL,
+            it.azuToolMosaic to AzuMarkupView.Tool.MOSAIC,
+            it.azuToolText to AzuMarkupView.Tool.TEXT,
+        )
+    }
+
+    private fun setupAzuMarkupTools() {
+        val canvas = binding.editorDrawCanvas
+        val actions = binding.bottomEditorDrawActions
+        azuToolButtons().forEach { (button, tool) ->
+            button.showContentDescriptionOnLongClick()
+            button.setOnClickListener {
+                canvas.tool = tool
+                updateAzuMarkupButtons()
+            }
+        }
+
+        actions.azuToolFill.showContentDescriptionOnLongClick()
+        actions.azuToolFill.setOnClickListener {
+            canvas.filled = !canvas.filled
+            updateAzuMarkupButtons()
+        }
+
+        actions.azuDrawRedo.setOnClickListener { canvas.redo() }
+        canvas.onHistoryChanged = { updateAzuMarkupButtons() }
+        canvas.onTextRequest = { existing, done -> askAzuText(existing, done) }
+        updateAzuMarkupButtons()
+    }
+
+    private fun updateAzuMarkupButtons() {
+        val canvas = binding.editorDrawCanvas
+        val actions = binding.bottomEditorDrawActions
+        val primary = getProperPrimaryColor()
+        azuToolButtons().forEach { (button, tool) ->
+            button.applyColorFilter(if (tool == canvas.tool) primary else Color.WHITE)
+        }
+        actions.azuToolFill.setImageResource(if (canvas.filled) R.drawable.azu_ic_fill_on else R.drawable.azu_ic_fill_off)
+        actions.azuToolFill.applyColorFilter(Color.WHITE)
+        // 空心／實心只對方框、圓框、文字有用
+        val fillUseful = canvas.tool == AzuMarkupView.Tool.RECT || canvas.tool == AzuMarkupView.Tool.OVAL || canvas.tool == AzuMarkupView.Tool.TEXT
+        actions.azuToolFill.alpha = if (fillUseful) 1f else 0.35f
+        actions.bottomDrawUndo.alpha = if (canvas.canUndo) 1f else 0.35f
+        actions.azuDrawRedo.alpha = if (canvas.canRedo) 1f else 0.35f
+    }
+
+    private fun askAzuText(existing: String?, done: (String) -> Unit) {
+        val input = com.google.android.material.textfield.TextInputEditText(this).apply {
+            setText(existing ?: "")
+            setSelection(text?.length ?: 0)
+            minLines = 1
+            maxLines = 5
+            textSize = 18f
+        }
+        val holder = android.widget.FrameLayout(this).apply {
+            val pad = resources.getDimensionPixelSize(org.fossify.commons.R.dimen.activity_margin)
+            setPadding(pad, pad, pad, 0)
+            addView(input)
+        }
+        if (existing != null) input.hint = getString(R.string.azu_text_edit_hint)
+        getAlertDialogBuilder()
+            .setPositiveButton(org.fossify.commons.R.string.ok) { _, _ -> done(input.text?.toString() ?: "") }
+            .setNegativeButton(org.fossify.commons.R.string.cancel, null)
+            .apply {
+                setupDialogStuff(holder, this, R.string.azu_enter_text) { dialog ->
+                    dialog.showKeyboard(input)
+                }
+            }
     }
 
     private fun updateBrushSize(percent: Int) {
-        binding.editorDrawCanvas.updateBrushSize(percent)
+        binding.editorDrawCanvas.sizePercent = percent
         val scale = max(0.03f, percent / 100f)
         binding.bottomEditorDrawActions.bottomDrawColor.scaleX = scale
         binding.bottomEditorDrawActions.bottomDrawColor.scaleY = scale
@@ -659,8 +755,10 @@ class EditActivity : BaseCropActivity() {
     private fun updatePrimaryActionButtons() {
         if (binding.cropImageView.isGone() && currPrimaryAction == PRIMARY_ACTION_CROP_ROTATE) {
             loadCropImageView()
-        } else if (binding.defaultImageView.isGone() && currPrimaryAction == PRIMARY_ACTION_FILTER) {
+        } else if (binding.defaultImageView.isGone() && (currPrimaryAction == PRIMARY_ACTION_FILTER || currPrimaryAction == PRIMARY_ACTION_ADJUST)) {
             loadDefaultImageView()
+        } else if (binding.azuGeometryView.isGone() && currPrimaryAction == PRIMARY_ACTION_GEOMETRY) {
+            azuLoadGeometryView()
         } else if (binding.editorDrawCanvas.isGone() && currPrimaryAction == PRIMARY_ACTION_DRAW) {
             loadDrawCanvas()
         }
@@ -668,7 +766,9 @@ class EditActivity : BaseCropActivity() {
         arrayOf(
             binding.bottomEditorPrimaryActions.bottomPrimaryFilter,
             binding.bottomEditorPrimaryActions.bottomPrimaryCropRotate,
-            binding.bottomEditorPrimaryActions.bottomPrimaryDraw
+            binding.bottomEditorPrimaryActions.bottomPrimaryDraw,
+            binding.bottomEditorPrimaryActions.azuPrimaryAdjust,
+            binding.bottomEditorPrimaryActions.azuPrimaryGeometry
         ).forEach {
             it.applyColorFilter(Color.WHITE)
         }
@@ -677,6 +777,8 @@ class EditActivity : BaseCropActivity() {
             PRIMARY_ACTION_FILTER -> binding.bottomEditorPrimaryActions.bottomPrimaryFilter
             PRIMARY_ACTION_CROP_ROTATE -> binding.bottomEditorPrimaryActions.bottomPrimaryCropRotate
             PRIMARY_ACTION_DRAW -> binding.bottomEditorPrimaryActions.bottomPrimaryDraw
+            PRIMARY_ACTION_ADJUST -> binding.bottomEditorPrimaryActions.azuPrimaryAdjust
+            PRIMARY_ACTION_GEOMETRY -> binding.bottomEditorPrimaryActions.azuPrimaryGeometry
             else -> null
         }
 
@@ -684,6 +786,8 @@ class EditActivity : BaseCropActivity() {
         binding.bottomEditorFilterActions.root.beVisibleIf(currPrimaryAction == PRIMARY_ACTION_FILTER)
         binding.bottomEditorCropRotateActions.root.beVisibleIf(currPrimaryAction == PRIMARY_ACTION_CROP_ROTATE)
         binding.bottomEditorDrawActions.root.beVisibleIf(currPrimaryAction == PRIMARY_ACTION_DRAW)
+        binding.azuEditorAdjustActions.root.beVisibleIf(currPrimaryAction == PRIMARY_ACTION_ADJUST)
+        binding.azuEditorGeometryActions.root.beVisibleIf(currPrimaryAction == PRIMARY_ACTION_GEOMETRY)
 
         if (currPrimaryAction == PRIMARY_ACTION_FILTER && binding.bottomEditorFilterActions.bottomActionsFilterList.adapter == null) {
             ensureBackgroundThread {
@@ -753,7 +857,9 @@ class EditActivity : BaseCropActivity() {
 
     private fun applyFilter(filterItem: FilterItem) {
         val newBitmap = Bitmap.createBitmap(filterInitialBitmap!!)
-        binding.defaultImageView.setImageBitmap(filterItem.filter.processFilter(newBitmap))
+        azuFilteredPreview = filterItem.filter.processFilter(newBitmap)
+        binding.defaultImageView.setImageBitmap(azuFilteredPreview)
+        azuRefreshAdjustPreview()
     }
 
     private fun updateAspectRatio(aspectRatio: Int) {
@@ -817,7 +923,7 @@ class EditActivity : BaseCropActivity() {
         binding.bottomEditorDrawActions.bottomDrawColor
             .setFillWithStroke(color, getProperBackgroundColor())
         config.lastEditorDrawColor = color
-        binding.editorDrawCanvas.updateColor(color)
+        binding.editorDrawCanvas.color = color
     }
 
     private fun resizeImage() {
@@ -1008,6 +1114,252 @@ class EditActivity : BaseCropActivity() {
             setResult(RESULT_OK, intent)
             toast(org.fossify.commons.R.string.file_saved)
             finish()
+        }
+    }
+
+    // ===== Azu 相簿：調整、拉直與梯形校正、返回確認 =====
+
+    private fun azuPrimaryClicked(action: Int) {
+        currPrimaryAction = if (currPrimaryAction == action) PRIMARY_ACTION_NONE else action
+        updatePrimaryActionButtons()
+    }
+
+    /** 原尺寸的圖只載入一次，畫圖和校正共用 */
+    private fun azuWithFullBitmap(callback: (Bitmap) -> Unit) {
+        azuFullBitmap?.let {
+            callback(it)
+            return
+        }
+        azuFullWaiters.add(callback)
+        if (azuFullLoading) return
+        azuFullLoading = true
+        val source = uri ?: return
+        ensureBackgroundThread {
+            val bitmap = try {
+                azuLoadEditableBitmap(source)
+            } catch (e: OutOfMemoryError) {
+                toast(org.fossify.commons.R.string.out_of_memory_error)
+                null
+            } catch (e: Exception) {
+                showErrorToast(e)
+                null
+            }
+            runOnUiThread {
+                azuFullLoading = false
+                if (bitmap == null) {
+                    azuFullWaiters.clear()
+                    wasDrawCanvasPositioned = false
+                    wasGeometryLoaded = false
+                    return@runOnUiThread
+                }
+                azuFullBitmap = bitmap
+                val waiters = ArrayList(azuFullWaiters)
+                azuFullWaiters.clear()
+                waiters.forEach { it(bitmap) }
+            }
+        }
+    }
+
+    override fun onBackPressedCompat(): Boolean {
+        if (!azuHasUnsavedChanges()) return false
+        ConfirmationDialog(
+            activity = this,
+            message = getString(R.string.azu_discard_changes),
+            positive = org.fossify.commons.R.string.discard,
+            negative = org.fossify.commons.R.string.cancel
+        ) {
+            finish()
+        }
+        return true
+    }
+
+    private fun azuHasUnsavedChanges(): Boolean {
+        return binding.editorDrawCanvas.hasChanges || !azuAdjust.isIdentity || binding.azuGeometryView.hasChanges
+    }
+
+    // ----- 調整 -----
+
+    private fun azuAdjustChips() = binding.azuEditorAdjustActions.let {
+        listOf(it.azuAdjBrightness, it.azuAdjContrast, it.azuAdjSaturation, it.azuAdjWarmth, it.azuAdjSharpness, it.azuAdjVignette)
+    }
+
+    private fun azuAdjustValue(key: Int) = when (key) {
+        0 -> azuAdjust.brightness
+        1 -> azuAdjust.contrast
+        2 -> azuAdjust.saturation
+        3 -> azuAdjust.warmth
+        4 -> azuAdjust.sharpness
+        else -> azuAdjust.vignette
+    }
+
+    private fun azuSetAdjustValue(key: Int, value: Int) {
+        when (key) {
+            0 -> azuAdjust.brightness = value
+            1 -> azuAdjust.contrast = value
+            2 -> azuAdjust.saturation = value
+            3 -> azuAdjust.warmth = value
+            4 -> azuAdjust.sharpness = value
+            else -> azuAdjust.vignette = value
+        }
+    }
+
+    /** 銳利度、暗角只能往上加（0～100），其他是 -100～100 */
+    private fun azuAdjustIsOneSided(key: Int) = key >= 4
+
+    private var azuAdjustUpdatingUi = false
+
+    private fun setupAzuAdjust() {
+        val actions = binding.azuEditorAdjustActions
+        actions.azuAdjSeekbar.setColors(getProperTextColor(), getProperPrimaryColor(), getProperBackgroundColor())
+        azuAdjustChips().forEachIndexed { index, chip ->
+            chip.setOnClickListener {
+                azuAdjustKey = index
+                updateAzuAdjustUi()
+            }
+        }
+        actions.azuAdjReset.setOnClickListener {
+            azuAdjust.reset()
+            updateAzuAdjustUi()
+            azuRefreshAdjustPreview()
+        }
+        actions.azuAdjSeekbar.onSeekBarChangeListener { progress ->
+            if (azuAdjustUpdatingUi) return@onSeekBarChangeListener
+            val value = if (azuAdjustIsOneSided(azuAdjustKey)) progress else progress - 100
+            azuSetAdjustValue(azuAdjustKey, value)
+            actions.azuAdjValue.text = azuAdjustLabel(value)
+            azuRefreshAdjustPreview()
+        }
+        updateAzuAdjustUi()
+    }
+
+    private fun azuAdjustLabel(value: Int) = if (value > 0) "+$value" else value.toString()
+
+    private fun updateAzuAdjustUi() {
+        val actions = binding.azuEditorAdjustActions
+        val primary = getProperPrimaryColor()
+        azuAdjustChips().forEachIndexed { index, chip ->
+            chip.setTextColor(if (index == azuAdjustKey) primary else Color.WHITE)
+        }
+        val value = azuAdjustValue(azuAdjustKey)
+        azuAdjustUpdatingUi = true
+        if (azuAdjustIsOneSided(azuAdjustKey)) {
+            actions.azuAdjSeekbar.max = 100
+            actions.azuAdjSeekbar.progress = value
+        } else {
+            actions.azuAdjSeekbar.max = 200
+            actions.azuAdjSeekbar.progress = value + 100
+        }
+        azuAdjustUpdatingUi = false
+        actions.azuAdjValue.text = azuAdjustLabel(value)
+    }
+
+    private var azuPreviewBusy = false
+    private var azuPreviewPending = false
+
+    /** 預覽：濾鏡之後再套用調整；拖滑桿時只算最新的一次 */
+    private fun azuRefreshAdjustPreview() {
+        val base = azuFilteredPreview ?: filterInitialBitmap ?: return
+        if (azuPreviewBusy) {
+            azuPreviewPending = true
+            return
+        }
+        val seq = ++azuPreviewSeq
+        if (azuAdjust.isIdentity) {
+            binding.defaultImageView.setImageBitmap(base)
+            return
+        }
+        azuPreviewBusy = true
+        val params = azuAdjust.copy()
+        ensureBackgroundThread {
+            val out = try {
+                AzuAdjust.apply(base, params)
+            } catch (e: OutOfMemoryError) {
+                null
+            }
+            runOnUiThread {
+                azuPreviewBusy = false
+                if (isDestroyed || isFinishing) return@runOnUiThread
+                if (out != null && seq == azuPreviewSeq && binding.defaultImageView.isVisible()) {
+                    binding.defaultImageView.setImageBitmap(out)
+                }
+                if (azuPreviewPending) {
+                    azuPreviewPending = false
+                    azuRefreshAdjustPreview()
+                }
+            }
+        }
+    }
+
+    // ----- 拉直與梯形校正 -----
+
+    private fun azuLoadGeometryView() {
+        binding.defaultImageView.beGone()
+        binding.cropImageView.beGone()
+        binding.editorDrawCanvas.beGone()
+        binding.azuGeometryView.beVisible()
+        if (!wasGeometryLoaded) {
+            wasGeometryLoaded = true
+            azuWithFullBitmap {
+                binding.azuGeometryView.setImage(it)
+                updateAzuGeometryUi()
+            }
+        }
+    }
+
+    private fun setupAzuGeometry() {
+        val actions = binding.azuEditorGeometryActions
+        val view = binding.azuGeometryView
+        actions.azuGeoAngle.setColors(getProperTextColor(), getProperPrimaryColor(), getProperBackgroundColor())
+        actions.azuGeoStraighten.setOnClickListener {
+            view.mode = AzuGeometryView.Mode.STRAIGHTEN
+            updateAzuGeometryUi()
+        }
+        actions.azuGeoPerspective.setOnClickListener {
+            view.mode = AzuGeometryView.Mode.PERSPECTIVE
+            updateAzuGeometryUi()
+        }
+        actions.azuGeoReset.setOnClickListener {
+            view.reset()
+            updateAzuGeometryUi()
+        }
+        actions.azuGeoAngle.onSeekBarChangeListener { progress ->
+            view.angle = (progress - 450) / 10f
+            actions.azuGeoAngleValue.text = String.format("%.1f°", view.angle)
+        }
+        updateAzuGeometryUi()
+    }
+
+    private fun updateAzuGeometryUi() {
+        val actions = binding.azuEditorGeometryActions
+        val view = binding.azuGeometryView
+        val primary = getProperPrimaryColor()
+        val straighten = view.mode == AzuGeometryView.Mode.STRAIGHTEN
+        actions.azuGeoStraighten.setTextColor(if (straighten) primary else Color.WHITE)
+        actions.azuGeoPerspective.setTextColor(if (!straighten) primary else Color.WHITE)
+        actions.azuGeoAngleHolder.beVisibleIf(straighten)
+        actions.azuGeoHint.beVisibleIf(!straighten)
+        val progress = (view.angle * 10).toInt() + 450
+        if (actions.azuGeoAngle.progress != progress) actions.azuGeoAngle.progress = progress
+        actions.azuGeoAngleValue.text = String.format("%.1f°", view.angle)
+    }
+
+    private fun azuSaveGeometryImage() {
+        val view = binding.azuGeometryView
+        if (!view.hasImage) {
+            toast(R.string.azu_loading_image)
+            return
+        }
+        toast(org.fossify.commons.R.string.saving)
+        ensureBackgroundThread {
+            val bitmap = try {
+                view.render()
+            } catch (e: OutOfMemoryError) {
+                toast(org.fossify.commons.R.string.out_of_memory_error)
+                null
+            } ?: return@ensureBackgroundThread
+            runOnUiThread {
+                saveBitmap(overwrite = overwriteRequested, bitmap = bitmap, showSavingToast = false)
+            }
         }
     }
 }

@@ -15,4 +15,46 @@
     <string name="azu_pick_video_app">要用哪個 App 開影片？</string>
     <string name="azu_no_video_apps">手機上找不到其他能播影片的 App</string>
     <string name="azu_video_app_missing">找不到你指定的影片 App，請重新選一次</string>
+    <!-- 編輯器：畫圖／標記 -->
+    <string name="azu_tool_pen">手繪</string>
+    <string name="azu_tool_line">直線</string>
+    <string name="azu_tool_arrow">箭頭</string>
+    <string name="azu_tool_rect">方框</string>
+    <string name="azu_tool_oval">圓框</string>
+    <string name="azu_tool_mosaic">馬賽克</string>
+    <string name="azu_tool_text">文字</string>
+    <string name="azu_tool_fill">空心／實心</string>
+    <string name="azu_enter_text">輸入文字</string>
+    <string name="azu_text_edit_hint">把文字清空再按確定，就會刪掉這段文字</string>
+    <string name="azu_loading_image">正在載入原尺寸的圖片…</string>
+    <!-- 編輯器：調整 -->
+    <string name="azu_adjust">調整</string>
+    <string name="azu_adj_brightness">亮度</string>
+    <string name="azu_adj_contrast">對比</string>
+    <string name="azu_adj_saturation">飽和度</string>
+    <string name="azu_adj_warmth">色溫</string>
+    <string name="azu_adj_sharpness">銳利度</string>
+    <string name="azu_adj_vignette">暗角</string>
+    <string name="azu_adj_reset">全部重設</string>
+    <!-- 編輯器：校正 -->
+    <string name="azu_geometry">拉直與梯形校正</string>
+    <string name="azu_straighten">拉直</string>
+    <string name="azu_perspective">梯形校正</string>
+    <string name="azu_geometry_reset">重設</string>
+    <string name="azu_perspective_hint">拖曳四個角，對準要拉正的範圍</string>
+    <!-- 拼圖 -->
+    <string name="azu_collage">拼圖</string>
+    <string name="azu_collage_vertical">直向長圖</string>
+    <string name="azu_collage_horizontal">橫向長圖</string>
+    <string name="azu_collage_grid">格狀</string>
+    <string name="azu_collage_spacing">間距</string>
+    <string name="azu_spacing_none">無</string>
+    <string name="azu_spacing_thin">細</string>
+    <string name="azu_spacing_thick">粗</string>
+    <string name="azu_collage_background">背景</string>
+    <string name="azu_bg_white">白色</string>
+    <string name="azu_bg_black">黑色</string>
+    <string name="azu_collage_saved">已存到 %s</string>
+    <string name="azu_collage_need_images">請選 2 到 %d 張圖片</string>
+    <string name="azu_discard_changes">要放棄這次的修改嗎？</string>
 </resources>

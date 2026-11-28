@@ -23,6 +23,12 @@
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize"
             android:exported="false" />
 
+        <!-- Azu 相簿：拼圖 -->
+        <activity
+            android:name="org.fossify.gallery.azu.AzuCollageActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize"
+            android:exported="false" />
+
         <activity-alias android:name="org.fossify.gallery.activities.SplashActivity.Red" tools:node="remove" />
         <activity-alias
             android:name="com.azucat.gallery.activities.SplashActivity.Red"

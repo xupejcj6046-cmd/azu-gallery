@@ -20,6 +20,10 @@ Azu 相簿是 [Fossify Gallery](https://github.com/FossifyOrg/Gallery) 的修改
 | `app/src/foss/res/values-zh-rTW/azu_zh_tw_fixes.xml`（新增） | 繁中改成台灣用語、App 名稱 |
 | `README.md` 開頭、`gradle.properties` 版本名稱 | 說明這是修改版；版本名稱 `1.14.3-azuN`、versionCode 從 51 開始自己往上加 |
 | `PRIVACY.md`（新增） | Azu 相簿的隱私權說明（關於頁連到這裡） |
+| `azu/AzuMarkupView.kt`（新增）、`layout/bottom_editor_draw_actions.xml`、`layout/activity_edit.xml` | 編輯器「畫圖」換成新畫布：手繪、直線、箭頭、方框、圓框（空心／實心）、馬賽克、文字，兩指放大，復原／重做；存檔用原圖尺寸（原本會縮成螢幕大小） |
+| `azu/AzuAdjust.kt`、`azu/AzuGeometryView.kt`、`azu/AzuEditorImages.kt`（新增）、`layout/azu_editor_*_actions.xml`、`layout/bottom_editor_primary_actions.xml` | 編輯器新增「調整」（亮度、對比、飽和度、色溫、銳利度、暗角）和「拉直與梯形校正」 |
+| `activities/EditActivity.kt` | 接上上面三個工具；有修改時按返回會先問要不要放棄 |
+| `azu/AzuCollageActivity.kt`、`layout/azu_activity_collage.xml`（新增）、`menu/cab_media.xml`、`adapters/MediaAdapter.kt`、`foss/AndroidManifest.xml` | 多選 2～20 張圖片後，選單裡的「拼圖」：直向長圖、橫向長圖、格狀 |
 | `.github/dependabot.yml`（刪除） | 避免自動開一堆更新請求 |
 
 ## 怎麼編譯

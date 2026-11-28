@@ -82,6 +82,12 @@
         android:showAsAction="never"
         android:title="@string/set_as"
         app:showAsAction="never" />
+    <!-- Azu 相簿：拼圖 -->
+    <item
+        android:id="@+id/cab_azu_collage"
+        android:showAsAction="never"
+        android:title="@string/azu_collage"
+        app:showAsAction="never" />
     <item
         android:id="@+id/cab_resize"
         android:showAsAction="never"

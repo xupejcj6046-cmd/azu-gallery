@@ -16,4 +16,47 @@
     <string name="azu_pick_video_app">Open videos with</string>
     <string name="azu_no_video_apps">No other video apps found</string>
     <string name="azu_video_app_missing">The chosen video app is not available, please pick again</string>
+    <!-- 編輯器：畫圖／標記 -->
+    <string name="azu_tool_pen">Pen</string>
+    <string name="azu_tool_line">Line</string>
+    <string name="azu_tool_arrow">Arrow</string>
+    <string name="azu_tool_rect">Rectangle</string>
+    <string name="azu_tool_oval">Circle</string>
+    <string name="azu_tool_mosaic">Mosaic</string>
+    <string name="azu_tool_text">Text</string>
+    <string name="azu_tool_fill">Outline / filled</string>
+    <string name="azu_enter_text">Enter text</string>
+    <string name="azu_text_edit_hint">Clear the text and press OK to delete it</string>
+    <string name="azu_loading_image">Loading the full-size image…</string>
+    <!-- 編輯器：調整 -->
+    <string name="azu_adjust">Adjust</string>
+    <string name="azu_adj_brightness">Brightness</string>
+    <string name="azu_adj_contrast">Contrast</string>
+    <string name="azu_adj_saturation">Saturation</string>
+    <string name="azu_adj_warmth">Warmth</string>
+    <string name="azu_adj_sharpness">Sharpness</string>
+    <string name="azu_adj_vignette">Vignette</string>
+    <string name="azu_adj_reset">Reset all</string>
+    <!-- 編輯器：校正 -->
+    <string name="azu_geometry">Straighten &amp; perspective</string>
+    <string name="azu_straighten">Straighten</string>
+    <string name="azu_perspective">Perspective</string>
+    <string name="azu_geometry_reset">Reset</string>
+    <string name="azu_perspective_hint">Drag the four corners onto the area to straighten</string>
+    <string name="azu_angle" translatable="false">%.1f°</string>
+    <!-- 拼圖 -->
+    <string name="azu_collage">Collage</string>
+    <string name="azu_collage_vertical">Vertical</string>
+    <string name="azu_collage_horizontal">Horizontal</string>
+    <string name="azu_collage_grid">Grid</string>
+    <string name="azu_collage_spacing">Spacing</string>
+    <string name="azu_spacing_none">None</string>
+    <string name="azu_spacing_thin">Thin</string>
+    <string name="azu_spacing_thick">Thick</string>
+    <string name="azu_collage_background">Background</string>
+    <string name="azu_bg_white">White</string>
+    <string name="azu_bg_black">Black</string>
+    <string name="azu_collage_saved">Saved to %s</string>
+    <string name="azu_collage_need_images">Select 2 to %d images</string>
+    <string name="azu_discard_changes">Discard your changes?</string>
 </resources>
