@@ -69,7 +69,10 @@ class AboutActivity : BaseComposeActivity() {
                 val showGoogleRelations =
                     remember { resources.getBoolean(R.bool.is_google_play_build) }
                 val showGithubRelations = showGithubRelations()
-                val showDonationLinks = remember { !isThankYouInstalled() || !showGoogleRelations }
+                val showDonationLinks = remember {
+                    // Azu 相簿：is_paid_app=true 時不顯示捐款連結
+                    (!isThankYouInstalled() || !showGoogleRelations) && !resources.getBoolean(R.bool.is_paid_app)
+                }
                 val onEmailClickAlertDialogState = getOnEmailClickAlertDialogState()
                 AboutScreen(
                     goBack = ::finish,
