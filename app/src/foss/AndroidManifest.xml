@@ -9,6 +9,12 @@
     xmlns:tools="http://schemas.android.com/tools">
 
     <application>
+        <!-- Azu 相簿：看本模式 -->
+        <activity
+            android:name="org.fossify.gallery.azu.ComicReaderActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize"
+            android:exported="false" />
+
         <activity-alias android:name="org.fossify.gallery.activities.SplashActivity.Red" tools:node="remove" />
         <activity-alias
             android:name="com.azucat.gallery.activities.SplashActivity.Red"

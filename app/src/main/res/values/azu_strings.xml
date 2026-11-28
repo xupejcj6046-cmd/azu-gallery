@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Azu 相簿新增的文字（英文預設）。繁中在 values-zh-rTW/azu_strings.xml -->
+<resources>
+    <string name="azu_read_as_book">Read as a book</string>
+    <string name="azu_no_images_in_folder">No images in this folder</string>
+    <string name="azu_mode_scroll">Mode: Scroll</string>
+    <string name="azu_mode_page">Mode: Pages</string>
+    <string name="azu_direction_rtl">Right → Left</string>
+    <string name="azu_direction_ltr">Left → Right</string>
+    <string name="azu_page_number" translatable="false">%1$d / %2$d</string>
+    <string name="azu_confirm_move_items">Move %d items?</string>
+    <string name="azu_confirm_move_folders">Move all photos in %d folder(s)?</string>
+    <string name="azu_hide_warning">Hidden items will not show up in this gallery or in other apps, but the files stay on your phone.\n\nTo see them again, use \"Temporarily show hidden\" in the menu.\n\nBefore switching phones or reinstalling the app, unhide them first so you don\'t think they are lost.</string>
+</resources>

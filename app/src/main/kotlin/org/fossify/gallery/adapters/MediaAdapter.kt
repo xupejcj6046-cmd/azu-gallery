@@ -1,5 +1,8 @@
 package org.fossify.gallery.adapters
 
+import org.fossify.gallery.azu.azuWarnBeforeHide
+import org.fossify.gallery.azu.azuConfirmMoveItems
+import org.fossify.gallery.azu.AZU_BULK_CONFIRM_COUNT
 import android.content.Intent
 import android.content.pm.ShortcutInfo
 import android.content.pm.ShortcutManager
@@ -214,7 +217,7 @@ class MediaAdapter(
             R.id.cab_properties -> showProperties()
             R.id.cab_rename -> checkMediaManagementAndRename()
             R.id.cab_edit -> editFile()
-            R.id.cab_hide -> toggleFileVisibility(true)
+            R.id.cab_hide -> activity.azuWarnBeforeHide { toggleFileVisibility(true) } // Azu 相簿
             R.id.cab_unhide -> toggleFileVisibility(false)
             R.id.cab_add_to_favorites -> toggleFavorites(true)
             R.id.cab_remove_from_favorites -> toggleFavorites(false)
@@ -450,7 +453,7 @@ class MediaAdapter(
 
     private fun moveFilesTo() {
         activity.handleDeletePasswordProtection {
-            checkMediaManagementAndCopy(false)
+            activity.azuConfirmMoveItems(selectedKeys.size) { checkMediaManagementAndCopy(false) } // Azu 相簿
         }
     }
 
@@ -535,7 +538,7 @@ class MediaAdapter(
                 activity.handleDeletePasswordProtection {
                     deleteFiles(config.tempSkipRecycleBin)
                 }
-            } else if (config.tempSkipDeleteConfirmation || config.skipDeleteConfirmation) {
+            } else if ((config.tempSkipDeleteConfirmation || config.skipDeleteConfirmation) && selectedKeys.size < AZU_BULK_CONFIRM_COUNT) { // Azu 相簿：很多張一定確認
                 deleteFiles(config.tempSkipRecycleBin)
             } else {
                 askConfirmDelete()

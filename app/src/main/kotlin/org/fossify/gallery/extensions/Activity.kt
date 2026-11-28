@@ -172,10 +172,9 @@ fun BaseSimpleActivity.handleMediaManagementPrompt(callback: () -> Unit) {
                     launchGrantAllFilesIntent()
                 }
             }, neutralPressed = {
+                config.avoidShowingAllFilesPrompt = true // Azu 相簿：選了「只給媒體」就記住，不要每次都問
                 if (isSPlus()) {
                     launchMediaManagementIntent(callback)
-                } else {
-                    config.avoidShowingAllFilesPrompt = true
                 }
             })
         }
@@ -298,12 +297,15 @@ fun BaseSimpleActivity.toggleFileVisibility(oldPath: String, hide: Boolean, call
 
     val newPath = "$path/$filename"
     renameFile(oldPath, newPath, false) { success, useAndroid30Way ->
+        // Azu 相簿：改名失敗時維持原路徑，不要讓資料庫指向不存在的檔案（照片會像是不見了）
         runOnUiThread {
-            callback?.invoke(newPath)
+            callback?.invoke(if (success) newPath else oldPath)
         }
 
-        ensureBackgroundThread {
-            updateDBMediaPath(oldPath, newPath)
+        if (success) {
+            ensureBackgroundThread {
+                updateDBMediaPath(oldPath, newPath)
+            }
         }
     }
 }

@@ -1,5 +1,8 @@
 package org.fossify.gallery.adapters
 
+import org.fossify.gallery.azu.openComicReader
+import org.fossify.gallery.azu.azuWarnBeforeHide
+import org.fossify.gallery.azu.azuConfirmMoveFolders
 import android.content.Intent
 import android.content.pm.ShortcutInfo
 import android.content.pm.ShortcutManager
@@ -188,6 +191,7 @@ class DirectoryAdapter(
             findItem(R.id.cab_empty_disable_recycle_bin).isVisible = isOneItemSelected && selectedPaths.first() == RECYCLE_BIN
 
             findItem(R.id.cab_create_shortcut).isVisible = isOneItemSelected
+            findItem(R.id.cab_azu_read_as_book).isVisible = isOneItemSelected && selectedPaths.first() != FAVORITES && selectedPaths.first() != RECYCLE_BIN // Azu 相簿
 
             checkHideBtnVisibility(this, selectedPaths)
             checkPinBtnVisibility(this, selectedPaths)
@@ -218,6 +222,7 @@ class DirectoryAdapter(
             R.id.cab_move_to -> moveFilesTo()
             R.id.cab_select_all -> selectAll()
             R.id.cab_create_shortcut -> tryCreateShortcut()
+            R.id.cab_azu_read_as_book -> activity.openComicReader(getSelectedPaths().first()) // Azu 相簿
             R.id.cab_delete -> askConfirmDelete()
             R.id.cab_select_photo -> tryChangeAlbumCover(false)
             R.id.cab_use_default -> tryChangeAlbumCover(true)
@@ -357,8 +362,8 @@ class DirectoryAdapter(
         }
 
         if (hide) {
-            if (config.wasHideFolderTooltipShown) {
-                hideFolders(selectedPaths)
+            if (true) { // Azu 相簿：每次隱藏前都說明
+                activity.azuWarnBeforeHide { hideFolders(selectedPaths) }
             } else {
                 config.wasHideFolderTooltipShown = true
                 ConfirmationDialog(activity, activity.getString(R.string.hide_folder_description)) {
@@ -581,7 +586,7 @@ class DirectoryAdapter(
     private fun moveFilesTo() {
         activity.handleDeletePasswordProtection {
             handleLockedFolderOpeningForFolders(getSelectedPaths()) {
-                copyMoveTo(it, false)
+                activity.azuConfirmMoveFolders(it.size) { copyMoveTo(it, false) } // Azu 相簿
             }
         }
     }
@@ -654,7 +659,7 @@ class DirectoryAdapter(
                 deleteFolders()
             }
 
-            config.skipDeleteConfirmation -> deleteFolders()
+            // Azu 相簿：刪資料夾一律要確認（原本勾了「不再詢問」會直接刪整個資料夾）
             else -> {
                 val itemsCnt = selectedKeys.size
                 if (itemsCnt == 1 && getSelectedItems().first().isRecycleBin()) {

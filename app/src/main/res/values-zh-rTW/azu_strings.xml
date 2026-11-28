@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Azu 相簿新增的文字（繁體中文，台灣用語） -->
+<resources>
+    <string name="azu_read_as_book">當成一本書看</string>
+    <string name="azu_no_images_in_folder">這個資料夾裡沒有圖片</string>
+    <string name="azu_mode_scroll">模式：捲動</string>
+    <string name="azu_mode_page">模式：翻頁</string>
+    <string name="azu_direction_rtl">右翻左</string>
+    <string name="azu_direction_ltr">左翻右</string>
+    <string name="azu_confirm_move_items">確定要搬移 %d 個項目嗎？</string>
+    <string name="azu_confirm_move_folders">確定要搬移 %d 個資料夾裡的所有照片嗎？</string>
+    <string name="azu_hide_warning">隱藏後，這些項目不會出現在相簿和其他 App 裡，但檔案還在手機上。\n\n想再看到它們，請用選單裡的「暫時顯示隱藏項目」。\n\n換手機或重新安裝 App 之前，請先解除隱藏，免得以為照片不見了。</string>
+</resources>

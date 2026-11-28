@@ -398,7 +398,7 @@ class Config(context: Context) : BaseConfig(context) {
         set(tempSkipDeleteConfirmation) = prefs.edit().putBoolean(TEMP_SKIP_DELETE_CONFIRMATION, tempSkipDeleteConfirmation).apply()
 
     var tempSkipRecycleBin: Boolean
-        get() = prefs.getBoolean(TEMP_SKIP_RECYCLE_BIN, false)
+        get() = false // Azu 相簿：「跳過回收筒」不記住，每次刪除都要重新選
         set(tempSkipRecycleBin) = prefs.edit().putBoolean(TEMP_SKIP_RECYCLE_BIN, tempSkipRecycleBin).apply()
 
     var wereFavoritesPinned: Boolean

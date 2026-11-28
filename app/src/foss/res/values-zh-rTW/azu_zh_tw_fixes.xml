@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Azu 相簿：繁體中文（台灣用語）修正。新增檔案，用同名字串蓋過 main/ 和 Commons 的翻譯，
+  不直接改上游的翻譯檔，方便之後合併 Fossify 的翻譯更新。
+-->
+<resources>
+    <string name="excluded_activity_placeholder">排除資料夾只會在 Azu 相簿中隱藏該資料夾及其子資料夾，其他應用程式仍會正常顯示。\n\n若要同時在其他應用程式中隱藏，請使用「隱藏」功能。</string>
+    <string name="exclude_folder_description">僅在 Azu 相簿中排除選定的資料夾及其所有子資料夾。稍後可在「設定」中管理已排除的資料夾。</string>
+    <string name="faq_1_title">如何將 Azu 相簿設為裝置的預設圖庫？</string>
+    <string name="faq_1_text">請先在裝置「設定」的「應用程式」中找到目前的預設相簿或圖庫，點選「預設開啟」，再選擇「清除預設值」。下次開啟圖片或影片時，系統便會顯示應用程式選擇器，屆時即可選擇 Azu 相簿並設為預設應用程式。</string>
+    <string name="faq_5_text">「排除」只會在 Azu 相簿中隱藏該資料夾；「隱藏」則是系統層級的操作，也會在其他相簿應用程式中隱藏該資料夾。其原理是在指定資料夾內建立名為「.nomedia」的空白檔案，您也可以隨時使用任何檔案管理工具將其刪除。請注意，部分裝置不允許隱藏相機、螢幕截圖與下載等資料夾。</string>
+    <string name="full_storage_permission_required">Azu 相簿需要完整存取權限才能顯示您所有的相片與影片。請前往「設定」→「權限」→「相片和影片」→「一律全部允許」。</string>
+    <string name="temporarily_show_hidden">暫時顯示隱藏項目</string>
+    <string name="stop_showing_hidden">停止顯示隱藏項目</string>
+    <string name="temporarily_show_excluded">暫時顯示排除項目</string>
+    <string name="protection_setup_successfully">密碼設定成功。如果忘記密碼，只能重新安裝 App。</string>
+    <string name="font_size">字型大小</string>
+    <string name="email_label">傳送意見回饋或建議</string>
+    <string name="faq_4_text_commons">可啊，當你在主畫面拖動小工具時，會出現小工具設定畫面。你會在左下角看到顏色方塊，點下去再挑個新顏色就好了。你也能用拉條來調整透明度。</string>
+    <string name="no_email_client_found">找不到電子郵件 App</string>
+    <string name="privacy_policy">隱私權政策</string>
+    <string name="on_contact_click">點選聯絡人</string>
+    <string name="filters_title">Android Photo Filters（圖片濾鏡）</string>
+</resources>

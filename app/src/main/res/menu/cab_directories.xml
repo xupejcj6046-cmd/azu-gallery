@@ -3,6 +3,11 @@
     xmlns:app="http://schemas.android.com/apk/res-auto"
     xmlns:tools="http://schemas.android.com/tools"
     tools:ignore="AppCompatResource,AlwaysShowAction">
+    <!-- Azu 相簿：看本模式 -->
+    <item
+        android:id="@+id/cab_azu_read_as_book"
+        android:title="@string/azu_read_as_book"
+        app:showAsAction="never" />
     <item
         android:id="@+id/cab_delete"
         android:icon="@drawable/ic_delete_vector"
