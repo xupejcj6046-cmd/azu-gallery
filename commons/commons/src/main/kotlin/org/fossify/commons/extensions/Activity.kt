@@ -1101,6 +1101,12 @@ private fun BaseSimpleActivity.renameCasually(
 ) {
     val oldFile = File(oldPath)
     val newFile = File(newPath)
+    // Azu 相簿：目標名稱已經有檔案時直接停手，不要蓋掉別人的檔案（大小寫不同的改名除外）
+    if (newFile.exists() && !oldPath.equals(newPath, ignoreCase = true)) {
+        toast(String.format(getString(R.string.file_already_exists), newPath.getFilenameFromPath()))
+        callback?.invoke(false, Android30RenameFormat.NONE)
+        return
+    }
     val tempFile = try {
         createTempFile(oldFile) ?: return
     } catch (exception: Exception) {
@@ -1140,7 +1146,8 @@ private fun BaseSimpleActivity.renameCasually(
     }
 
     val oldToTempSucceeds = oldFile.renameTo(tempFile)
-    val tempToNewSucceeds = tempFile.renameTo(newFile)
+    // Azu 相簿：原檔沒搬到暫存名時，不要把空的暫存檔搬到新名字上
+    val tempToNewSucceeds = oldToTempSucceeds && tempFile.renameTo(newFile)
     if (oldToTempSucceeds && tempToNewSucceeds) {
         if (newFile.isDirectory) {
             updateInMediaStore(oldPath, newPath)
@@ -1168,8 +1175,18 @@ private fun BaseSimpleActivity.renameCasually(
             }
         }
     } else {
-        tempFile.delete()
-        newFile.delete()
+        // Azu 相簿：原本這裡是 tempFile.delete() + newFile.delete()。
+        // 當「原檔→暫存名」成功、「暫存名→新名字」失敗時，tempFile 就是使用者的原檔，刪掉就是把照片刪了。
+        if (oldToTempSucceeds) {
+            if (!tempFile.renameTo(oldFile)) {
+                // 搬不回原名也絕不刪除；檔案留在暫存名，至少還在
+                toast(R.string.unknown_error_occurred)
+                callback?.invoke(false, Android30RenameFormat.NONE)
+                return
+            }
+        } else {
+            tempFile.delete() // 這時 tempFile 只是剛建立的空白暫存檔
+        }
         if (isRPlus()) {
             // if we are renaming multiple files at once, we should give the Android 30+ permission dialog all uris together, not one by one
             if (isRenamingMultipleFiles) {
