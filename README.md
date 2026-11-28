@@ -1,3 +1,22 @@
+# Azu 相簿
+
+Azu 相簿是 [Fossify Gallery](https://github.com/FossifyOrg/Gallery) 的修改版，**不是 Fossify 官方版本**，也跟 Fossify 團隊沒有關係。以 GPL-3.0 授權釋出。
+
+和原版不同的地方：
+
+- **看本模式**：資料夾選單裡的「當成一本書看」，可以捲動（條漫）或翻頁（右翻左／左翻右），每個資料夾記住看到第幾頁。
+- **降低刪錯**：「跳過回收桶」不會被記住、一次刪或搬 10 張以上一定確認、隱藏前說明；修掉改名失敗時會刪掉原檔的錯誤。
+- **不跳視窗**：沒有評分、捐款視窗；選「僅媒體」後不再一直要所有檔案權限。
+- **繁體中文**：改成台灣用語。
+
+下載：到 [Releases](../../releases) 下載 APK。套件名稱是 `com.azucat.gallery`，可以和原版 Fossify Gallery 同時安裝。
+
+修改清單和編譯方法見 [AZU-NOTICE.md](AZU-NOTICE.md)。
+
+---
+
+以下是上游 Fossify Gallery 的原始說明（下載連結指向 Fossify 官方版，不是 Azu 相簿）。
+
 # Fossify Gallery
 
 <img alt="Logo" src="graphics/icon.webp" width="120" />

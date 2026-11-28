@@ -18,6 +18,8 @@ Azu 相簿是 [Fossify Gallery](https://github.com/FossifyOrg/Gallery) 的修改
 | `app/src/main/kotlin/org/fossify/gallery/azu/`（新增） | 看本模式、自然排序、搬移／隱藏前的確認 |
 | 原檔裡標了 `Azu 相簿` 的幾行 | 選單入口、刪除／搬移確認、「跳過回收桶」不記住、隱藏失敗不改資料庫、「僅媒體」記住 |
 | `app/src/foss/res/values-zh-rTW/azu_zh_tw_fixes.xml`（新增） | 繁中改成台灣用語、App 名稱 |
+| `README.md` 開頭、`gradle.properties` 版本名稱 | 說明這是修改版；版本名稱 `1.14.3-azu1` |
+| `.github/dependabot.yml`（刪除） | 避免自動開一堆更新請求 |
 
 ## 怎麼編譯
 
