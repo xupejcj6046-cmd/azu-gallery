@@ -11,6 +11,7 @@ import android.view.ViewTreeObserver
 import android.view.animation.DecelerateInterpolator
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 
@@ -55,6 +56,8 @@ class AzuPinchColumns(
     private var pivotX = 0f
     private var pivotY = 0f
     private var settleAnimator: ValueAnimator? = null
+    private var multiTouch = false
+    private var refreshLayout: SwipeRefreshLayout? = null
 
     private val detector = ScaleGestureDetector(recycler.context, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
         override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
@@ -121,7 +124,9 @@ class AzuPinchColumns(
 
     override fun onInterceptTouchEvent(rv: RecyclerView, e: MotionEvent): Boolean {
         feed(e)
-        return scaling
+        trackFingers(e)
+        // 第二根手指放上去就接手，不讓清單捲動（捲動到頂端會拉出下拉刷新）
+        return scaling || multiTouch
     }
 
     override fun onTouchEvent(rv: RecyclerView, e: MotionEvent) {
@@ -130,6 +135,36 @@ class AzuPinchColumns(
         if (scaling && (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL)) {
             finish()
         }
+        trackFingers(e)
+    }
+
+    /** 兩根手指以上時暫停下拉刷新，所有手指離開後恢復 */
+    private fun trackFingers(e: MotionEvent) {
+        if (!enabled) return
+        when (e.actionMasked) {
+            MotionEvent.ACTION_POINTER_DOWN -> if (!multiTouch) {
+                multiTouch = true
+                recycler.parent?.requestDisallowInterceptTouchEvent(true)
+                refreshLayout = findRefreshLayout()?.takeIf { it.isEnabled }
+                // 關掉時會順便收回已經拉出來一半的刷新圓圈，不會觸發刷新
+                refreshLayout?.isEnabled = false
+            }
+
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> if (multiTouch) {
+                multiTouch = false
+                refreshLayout?.isEnabled = true
+                refreshLayout = null
+            }
+        }
+    }
+
+    private fun findRefreshLayout(): SwipeRefreshLayout? {
+        var parent = recycler.parent
+        while (parent != null) {
+            if (parent is SwipeRefreshLayout) return parent
+            parent = parent.parent
+        }
+        return null
     }
 
     override fun onRequestDisallowInterceptTouchEvent(disallowIntercept: Boolean) {}

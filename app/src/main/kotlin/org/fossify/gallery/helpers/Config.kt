@@ -223,7 +223,8 @@ class Config(context: Context) : BaseConfig(context) {
             .apply()
 
     var videoPlayerType: Int
-        get() = prefs.getInt(VIDEO_PLAYER_TYPE, if (appRunCount <= 1) VIDEO_PLAYER_APP else VIDEO_PLAYER_SYSTEM)
+        // Azu 相簿：上游第 2 次開 App 起預設改用系統播放器（會跳「選擇 App」），改成一律預設用內建播放器
+        get() = prefs.getInt(VIDEO_PLAYER_TYPE, VIDEO_PLAYER_APP)
         set(videoPlayerType) = prefs.edit().putInt(VIDEO_PLAYER_TYPE, videoPlayerType).apply()
 
     var displayFileNames: Boolean
