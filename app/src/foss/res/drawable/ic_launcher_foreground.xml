@@ -1,5 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Azu 相簿 圖示（貓臉），取代 Fossify 圖示。新增檔案，不改 main/ 原檔。 -->
-<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="512" android:viewportHeight="512">
-    <path android:fillColor="#ffffff" android:fillType="evenOdd" android:pathData="M168,232 L170,136 L230,177 Q256,169 282,177 L342,136 L344,232 C352,302 310,352 256,352 C202,352 160,302 168,232 Z M202,250 a14,20 0 1,0 28,0 a14,20 0 1,0 -28,0 Z M282,250 a14,20 0 1,0 28,0 a14,20 0 1,0 -28,0 Z M244,284 L268,284 L256,298 Z"/>
-</vector>
+<!--
+  Azu 相簿 圖示：使用者自己畫的插畫（原圖 graphics/azu-icon-source.jpg），取代 Fossify 圖示。
+  azu_icon_art 是 108dp 的整層：中間 72dp 是整張原圖，四周 18dp 用原圖模糊延伸，
+  因為桌面只會顯示中間那塊，形狀（圓形、方圓形）由桌面程式裁切。
+  圖蓋滿整層，所以各種「圖示顏色」看起來都一樣；單色主題圖示仍用 ic_launcher_monochrome 的貓臉。
+-->
+<bitmap xmlns:android="http://schemas.android.com/apk/res/android"
+    android:gravity="fill"
+    android:src="@drawable/azu_icon_art" />
