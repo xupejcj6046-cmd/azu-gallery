@@ -323,8 +323,6 @@ class AboutActivity : BaseComposeActivity() {
     }
 
     private fun onVersionClick() {
-        // Azu 相簿：點版本號也檢查新版本
-        AzuAboutHooks.checkForUpdates?.invoke(this)
         if (firstVersionClickTS == 0L) {
             firstVersionClickTS = System.currentTimeMillis()
             Handler(Looper.getMainLooper()).postDelayed({
@@ -335,7 +333,8 @@ class AboutActivity : BaseComposeActivity() {
 
         clicksSinceFirstClick++
         if (clicksSinceFirstClick >= EASTER_EGG_REQUIRED_CLICKS) {
-            toast(R.string.hello)
+            // Azu 相簿：連點 7 下跳出 App 的彩蛋（沒設定時照原本顯示 Hello）
+            AzuAboutHooks.easterEgg?.invoke(this) ?: toast(R.string.hello)
             firstVersionClickTS = 0L
             clicksSinceFirstClick = 0
         }

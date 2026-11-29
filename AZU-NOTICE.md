@@ -31,6 +31,7 @@ Azu 相簿是 [Fossify Gallery](https://github.com/FossifyOrg/Gallery) 的修改
 | `activities/MainActivity.kt`、`activities/MediaActivity.kt` | 雙指縮放手勢偵測改在畫面執行緒建立，修正打開時偶爾閃退 |
 | `layout/photo_item_grid.xml`、`adapters/MediaAdapter.kt`、`azu/AzuOriginals.kt` | 相簿縮圖左上角標出用本 App 編輯過的照片 |
 | `commons/` 的 `AboutActivity.kt`、`compose/screens/AboutScreen.kt`、`helpers/AzuAboutHooks.kt`、`res/drawable/azu_ic_*_outline_vector.xml`、`res/values*/azu_commons.xml`（新增）；`App.kt`、`activities/MainActivity.kt`、`activities/MediaActivity.kt`、`azu/AzuUpdates.kt` | 關於頁多「檢查新版本」（點版本號也會檢查）和「這版更新了什麼」；更新說明按「知道了」才算看過，「顯示全部」模式也會跳出 |
+| `azu/AzuEasterEgg.kt`、`easter-egg.json`（新增）、`AndroidManifest.xml`、`commons/` 的 `AboutActivity.kt`、`helpers/AzuAboutHooks.kt`、`PRIVACY.md` | 關於頁連點版本號 7 下的彩蛋：從 GitHub 上的清單隨機挑一張圖床的圖、GIF 或影片全螢幕顯示（原本是顯示「Hello」）；單點版本號不再檢查新版本 |
 | `commons/` 的 `BaseSimpleActivity.kt`、`EdgeToEdgeActivity.kt` | 選單圖示上色前先 `mutate()`，修正打開編輯器後看圖頁圖示變灰 |
 | `.github/dependabot.yml`（刪除） | 避免自動開一堆更新請求 |
 

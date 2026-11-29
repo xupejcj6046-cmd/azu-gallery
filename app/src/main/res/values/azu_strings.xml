@@ -80,7 +80,7 @@
     <string name="azu_save_to_gallery">Save to gallery (as a new photo)</string>
     <string name="azu_save_to_gallery_and_share">Save to gallery and share</string>
     <string name="azu_whats_new_title">Updated to %s</string>
-    <string name="azu_whats_new_text">• New "Check for updates" on the About page (tapping the version number works too)\n• See "What’s new in this version" anytime from the About page\n• Fixed: this note did not show for people using "Show all folders content"</string>
+    <string name="azu_whats_new_text">• Tap the version number 7 times on the About page for a surprise\n• The note shown after an update now closes only with "Got it", so it will not vanish by accident</string>
     <string name="azu_got_it">Got it</string>
     <string name="azu_update_title">New version available</string>
     <string name="azu_update_message">Azu Gallery %1$s is available (you have %2$s).\n\nTap "Download" to download the installer in your browser, then open it to update. Your data and settings are kept.</string>
@@ -92,4 +92,17 @@
     <string name="azu_update_checking">Checking for updates…</string>
     <string name="azu_update_check_failed">Couldn’t connect to check for updates</string>
     <string name="azu_update_up_to_date">You have the latest version (%s)</string>
+    <string name="azu_egg_offline">Connect to the internet to see the surprise</string>
+    <string name="azu_egg_empty">The surprise is still being prepared. Stay tuned!</string>
+    <string name="azu_egg_load_failed">Could not load this one. Tap 7 times again to try another</string>
+    <string name="azu_egg_tap_to_close">Tap to close</string>
+    <string-array name="azu_egg_lines">
+        <item>Meow, you found me!</item>
+        <item>Thanks for your hard work today</item>
+        <item>A little secret just for you</item>
+        <item>Seven taps, how patient of you</item>
+        <item>Lucky draw!</item>
+        <item>Which one will it be next time?</item>
+        <item>Take a break</item>
+    </string-array>
 </resources>

@@ -38,10 +38,11 @@ object AzuUpdates {
 
     private fun prefs(context: Context) = context.getSharedPreferences("azu_updates", Context.MODE_PRIVATE)
 
-    /** App 啟動時呼叫：讓「關於」頁多出兩個項目 */
+    /** App 啟動時呼叫：讓「關於」頁多出兩個項目，連點版本號 7 下跳出彩蛋 */
     fun installAboutHooks() {
         AzuAboutHooks.checkForUpdates = { activity -> checkNow(activity) }
         AzuAboutHooks.showWhatsNew = { activity -> showWhatsNew(activity, markSeen = false) }
+        AzuAboutHooks.easterEgg = { activity -> AzuEasterEggActivity.start(activity) }
     }
 
     fun isCheckEnabled(context: Context) = prefs(context).getBoolean(KEY_ENABLED, true)
