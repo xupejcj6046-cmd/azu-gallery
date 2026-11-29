@@ -1,24 +1,42 @@
 package org.fossify.gallery.azu
 
 import android.content.Context
+import android.os.Environment
+import android.util.LruCache
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 
 /**
  * Azu 相簿：編輯後「儲存」會覆蓋照片，但先把原圖留一份在 App 自己的空間，
  * 之後在看圖頁選單可以「復原成原始照片」（像 Google 相簿那樣）。
  * - 同一張照片編輯很多次，只保留最早的原圖。
- * - 照片被刪除、改名或搬走之後，留著的原圖會自動清掉（找不到對應的照片）。
+ * - 照片改名、搬到別的資料夾之後，打開那張照片時會用「檔案大小＋修改時間」認出來，把原圖接過去。
+ * - 照片不見（刪除、丟進回收桶）超過 30 天，留著的原圖才會清掉；這段時間內還原回來照樣可以復原。
  * - 解除安裝 App 時，留著的原圖會一起被刪除。
  */
 object AzuOriginals {
     private const val PREFS = "azu_originals"
+
+    /** 照片不見多久之後，才把留著的原圖清掉 */
+    private const val GONE_KEEP_MS = 30L * 24 * 60 * 60 * 1000
+
+    // 整理、備份、接紀錄一次只做一件。背景的整理要寫好幾個檔，
+    // 看圖頁（主執行緒）問的時候如果剛好在整理，就先不等（tryLock），下次再接。
+    private val lock = ReentrantLock()
 
     private fun dir(context: Context) = File(context.filesDir, "azu_originals")
     private fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
     /** 「儲存副本」存出來的照片（沒有原圖可復原，但縮圖一樣標成編輯過） */
     private fun copies(context: Context) = context.getSharedPreferences("azu_edited_copies", Context.MODE_PRIVATE)
+
+    /** 每張編輯過的照片最後一次看到時的「大小:修改時間（秒）」，改名或搬走之後靠它認回來 */
+    private fun prints(context: Context) = context.getSharedPreferences("azu_edited_prints", Context.MODE_PRIVATE)
+
+    /** 照片不見了：第一次發現的時間 */
+    private fun goneSince(context: Context) = context.getSharedPreferences("azu_edited_gone", Context.MODE_PRIVATE)
 
     /** 同一個檔案可能寫成 /sdcard/... 或 /storage/emulated/0/...，統一成真正的路徑 */
     private fun key(path: String): String = try {
@@ -27,43 +45,74 @@ object AzuOriginals {
         File(path).absolutePath
     }
 
-    /** 這張照片有沒有留著原圖 */
-    fun has(context: Context, path: String): Boolean = backupFile(context, path) != null
+    private fun print(file: File): String? = if (file.isFile) "${file.length()}:${file.lastModified() / 1000}" else null
 
-    /** 相簿縮圖用：這張是不是用 Azu 相簿編輯過（只查記錄，不碰檔案，夠快） */
+    // 相簿每一格縮圖都會問「這張編輯過嗎」。清單和路徑換算記在記憶體裡，
+    // 不然每畫一格都要複製一次整份紀錄、再問一次檔案系統，照片多、捲得快時會卡。
+    @Volatile
+    private var editedKeys: Set<String>? = null
+    private val keyCache = LruCache<String, String>(4000)
+
+    private fun cachedKey(path: String): String = keyCache.get(path) ?: key(path).also { keyCache.put(path, it) }
+
+    /** 紀錄有變動之後呼叫，下次再重新讀 */
+    private fun changed() {
+        editedKeys = null
+    }
+
+    /** 這張照片有沒有留著原圖（看圖頁選單用，一次只問一張） */
+    fun has(context: Context, path: String): Boolean {
+        if (backupFile(context, path) != null) {
+            remember(context, path)
+            return true
+        }
+        return relink(context, path) && backupFile(context, path) != null
+    }
+
+    /** 相簿縮圖用：這張是不是用 Azu 相簿編輯過（只查記憶體裡的清單，夠快） */
     fun isEdited(context: Context, path: String): Boolean {
-        val p = prefs(context)
-        val c = copies(context)
-        if (p.all.isEmpty() && c.all.isEmpty()) return false
-        val k = key(path)
-        return p.contains(k) || c.contains(k)
+        val keys = editedKeys ?: HashSet<String>().apply {
+            addAll(prefs(context).all.keys)
+            addAll(copies(context).all.keys)
+        }.also { editedKeys = it }
+        if (keys.isEmpty()) return false
+        return cachedKey(path) in keys
     }
 
     /** 「儲存副本」之後呼叫 */
     fun markEdited(context: Context, path: String) {
         copies(context).edit().putBoolean(key(path), true).apply()
+        changed()
+        cleanupInBackground(context)
+    }
+
+    /** App 啟動、存完副本之後：背景整理一次（順便把每張照片現在的大小和時間記下來） */
+    fun cleanupInBackground(context: Context) {
         val app = context.applicationContext
         Thread { try { cleanup(app) } catch (_: Exception) {} }.start()
     }
 
-    fun backupFile(context: Context, path: String): File? {
+    private fun backupFile(context: Context, path: String): File? {
         val name = prefs(context).getString(key(path), null) ?: return null
         return File(dir(context), name).takeIf { it.isFile }
     }
 
+    /** 復原時用：這張照片留著的原圖（照片剛改名、搬過來的話，會先把紀錄接過來） */
+    fun originalFor(context: Context, path: String): File? = if (has(context, path)) backupFile(context, path) else null
+
     /** 覆蓋之前呼叫（背景執行緒）。已經有原圖就不再存。回傳 true 表示原圖已保留 */
-    fun backup(context: Context, path: String): Boolean {
+    fun backup(context: Context, path: String): Boolean = lock.withLock {
         cleanup(context)
         if (has(context, path)) return true
         val src = File(path)
         if (!src.isFile || !src.canRead()) return false
         val folder = dir(context).apply { mkdirs() }
         val dst = File(folder, UUID.randomUUID().toString() + if (src.extension.isNotEmpty()) "." + src.extension else "")
-        return try {
+        try {
             src.copyTo(dst, overwrite = true)
             if (dst.length() != src.length()) throw IllegalStateException("copy size mismatch")
             dst.setLastModified(src.lastModified())
-            prefs(context).edit().putString(key(path), dst.name).commit()
+            prefs(context).edit().putString(key(path), dst.name).commit().also { changed() }
         } catch (e: Exception) {
             dst.delete()
             false
@@ -71,44 +120,135 @@ object AzuOriginals {
     }
 
     /** 復原完成後呼叫：刪掉留著的原圖 */
-    fun forget(context: Context, path: String) {
+    fun forget(context: Context, path: String) = lock.withLock {
+        val k = key(path)
         backupFile(context, path)?.delete()
-        prefs(context).edit().remove(key(path)).commit()
+        prefs(context).edit().remove(k).commit()
+        if (!copies(context).contains(k)) {
+            prints(context).edit().remove(k).apply()
+            goneSince(context).edit().remove(k).apply()
+        }
+        changed()
     }
 
-    /** 清掉找不到照片、或原圖檔案不見的紀錄 */
-    fun cleanup(context: Context) {
+    /** 把這張照片現在的大小和修改時間記下來（有變才寫） */
+    private fun remember(context: Context, path: String) {
+        val k = key(path)
+        val now = print(File(k)) ?: return
+        val p = prints(context)
+        if (p.getString(k, null) != now) p.edit().putString(k, now).apply()
+    }
+
+    /**
+     * 這個路徑沒有紀錄時：看是不是某張「編輯過、現在原本的位置已經沒有」的照片改名或搬過來的
+     * （檔案大小和修改時間一樣），是的話把紀錄接到新的路徑。回傳 true 表示有接到。
+     */
+    private fun relink(context: Context, path: String): Boolean {
+        val p = prints(context)
+        val all = p.all
+        if (all.isEmpty()) return false
+        if (!lock.tryLock()) return false
+        try {
+            return relinkLocked(context, path, all)
+        } finally {
+            lock.unlock()
+        }
+    }
+
+    private fun relinkLocked(context: Context, path: String, all: Map<String, *>): Boolean {
+        val p = prints(context)
+        val k = key(path)
         val prefs = prefs(context)
+        val copies = copies(context)
+        if (prefs.contains(k) || copies.contains(k)) return false
+        val now = print(File(k)) ?: return false
+        val old = all.entries.firstOrNull { (oldKey, value) ->
+            value == now && oldKey != k && (prefs.contains(oldKey) || copies.contains(oldKey)) && isGone(oldKey)
+        }?.key ?: return false
+
+        prefs.getString(old, null)?.let { prefs.edit().remove(old).putString(k, it).commit() }
+        if (copies.contains(old)) copies.edit().remove(old).putBoolean(k, true).commit()
+        p.edit().remove(old).putString(k, now).commit()
+        goneSince(context).edit().remove(old).apply()
+        changed()
+        return true
+    }
+
+    /**
+     * 整理紀錄：
+     * - 原圖檔案不見的紀錄直接清掉。
+     * - 照片還在：把現在的大小和修改時間記下來。
+     * - 照片不見：先記下發現的時間，超過 30 天還沒回來（也沒被接到新路徑）才清掉。
+     */
+    fun cleanup(context: Context) = lock.withLock {
+        val now = System.currentTimeMillis()
+        val prefs = prefs(context)
+        val copies = copies(context)
+        val prints = prints(context)
+        val gone = goneSince(context)
         val folder = dir(context)
         val editor = prefs.edit()
+        val copyEditor = copies.edit()
+        val printEditor = prints.edit()
+        val goneEditor = gone.edit()
+
+        /** 照片不見超過期限了嗎（順便更新「大小:時間」和「不見多久」的紀錄） */
+        fun expired(path: String): Boolean {
+            if (!isGone(path)) {
+                if (gone.contains(path)) goneEditor.remove(path)
+                print(File(path))?.let { if (prints.getString(path, null) != it) printEditor.putString(path, it) }
+                return false
+            }
+            val since = gone.getLong(path, 0L)
+            if (since == 0L || since > now) {
+                goneEditor.putLong(path, now)
+                return false
+            }
+            return now - since > GONE_KEEP_MS
+        }
+
         val kept = HashSet<String>()
+        val alive = HashSet<String>()
         for ((path, value) in prefs.all) {
             val name = value as? String
             val backup = name?.let { File(folder, it) }
-            if (backup == null || !backup.isFile || isGone(path)) {
+            if (backup == null || !backup.isFile || expired(path)) {
                 backup?.delete()
                 editor.remove(path)
             } else {
                 kept.add(name)
+                alive.add(path)
             }
         }
+        for (path in copies.all.keys) {
+            if (expired(path)) copyEditor.remove(path) else alive.add(path)
+        }
+        // 已經沒有對應紀錄的「大小:時間」和「不見多久」
+        prints.all.keys.forEach { if (it !in alive) printEditor.remove(it) }
+        gone.all.keys.forEach { if (it !in alive) goneEditor.remove(it) }
+
         editor.commit()
-        val copies = copies(context)
-        val copyEditor = copies.edit()
-        copies.all.keys.forEach { if (isGone(it)) copyEditor.remove(it) }
-        copyEditor.apply()
+        copyEditor.commit()
+        printEditor.commit()
+        goneEditor.commit()
+        changed()
         // 沒有紀錄的孤兒檔案
         folder.listFiles()?.forEach { if (it.name !in kept) it.delete() }
     }
 
     /**
-     * 照片確定不在了。整個資料夾都找不到時不算（可能是記憶卡、隨身碟暫時拔掉），
-     * 不然拔掉記憶卡後編輯別張照片，記憶卡上照片的原圖會被當成沒用的刪掉。
+     * 照片確定不在了：檔案不存在，而且它所在的儲存空間是接著的。
+     * 記憶卡、隨身碟拔掉時上面的照片也「不存在」，那種不算，等插回來再說
+     * （不然拔掉記憶卡後，卡上照片的原圖會被當成沒用的清掉）。
      */
     private fun isGone(path: String): Boolean {
         val file = File(path)
         if (file.exists()) return false
-        return file.parentFile?.exists() == true
+        return when (Environment.getExternalStorageState(file)) {
+            Environment.MEDIA_MOUNTED -> true
+            // 不在任何已知的儲存空間裡：/storage 底下的就是拔掉的記憶卡或隨身碟
+            else -> !path.startsWith("/storage/") && !path.startsWith("/mnt/")
+        }
     }
 
     /** 設定頁用：留著的原圖有幾張、總共多大 */
@@ -121,7 +261,7 @@ object AzuOriginals {
      * 設定頁「清除保留的原圖」：刪掉所有留著的原圖。
      * 編輯過的照片本身不動，縮圖上的「編輯過」小筆也保留（改記到 azu_edited_copies）。
      */
-    fun clearAll(context: Context) {
+    fun clearAll(context: Context) = lock.withLock {
         val prefs = prefs(context)
         val copyEditor = copies(context).edit()
         for (path in prefs.all.keys) {
@@ -129,6 +269,7 @@ object AzuOriginals {
         }
         copyEditor.commit()
         prefs.edit().clear().commit()
+        changed()
         dir(context).listFiles()?.forEach { it.delete() }
     }
 }

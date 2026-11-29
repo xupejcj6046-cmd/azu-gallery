@@ -260,7 +260,7 @@ class AzuGeometryView(context: Context, attrs: AttributeSet?) : View(context, at
         val outH = max(1, (imgH / z).roundToInt())
         val out = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
         val c = Canvas(out)
-        c.drawColor(Color.WHITE)
+        if (!src.hasAlpha()) c.drawColor(Color.WHITE)   // 有透明背景的圖保留透明
         c.translate(outW / 2f, outH / 2f)
         c.rotate(angle)
         c.translate(-imgW / 2f, -imgH / 2f)
@@ -285,7 +285,7 @@ class AzuGeometryView(context: Context, attrs: AttributeSet?) : View(context, at
         m.setPolyToPoly(corners, 0, floatArrayOf(0f, 0f, outW.toFloat(), 0f, outW.toFloat(), outH.toFloat(), 0f, outH.toFloat()), 0, 4)
         val out = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
         val c = Canvas(out)
-        c.drawColor(Color.WHITE)
+        if (!src.hasAlpha()) c.drawColor(Color.WHITE)   // 有透明背景的圖保留透明
         c.drawBitmap(src, m, Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG))
         return out
     }

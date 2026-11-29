@@ -1190,6 +1190,8 @@ class EditActivity : BaseCropActivity() {
         val paths = arrayListOf(path)
         rescanPaths(paths) {
             fixDateTaken(paths, false)
+            // Azu 相簿：記下存好之後的檔案大小和時間（之後改名、搬走才認得回來）
+            AzuOriginals.cleanupInBackground(this)
             setResult(RESULT_OK, intent)
             toast(org.fossify.commons.R.string.file_saved)
             if (azuShareAfterSave) azuShareSavedAndFinish(path, null) else finish()

@@ -402,7 +402,7 @@ class ViewPagerActivity : BaseViewerActivity(), ViewPager.OnPageChangeListener, 
             positive = org.fossify.commons.R.string.yes,
             negative = org.fossify.commons.R.string.no
         ) {
-            val backup = AzuOriginals.backupFile(this, path)
+            val backup = AzuOriginals.originalFor(this, path)
             if (backup == null) {
                 toast(org.fossify.commons.R.string.unknown_error_occurred)
                 refreshMenuItems()
@@ -1361,6 +1361,7 @@ class ViewPagerActivity : BaseViewerActivity(), ViewPager.OnPageChangeListener, 
                 updateDBMediaPath(oldPath, it)
             }
             updateActionbarTitle()
+            refreshMenuItems()   // Azu 相簿：改名後「復原成原始照片」要照新檔名重新判斷
         }
     }
 

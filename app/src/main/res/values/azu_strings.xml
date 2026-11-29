@@ -80,7 +80,7 @@
     <string name="azu_save_to_gallery">Save to gallery (as a new photo)</string>
     <string name="azu_save_to_gallery_and_share">Save to gallery and share</string>
     <string name="azu_whats_new_title">Updated to %s</string>
-    <string name="azu_whats_new_text">• New versions are now noticed when you open the app (it used to check only once a day); \"Later\" snoozes the same version for a day\n• Touches are ignored for a moment while the editor applies changes when switching tools\n• Kept originals of photos on an SD card or USB drive are no longer deleted while the card is removed\n• Scroll mode in the comic reader reopens where you left off, and scrolling back up no longer jumps past pages; very long single images no longer crash</string>
+    <string name="azu_whats_new_text">• Edited photos can still be reverted to the original after being renamed, moved, or restored from the recycle bin (open the photo once to re-link it)\n• Kept originals are now removed only after the photo has been missing for 30 days\n• Images with a transparent background keep their transparency after drawing or straightening</string>
     <string name="azu_got_it">Got it</string>
     <string name="azu_update_title">New version available</string>
     <string name="azu_update_message">Azu Gallery %1$s is available (you have %2$s).\n\nTap "Download" to download the installer in your browser, then open it to update. Your data and settings are kept.</string>

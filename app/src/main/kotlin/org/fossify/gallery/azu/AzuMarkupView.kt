@@ -200,7 +200,8 @@ class AzuMarkupView(context: Context, attrs: AttributeSet?) : View(context, attr
         val src = full ?: return null
         val out = Bitmap.createBitmap(imgW, imgH, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(out)
-        canvas.drawColor(Color.WHITE)
+        // 有透明背景的圖（貼圖、去背圖）要保留透明，不要墊白底
+        if (!src.hasAlpha()) canvas.drawColor(Color.WHITE)
         canvas.drawBitmap(src, 0f, 0f, Paint(Paint.FILTER_BITMAP_FLAG))
         val list = synchronized(marks) { ArrayList(marks) }
         val p = Paint(Paint.ANTI_ALIAS_FLAG)
