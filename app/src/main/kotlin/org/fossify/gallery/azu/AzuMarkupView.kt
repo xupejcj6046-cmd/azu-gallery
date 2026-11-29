@@ -161,6 +161,18 @@ class AzuMarkupView(context: Context, attrs: AttributeSet?) : View(context, attr
         invalidate()
     }
 
+    /** 清掉圖和標記（換成接力編輯的新圖之前用） */
+    fun clear() {
+        full = null
+        preview = null
+        mosaicShader = null
+        marks.clear()
+        redoStack.clear()
+        current = null
+        onHistoryChanged?.invoke()
+        invalidate()
+    }
+
     fun undo() {
         if (marks.isEmpty()) return
         redoStack.add(marks.removeAt(marks.lastIndex))

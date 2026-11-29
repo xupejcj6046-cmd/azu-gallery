@@ -89,9 +89,11 @@ import org.fossify.gallery.helpers.ColorModeHelper
 import org.fossify.gallery.helpers.FilterThumbnailsManager
 import org.fossify.gallery.helpers.getPermissionToRequest
 import org.fossify.gallery.models.FilterItem
+import android.view.View
 import java.io.File
 import java.io.FileOutputStream
 import java.io.OutputStream
+import kotlin.math.abs
 import kotlin.math.max
 
 class EditActivity : BaseCropActivity() {
@@ -145,6 +147,14 @@ class EditActivity : BaseCropActivity() {
     private var azuFullLoading = false
     private val azuFullWaiters = ArrayList<(Bitmap) -> Unit>()
     private var wasGeometryLoaded = false
+
+    // Azu 相簿：換模式時把改動接下去（暫存圖），最後一次存檔
+    private var azuSourceUri: Uri? = null   // 真正的原圖，讀 EXIF 用
+    private var azuChained = false          // 已經有改動接到暫存圖上
+    private var azuChaining = false
+    private var azuChainStep = 0
+    private var azuFullGen = 0
+    private var azuLastAction = PRIMARY_ACTION_NONE
 
     override val cropImageView: CropImageView
         get() = binding.cropImageView
@@ -242,6 +252,8 @@ class EditActivity : BaseCropActivity() {
                     && extras.get(MediaStore.EXTRA_OUTPUT) is Uri -> extras.get(MediaStore.EXTRA_OUTPUT) as Uri
             else -> uri!!
         }
+        azuSourceUri = uri
+        azuClearChainFiles()
 
         if (isCropIntent) {
             binding.bottomEditorPrimaryActions.root.beGone()
@@ -277,6 +289,7 @@ class EditActivity : BaseCropActivity() {
     override fun onDestroy() {
         super.onDestroy()
         ColorModeHelper.resetColorMode(this)
+        if (isFinishing) azuClearChainFiles()
     }
 
     private fun loadDefaultImageView() {
@@ -314,7 +327,7 @@ class EditActivity : BaseCropActivity() {
                 ): Boolean {
                     ColorModeHelper.setColorModeForImage(this@EditActivity, bitmap, config.ultraHdrRendering)
                     val currentFilter = getFiltersAdapter()?.getCurrentFilter()
-                    if (filterInitialBitmap == null) {
+                    if (filterInitialBitmap == null && !azuChained) {
                         loadCropImageView()
                         bottomCropRotateClicked()
                     }
@@ -372,10 +385,15 @@ class EditActivity : BaseCropActivity() {
     }
 
     private fun setOldExif() {
-        oldExif = readExif(uri!!)
+        // Azu 相簿：接力編輯時 uri 是暫存圖，EXIF 要從原圖讀
+        oldExif = readExif(azuSourceUri ?: uri!!)
     }
 
     private fun startSaveFlow(overwrite: Boolean) {
+        if (azuChaining) {
+            toast(R.string.azu_loading_image)
+            return
+        }
         overwriteRequested = overwrite
         setOldExif()
         when {
@@ -753,6 +771,9 @@ class EditActivity : BaseCropActivity() {
     }
 
     private fun updatePrimaryActionButtons() {
+        // Azu 相簿：換到別的模式前，先把目前的改動接下去
+        if (azuMaybeChain()) return
+        azuLastAction = currPrimaryAction
         if (binding.cropImageView.isGone() && currPrimaryAction == PRIMARY_ACTION_CROP_ROTATE) {
             loadCropImageView()
         } else if (binding.defaultImageView.isGone() && (currPrimaryAction == PRIMARY_ACTION_FILTER || currPrimaryAction == PRIMARY_ACTION_ADJUST)) {
@@ -1134,6 +1155,7 @@ class EditActivity : BaseCropActivity() {
         if (azuFullLoading) return
         azuFullLoading = true
         val source = uri ?: return
+        val gen = azuFullGen
         ensureBackgroundThread {
             val bitmap = try {
                 azuLoadEditableBitmap(source)
@@ -1146,6 +1168,13 @@ class EditActivity : BaseCropActivity() {
             }
             runOnUiThread {
                 azuFullLoading = false
+                if (gen != azuFullGen) {
+                    // 載入途中已經換成接力的新圖：丟掉舊的，重新載
+                    val waiters = ArrayList(azuFullWaiters)
+                    azuFullWaiters.clear()
+                    waiters.forEach { azuWithFullBitmap(it) }
+                    return@runOnUiThread
+                }
                 if (bitmap == null) {
                     azuFullWaiters.clear()
                     wasDrawCanvasPositioned = false
@@ -1174,7 +1203,148 @@ class EditActivity : BaseCropActivity() {
     }
 
     private fun azuHasUnsavedChanges(): Boolean {
-        return binding.editorDrawCanvas.hasChanges || !azuAdjust.isIdentity || binding.azuGeometryView.hasChanges
+        return azuChained || binding.editorDrawCanvas.hasChanges || !azuAdjust.isIdentity || binding.azuGeometryView.hasChanges ||
+                azuHasFilter() || (binding.cropImageView.isVisible() && azuCropHasChanges())
+    }
+
+    // ----- 接力編輯：換模式時把改動做成暫存圖，下一個模式從這張圖接著改 -----
+
+    private fun azuChainDir() = File(cacheDir, "azu_edit_chain")
+
+    private fun azuClearChainFiles() {
+        try {
+            azuChainDir().deleteRecursively()
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun azuHasFilter(): Boolean {
+        val name = getFiltersAdapter()?.getCurrentFilter()?.filter?.name ?: return false
+        return name != getString(org.fossify.commons.R.string.none)
+    }
+
+    private fun azuCropHasChanges(): Boolean {
+        val v = binding.cropImageView
+        if (v.rotatedDegrees % 360 != 0 || v.isFlippedHorizontally || v.isFlippedVertically) return true
+        val r = v.cropRect ?: return false
+        val w = v.wholeImageRect ?: return false
+        val tol = max(2, max(w.width(), w.height()) / 200)
+        return abs(r.left - w.left) > tol || abs(r.top - w.top) > tol || abs(r.right - w.right) > tol || abs(r.bottom - w.bottom) > tol
+    }
+
+    private fun azuViewFor(action: Int): View? = when (action) {
+        PRIMARY_ACTION_FILTER, PRIMARY_ACTION_ADJUST -> binding.defaultImageView
+        PRIMARY_ACTION_CROP_ROTATE -> binding.cropImageView
+        PRIMARY_ACTION_DRAW -> binding.editorDrawCanvas
+        PRIMARY_ACTION_GEOMETRY -> binding.azuGeometryView
+        else -> null
+    }
+
+    private fun azuVisibleEditorView(): View? = listOf(
+        binding.defaultImageView, binding.cropImageView, binding.editorDrawCanvas, binding.azuGeometryView
+    ).firstOrNull { it.isVisible() }
+
+    /** 要換模式、而且目前模式有改動：在背景做成暫存圖，做完再換。回傳 true 表示正在處理 */
+    private fun azuMaybeChain(): Boolean {
+        if (azuChaining) return true
+        if (isCropIntent) return false
+        val target = azuViewFor(currPrimaryAction) ?: return false
+        val current = azuVisibleEditorView() ?: return false
+        if (target == current) return false
+
+        val hasChanges = when (current) {
+            binding.defaultImageView -> azuHasFilter() || !azuAdjust.isIdentity
+            binding.cropImageView -> azuCropHasChanges()
+            binding.editorDrawCanvas -> binding.editorDrawCanvas.hasChanges
+            else -> binding.azuGeometryView.hasChanges
+        }
+        if (!hasChanges) return false
+
+        val filter = getFiltersAdapter()?.getCurrentFilter()?.filter
+        val adjust = azuAdjust.copy()
+        val render: () -> Bitmap? = when (current) {
+            binding.defaultImageView -> fun(): Bitmap? {
+                val original = getOriginalBitmap()
+                filter?.processFilter(original)
+                return AzuAdjust.apply(original, adjust)
+            }
+
+            binding.cropImageView -> fun(): Bitmap? = binding.cropImageView.getCroppedImage()
+            binding.editorDrawCanvas -> fun(): Bitmap? = binding.editorDrawCanvas.render()
+            else -> fun(): Bitmap? = binding.azuGeometryView.render()
+        }
+
+        azuChaining = true
+        binding.azuChainProgress.beVisible()
+        // 最後存成 PNG/WEBP 的話暫存也用 PNG（保留透明），其他用最高品質 JPEG（快很多）
+        val lossless = saveUri.toString().lowercase().let { it.endsWith(".png") || it.endsWith(".webp") }
+        val step = ++azuChainStep
+        ensureBackgroundThread {
+            val file = try {
+                val bitmap = render() ?: throw IllegalStateException("render failed")
+                val dir = azuChainDir().apply { mkdirs() }
+                val f = File(dir, "step_$step." + if (lossless) "png" else "jpg")
+                FileOutputStream(f).use {
+                    bitmap.compress(if (lossless) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG, 100, it)
+                }
+                f
+            } catch (e: OutOfMemoryError) {
+                toast(org.fossify.commons.R.string.out_of_memory_error)
+                null
+            } catch (e: Exception) {
+                showErrorToast(e)
+                null
+            }
+            runOnUiThread {
+                azuChaining = false
+                binding.azuChainProgress.beGone()
+                if (isDestroyed || isFinishing) return@runOnUiThread
+                if (file == null) {
+                    // 失敗：留在原本的模式，改動還在
+                    currPrimaryAction = azuLastAction
+                    updatePrimaryActionButtons()
+                    return@runOnUiThread
+                }
+                azuApplyChain(file)
+                updatePrimaryActionButtons()
+            }
+        }
+        return true
+    }
+
+    /** 改用暫存圖當來源，各模式歸零（改動已經做進圖裡了） */
+    private fun azuApplyChain(file: File) {
+        val old = uri
+        uri = Uri.fromFile(file)
+        azuChained = true
+
+        // 濾鏡、調整
+        filterInitialBitmap = null
+        azuFilteredPreview = null
+        azuAdjust.reset()
+        updateAzuAdjustUi()
+        binding.bottomEditorFilterActions.bottomActionsFilterList.adapter = null
+
+        // 裁切
+        binding.cropImageView.resetCropRect()
+
+        // 畫圖、拉直與梯形校正
+        azuFullGen++
+        azuFullBitmap = null
+        wasDrawCanvasPositioned = false
+        wasGeometryLoaded = false
+        binding.editorDrawCanvas.clear()
+        binding.azuGeometryView.clear()
+        updateAzuGeometryUi()
+
+        // 全部藏起來，讓 updatePrimaryActionButtons 重新載入要去的模式
+        binding.defaultImageView.beGone()
+        binding.cropImageView.beGone()
+        binding.editorDrawCanvas.beGone()
+        binding.azuGeometryView.beGone()
+
+        // 上一張暫存圖用不到了
+        old?.path?.let { File(it) }?.takeIf { it.parentFile == azuChainDir() }?.delete()
     }
 
     // ----- 調整 -----

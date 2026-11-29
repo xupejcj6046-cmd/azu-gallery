@@ -93,6 +93,16 @@ class AzuGeometryView(context: Context, attrs: AttributeSet?) : View(context, at
         invalidate()
     }
 
+    /** 清掉圖（換成接力編輯的新圖之前用） */
+    fun clear() {
+        full = null
+        preview = null
+        imgW = 0
+        imgH = 0
+        angle = 0f
+        invalidate()
+    }
+
     fun reset() {
         if (mode == Mode.STRAIGHTEN) angle = 0f else resetCorners()
         onChanged?.invoke()
