@@ -245,7 +245,7 @@
             android:exported="true"
             android:label="@string/basic_editor">
 
-            <intent-filter android:name="foss-editor">
+            <intent-filter android:name="foss-editor" android:label="@string/app_launcher_name">
 
                 <action android:name="android.intent.action.EDIT" />
 

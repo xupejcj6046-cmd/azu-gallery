@@ -21,7 +21,7 @@ fun BaseSimpleActivity.copySingleFileSdk30(source: FileDirItem, destination: Fil
     var out: OutputStream? = null
     try {
 
-        out = getFileOutputStreamSync(destination.path, source.path.getMimeType())
+        out = azuNewFileOutputStreamSync(destination.path, source.path.getMimeType())
         inputStream = getFileInputStreamSync(source.path)!!
 
         var copiedSize = 0L
@@ -36,6 +36,9 @@ fun BaseSimpleActivity.copySingleFileSdk30(source: FileDirItem, destination: Fil
         out?.flush()
 
         return if (source.size == copiedSize && getDoesFilePathExist(destination.path)) {
+            // Azu 相簿：先關檔再把日期改回原本的（不然關檔時日期又會變成「現在」）
+            inputStream.close()
+            out?.close()
             if (baseConfig.keepLastModified) {
                 copyOldLastModified(source.path, destination.path)
                 val lastModified = File(source.path).lastModified()

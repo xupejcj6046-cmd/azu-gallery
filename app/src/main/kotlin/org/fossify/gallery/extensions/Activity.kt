@@ -465,7 +465,7 @@ fun BaseSimpleActivity.restoreRecycleBinPaths(paths: ArrayList<String>, callback
             var inputStream: InputStream? = null
             var out: OutputStream? = null
             try {
-                out = getFileOutputStreamSync(destination, source.getMimeType())
+                out = azuNewFileOutputStreamSync(destination, source.getMimeType())
                 inputStream = getFileInputStreamSync(source)
 
                 var copiedSize = 0L
@@ -484,6 +484,9 @@ fun BaseSimpleActivity.restoreRecycleBinPaths(paths: ArrayList<String>, callback
                 }
                 newPaths.add(destination)
 
+                // Azu 相簿：先關檔再把日期改回原本的（不然關檔時日期又會變成「現在」，還原後的照片會排到最新）
+                inputStream.close()
+                out?.close()
                 if (config.keepLastModified && lastModified != 0L) {
                     File(destination).setLastModified(lastModified)
                 }

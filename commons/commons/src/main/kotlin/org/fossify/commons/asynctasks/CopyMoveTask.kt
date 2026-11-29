@@ -259,7 +259,7 @@ class CopyMoveTask(
                 mDocuments[directory] = activity.getDocumentFile(directory)
             }
 
-            out = activity.getFileOutputStreamSync(destination.path, source.path.getMimeType(), mDocuments[directory])
+            out = activity.azuNewFileOutputStreamSync(destination.path, source.path.getMimeType(), mDocuments[directory])
             inputStream = activity.getFileInputStreamSync(source.path)!!
 
             var copiedSize = 0L
@@ -276,6 +276,11 @@ class CopyMoveTask(
 
             if (source.size == copiedSize && activity.getDoesFilePathExist(destination.path)) {
                 mTransferredFiles.add(source)
+                // Azu 相簿：先把檔案關好，再把日期改回原本的。
+                // 原本是先改日期才關檔，Android 11 以上關檔時系統會把修改日期又寫成「現在」，
+                // 結果搬移、複製後的照片日期都變成今天。
+                inputStream.close()
+                out?.close()
                 if (copyOnly) {
                     activity.rescanPath(destination.path) {
                         if (activity.baseConfig.keepLastModified) {
@@ -286,8 +291,6 @@ class CopyMoveTask(
                 } else if (activity.baseConfig.keepLastModified) {
                     updateLastModifiedValues(source, destination)
                     activity.rescanPath(destination.path)
-                    inputStream.close()
-                    out?.close()
                     deleteSourceFile(source)
                 } else {
                     inputStream.close()

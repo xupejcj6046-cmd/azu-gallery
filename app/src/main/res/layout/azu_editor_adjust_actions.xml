@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Azu 相簿：編輯器「調整」面板 -->
+<!-- Azu 相簿：編輯器「調整」面板。選項左右只留 7dp：7 個中文選項在 360dp 寬的手機上剛好放得下，不用左右滑才看得到「全部重設」 -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
@@ -19,36 +19,50 @@
             <TextView
                 android:id="@+id/azu_adj_brightness"
                 style="@style/AzuEditorChip"
+                android:paddingStart="7dp"
+                android:paddingEnd="7dp"
                 android:text="@string/azu_adj_brightness" />
 
             <TextView
                 android:id="@+id/azu_adj_contrast"
                 style="@style/AzuEditorChip"
+                android:paddingStart="7dp"
+                android:paddingEnd="7dp"
                 android:text="@string/azu_adj_contrast" />
 
             <TextView
                 android:id="@+id/azu_adj_saturation"
                 style="@style/AzuEditorChip"
+                android:paddingStart="7dp"
+                android:paddingEnd="7dp"
                 android:text="@string/azu_adj_saturation" />
 
             <TextView
                 android:id="@+id/azu_adj_warmth"
                 style="@style/AzuEditorChip"
+                android:paddingStart="7dp"
+                android:paddingEnd="7dp"
                 android:text="@string/azu_adj_warmth" />
 
             <TextView
                 android:id="@+id/azu_adj_sharpness"
                 style="@style/AzuEditorChip"
+                android:paddingStart="7dp"
+                android:paddingEnd="7dp"
                 android:text="@string/azu_adj_sharpness" />
 
             <TextView
                 android:id="@+id/azu_adj_vignette"
                 style="@style/AzuEditorChip"
+                android:paddingStart="7dp"
+                android:paddingEnd="7dp"
                 android:text="@string/azu_adj_vignette" />
 
             <TextView
                 android:id="@+id/azu_adj_reset"
                 style="@style/AzuEditorChip"
+                android:paddingStart="7dp"
+                android:paddingEnd="7dp"
                 android:text="@string/azu_adj_reset" />
         </LinearLayout>
     </HorizontalScrollView>

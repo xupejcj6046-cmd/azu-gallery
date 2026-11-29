@@ -2,9 +2,13 @@
 <!-- Azu 相簿：編輯器新工具用的樣式 -->
 <resources>
     <style name="AzuEditorToolButton">
-        <item name="android:layout_width">48dp</item>
+        <!-- 寬 42dp：8 個工具加分隔線共 353dp，360dp 寬的手機（很常見）才不會把最右邊的「空心／實心」擠出畫面 -->
+        <item name="android:layout_width">42dp</item>
         <item name="android:layout_height">48dp</item>
-        <item name="android:padding">12dp</item>
+        <item name="android:paddingStart">9dp</item>
+        <item name="android:paddingEnd">9dp</item>
+        <item name="android:paddingTop">12dp</item>
+        <item name="android:paddingBottom">12dp</item>
         <item name="android:background">?attr/selectableItemBackgroundBorderless</item>
         <item name="android:scaleType">fitCenter</item>
     </style>

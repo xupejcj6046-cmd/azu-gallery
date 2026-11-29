@@ -1095,6 +1095,25 @@ fun Context.getFileOutputStreamSync(path: String, mimeType: String, parentDocume
     }
 }
 
+/**
+ * Azu 相簿：複製、搬移、從回收桶還原時用來建立「新檔」。
+ * Android 11 以上只給「僅媒體」權限時，原本是透過系統的文件介面建檔，這樣建出來的檔案 App 沒辦法改它的日期，
+ * 搬移、還原後的照片日期就會變成「現在」。所以新檔先試著直接建立（成功的話 App 是擁有者，之後可以把日期改回原本的），
+ * 不行（例如不是相片資料夾）再走原本的方式。其他情況（有所有檔案權限、舊版 Android、記憶卡）完全照舊。
+ */
+fun Context.azuNewFileOutputStreamSync(path: String, mimeType: String, parentDocumentFile: DocumentFile? = null): OutputStream? {
+    if (isAccessibleWithSAFSdk30(path)) {
+        val target = File(path)
+        try {
+            if (!target.exists() && target.parentFile?.isDirectory == true) {
+                return FileOutputStream(target)
+            }
+        } catch (ignored: Exception) {
+        }
+    }
+    return getFileOutputStreamSync(path, mimeType, parentDocumentFile)
+}
+
 fun Context.showFileCreateError(path: String) {
     val error = String.format(getString(R.string.could_not_create_file), path)
     baseConfig.sdTreeUri = ""

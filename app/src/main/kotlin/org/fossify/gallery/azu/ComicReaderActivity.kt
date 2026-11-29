@@ -120,7 +120,7 @@ class ComicReaderActivity : SimpleActivity() {
             setupList()
         }
 
-        setupEdgeToEdge(padTopSystem = listOf(binding.comicTopBar), padBottomSystem = listOf(binding.comicPageNumber))
+        setupEdgeToEdge(padTopSystem = listOf(binding.comicTopBar), moveBottomSystem = listOf(binding.comicPageNumber))
         setupTapHandling()
         pageZoom = AzuPageZoom(binding.comicList, isEnabled = { !scrollMode }, onZoomEnd = ::snapToCurrentPage)
         scrollZoom = AzuScrollZoom(binding.comicList, isEnabled = { scrollMode })

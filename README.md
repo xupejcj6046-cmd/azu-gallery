@@ -10,6 +10,8 @@ Azu 相簿是 [Fossify Gallery](https://github.com/FossifyOrg/Gallery) 的修改
 - **不跳視窗**：沒有評分、捐款視窗；選「僅媒體」後不再一直要所有檔案權限。
 - **繁體中文**：改成台灣用語。
 
+支援的裝置：Android 8.0 以上的手機和平板。在模擬器上測過 Android 8、11、14、17 和 10 吋平板；各品牌自己改過的系統（Sharp、三星、小米、OPPO…）沒辦法模擬，遇到問題請回報手機型號和 Android 版本。
+
 下載：到 [Releases](../../releases) 下載 APK。套件名稱是 `com.azucat.gallery`，可以和原版 Fossify Gallery 同時安裝。
 
 修改清單和編譯方法見 [AZU-NOTICE.md](AZU-NOTICE.md)。

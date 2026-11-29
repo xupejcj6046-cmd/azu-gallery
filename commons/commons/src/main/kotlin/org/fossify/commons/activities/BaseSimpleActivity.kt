@@ -1060,22 +1060,17 @@ abstract class BaseSimpleActivity : EdgeToEdgeActivity() {
             checkConflicts(files, destinationPath, 0, LinkedHashMap()) {
                 toast(if (isCopyOperation) R.string.copying else R.string.moving)
                 val pair = Pair(files, destinationPath)
-                handleNotificationPermission { granted ->
-                    if (granted) {
-                        CopyMoveTask(
-                            activity = this,
-                            copyOnly = isCopyOperation,
-                            copyMediaOnly = copyPhotoVideoOnly,
-                            conflictResolutions = it,
-                            listener = copyMoveListener,
-                            copyHidden = copyHidden
-                        ).execute(pair)
-                    } else {
-                        PermissionRequiredDialog(
-                            activity = this,
-                            textId = R.string.allow_notifications_files,
-                            positiveActionCallback = { openNotificationSettings() })
-                    }
+                // Azu 相簿：原本不允許通知就不給複製／搬移（只跳「需要權限」）。
+                // 通知只是用來顯示進度，所以改成不允許也照樣做，只是通知列不會有進度。
+                handleNotificationPermission { _ ->
+                    CopyMoveTask(
+                        activity = this,
+                        copyOnly = isCopyOperation,
+                        copyMediaOnly = copyPhotoVideoOnly,
+                        conflictResolutions = it,
+                        listener = copyMoveListener,
+                        copyHidden = copyHidden
+                    ).execute(pair)
                 }
             }
         } else {

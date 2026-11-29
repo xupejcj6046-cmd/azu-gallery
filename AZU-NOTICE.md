@@ -49,6 +49,12 @@ Azu 相簿是 [Fossify Gallery](https://github.com/FossifyOrg/Gallery) 的修改
 | `activities/ViewPagerActivity.kt` | 投影片開始、停止時顯示說明 |
 | `azu/AzuOriginals.kt`、`activities/MediaActivity.kt` | 載入資料夾時把改名、搬過來的「編輯過」照片的紀錄接上 |
 | `azu/AzuEditorImages.kt`、`activities/EditActivity.kt` | 超過約 4000 萬像素的照片，畫圖、拉直前提示會縮小 |
+| `activities/EditActivity.kt` | Android 10 以下從相簿開編輯器時，「儲存」改成存回原檔並保留原圖（原本存成「檔名_1」，已有同名檔會被蓋掉）；工具列最上面兩排的顏色跟著主題（淺色主題原本是白字白底） |
+| `AndroidManifest.xml` | 系統「選擇編輯工具」視窗裡，編輯器的名稱從「基礎編輯工具」改成 App 名稱 |
+| `azu/ComicReaderActivity.kt` | 看本模式的頁碼標籤改成整個往上移，不再把背景拉到導覽列底下 |
+| `res/values/azu_styles.xml`、`res/layout/azu_editor_adjust_actions.xml` | 畫圖工具和「調整」選項縮窄，360dp 寬的手機一排放得下 |
+| `commons/…/asynctasks/CopyMoveTask.kt`、`commons/…/extensions/Activity-sdk30.kt`、`commons/…/extensions/Context-storage.kt`（`azuNewFileOutputStreamSync`）、`extensions/Activity.kt` | 複製、搬移、從回收桶還原：先關檔再把日期改回原本的；Android 11 以上只給「僅媒體」權限時，新檔先直接建立（這樣才有權改日期），不行再走原本的方式 |
+| `commons/…/activities/BaseSimpleActivity.kt` | 不允許通知也能複製、搬移（原本會被擋下來） |
 | `.github/dependabot.yml`（刪除） | 避免自動開一堆更新請求 |
 
 ## 怎麼編譯

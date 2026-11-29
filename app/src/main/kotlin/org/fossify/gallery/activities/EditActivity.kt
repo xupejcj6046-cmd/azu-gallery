@@ -272,7 +272,12 @@ class EditActivity : BaseCropActivity() {
             }
         }
 
+        // Azu 相簿：Android 10 以下，相簿自己開編輯器時會多帶一個「存成 檔名_1」的輸出位置（EXTRA_OUTPUT），
+        // 結果「儲存」其實存到 檔名_1（已經有同名檔還會直接蓋掉）、不會保留原圖、也沒有「編輯過」小筆。
+        // 改成跟 Android 11 以上一樣：存回原檔（存之前會先保留原圖）。別的 App 要裁切結果的用途照舊。
+        val azuOwnEdit = !isCropIntent && extras?.containsKey(REAL_FILE_PATH) == true && uri!!.scheme == "file"
         saveUri = when {
+            azuOwnEdit -> uri!!
             extras?.containsKey(MediaStore.EXTRA_OUTPUT) == true
                     && extras.get(MediaStore.EXTRA_OUTPUT) is Uri -> extras.get(MediaStore.EXTRA_OUTPUT) as Uri
             else -> uri!!
@@ -767,15 +772,25 @@ class EditActivity : BaseCropActivity() {
         updateAzuMarkupButtons()
     }
 
+    /**
+     * Azu 相簿：工具列最上面那一排壓在底部漸層最淡的地方。原本固定用白色，
+     * 淺色主題（背景是白的）時幾乎看不到，所以改成跟著主題的文字顏色：深色主題還是接近白色，淺色主題是深色。
+     */
+    private fun azuTopRowColor() = getProperTextColor()
+
     private fun updateAzuMarkupButtons() {
         val canvas = binding.editorDrawCanvas
         val actions = binding.bottomEditorDrawActions
         val primary = getProperPrimaryColor()
+        val idle = azuTopRowColor()
         azuToolButtons().forEach { (button, tool) ->
-            button.applyColorFilter(if (tool == canvas.tool) primary else Color.WHITE)
+            button.applyColorFilter(if (tool == canvas.tool) primary else idle)
         }
         actions.azuToolFill.setImageResource(if (canvas.filled) R.drawable.azu_ic_fill_on else R.drawable.azu_ic_fill_off)
-        actions.azuToolFill.applyColorFilter(Color.WHITE)
+        actions.azuToolFill.applyColorFilter(idle)
+        // 第二排的復原／取消復原也一樣（淺色主題時白色壓在淺灰上很淡）
+        actions.bottomDrawUndo.applyColorFilter(idle)
+        actions.azuDrawRedo.applyColorFilter(idle)
         // 空心／實心只對方框、圓框、文字有用
         val fillUseful = canvas.tool == AzuMarkupView.Tool.RECT || canvas.tool == AzuMarkupView.Tool.OVAL || canvas.tool == AzuMarkupView.Tool.TEXT
         actions.azuToolFill.alpha = if (fillUseful) 1f else 0.35f
@@ -959,7 +974,7 @@ class EditActivity : BaseCropActivity() {
             binding.bottomAspectRatios.bottomAspectRatioSixteenNine,
             binding.bottomAspectRatios.bottomAspectRatioOther,
         ).forEach {
-            it.setTextColor(Color.WHITE)
+            it.setTextColor(azuTopRowColor())
         }
 
         val currentAspectRatioButton = when (currAspectRatio) {
@@ -1668,8 +1683,10 @@ class EditActivity : BaseCropActivity() {
         val actions = binding.azuEditorAdjustActions
         val primary = getProperPrimaryColor()
         azuAdjustChips().forEachIndexed { index, chip ->
-            chip.setTextColor(if (index == azuAdjustKey) primary else Color.WHITE)
+            chip.setTextColor(if (index == azuAdjustKey) primary else azuTopRowColor())
         }
+        actions.azuAdjReset.setTextColor(azuTopRowColor())
+        actions.azuAdjValue.setTextColor(azuTopRowColor())
         val value = azuAdjustValue(azuAdjustKey)
         azuAdjustUpdatingUi = true
         if (azuAdjustIsOneSided(azuAdjustKey)) {
@@ -1764,8 +1781,11 @@ class EditActivity : BaseCropActivity() {
         val view = binding.azuGeometryView
         val primary = getProperPrimaryColor()
         val straighten = view.mode == AzuGeometryView.Mode.STRAIGHTEN
-        actions.azuGeoStraighten.setTextColor(if (straighten) primary else Color.WHITE)
-        actions.azuGeoPerspective.setTextColor(if (!straighten) primary else Color.WHITE)
+        actions.azuGeoStraighten.setTextColor(if (straighten) primary else azuTopRowColor())
+        actions.azuGeoPerspective.setTextColor(if (!straighten) primary else azuTopRowColor())
+        actions.azuGeoReset.setTextColor(azuTopRowColor())
+        actions.azuGeoAngleValue.setTextColor(azuTopRowColor())
+        actions.azuGeoHint.setTextColor(azuTopRowColor())
         actions.azuGeoAngleHolder.beVisibleIf(straighten)
         actions.azuGeoHint.beVisibleIf(!straighten)
         val progress = (view.angle * 10).toInt() + 450
