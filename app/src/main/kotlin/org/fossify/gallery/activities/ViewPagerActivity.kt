@@ -52,6 +52,9 @@ import org.fossify.commons.extensions.getDataColumn
 import org.fossify.commons.extensions.getDoesFilePathExist
 import org.fossify.commons.extensions.getDuration
 import org.fossify.commons.extensions.getFilenameFromPath
+import org.fossify.commons.extensions.getFileOutputStream
+import org.fossify.commons.dialogs.ConfirmationDialog
+import org.fossify.gallery.azu.AzuOriginals
 import org.fossify.commons.extensions.getFinalUriFromPath
 import org.fossify.commons.extensions.getImageResolution
 import org.fossify.commons.extensions.getIsPathDirectory
@@ -316,6 +319,9 @@ class ViewPagerActivity : BaseViewerActivity(), ViewPager.OnPageChangeListener, 
                     currentMedium.isFavorite && visibleBottomActions and BOTTOM_ACTION_TOGGLE_FAVORITE == 0 && !currentMedium.getIsInRecycleBin()
 
                 findItem(R.id.menu_restore_file).isVisible = currentMedium.path.startsWith(recycleBinPath)
+                // Azu 相簿：編輯「儲存」過的照片可以復原成原圖
+                findItem(R.id.menu_azu_revert).isVisible = currentMedium.isImage() && !currentMedium.getIsInRecycleBin() &&
+                        AzuOriginals.has(this@ViewPagerActivity, currentMedium.path)
                 findItem(R.id.menu_create_shortcut).isVisible = true
                 findItem(R.id.menu_change_orientation).isVisible = rotationDegrees == 0 && visibleBottomActions and BOTTOM_ACTION_CHANGE_ORIENTATION == 0
                 findItem(R.id.menu_rotate).setShowAsAction(
@@ -376,6 +382,7 @@ class ViewPagerActivity : BaseViewerActivity(), ViewPager.OnPageChangeListener, 
                 R.id.menu_resize -> resizeImage()
                 R.id.menu_settings -> launchSettings()
                 R.id.menu_copy_to_clipboard -> copyImageToClipboard()
+                R.id.menu_azu_revert -> azuRevertOriginal()
                 else -> return@setOnMenuItemClickListener false
             }
             return@setOnMenuItemClickListener true
@@ -383,6 +390,47 @@ class ViewPagerActivity : BaseViewerActivity(), ViewPager.OnPageChangeListener, 
 
         binding.mediumViewerToolbar.setNavigationOnClickListener {
             finish()
+        }
+    }
+
+    // Azu 相簿：把照片復原成編輯前留著的原圖
+    private fun azuRevertOriginal() {
+        val path = getCurrentPath()
+        ConfirmationDialog(
+            activity = this,
+            message = getString(R.string.azu_revert_confirm),
+            positive = org.fossify.commons.R.string.yes,
+            negative = org.fossify.commons.R.string.no
+        ) {
+            val backup = AzuOriginals.backupFile(this, path)
+            if (backup == null) {
+                toast(org.fossify.commons.R.string.unknown_error_occurred)
+                refreshMenuItems()
+                return@ConfirmationDialog
+            }
+            getFileOutputStream(FileDirItem(path, path.getFilenameFromPath()), true) { out ->
+                if (out == null) {
+                    toast(R.string.image_editing_failed)
+                    return@getFileOutputStream
+                }
+                ensureBackgroundThread {
+                    try {
+                        out.use { o -> backup.inputStream().use { it.copyTo(o) } }
+                        File(path).setLastModified(backup.lastModified())
+                        AzuOriginals.forget(this, path)
+                        rescanPaths(arrayListOf(path)) {
+                            runOnUiThread {
+                                toast(R.string.azu_reverted)
+                                mPos = -1
+                                mPrevHashcode = 0
+                                refreshViewPager()
+                            }
+                        }
+                    } catch (e: Exception) {
+                        showErrorToast(e)
+                    }
+                }
+            }
         }
     }
 

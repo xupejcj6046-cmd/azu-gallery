@@ -370,7 +370,7 @@ abstract class BaseSimpleActivity : EdgeToEdgeActivity() {
 
         for (i in 0 until menu.size) {
             try {
-                menu[i].icon?.setTint(color)
+                menu[i].icon?.mutate()?.setTint(color) // Azu 相簿：先 mutate，免得把別頁同一個圖示也染色
             } catch (ignored: Exception) {
             }
         }

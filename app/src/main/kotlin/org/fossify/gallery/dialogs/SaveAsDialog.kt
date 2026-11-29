@@ -50,7 +50,11 @@ class SaveAsDialog(
             }
 
             if (appendFilename) {
-                name += "_1"
+                // Azu 相簿：副本檔名自動找一個還沒用過的（_1、_2…），不會一按就問要不要覆蓋
+                val ext = extensionValue.text?.toString().orEmpty()
+                var n = 1
+                while (n < 1000 && java.io.File(realPath, "${name}_$n" + if (ext.isNotEmpty()) ".$ext" else "").exists()) n++
+                name += "_$n"
             }
 
             filenameValue.setText(name)

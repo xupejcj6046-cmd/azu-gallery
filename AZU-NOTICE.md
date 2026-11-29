@@ -24,6 +24,8 @@ Azu 相簿是 [Fossify Gallery](https://github.com/FossifyOrg/Gallery) 的修改
 | `azu/AzuAdjust.kt`、`azu/AzuGeometryView.kt`、`azu/AzuEditorImages.kt`（新增）、`layout/azu_editor_*_actions.xml`、`layout/bottom_editor_primary_actions.xml` | 編輯器新增「調整」（亮度、對比、飽和度、色溫、銳利度、暗角）和「拉直與梯形校正」 |
 | `activities/EditActivity.kt` | 接上上面三個工具；有修改時按返回會先問要不要放棄 |
 | `azu/AzuCollageActivity.kt`、`layout/azu_activity_collage.xml`（新增）、`menu/cab_media.xml`、`adapters/MediaAdapter.kt`、`foss/AndroidManifest.xml` | 多選 2～20 張圖片後，選單裡的「拼圖」：直向長圖、橫向長圖、格狀 |
+| `azu/AzuOriginals.kt`（新增）、`menu/menu_editor.xml`、`menu/menu_viewpager.xml`、`activities/ViewPagerActivity.kt`、`dialogs/SaveAsDialog.kt` | 編輯後「儲存」會保留原圖，可在看圖頁「復原成原始照片」；「儲存副本」自動取不重複的檔名；換模式時把改動接下去，最後存一次 |
+| `commons/` 的 `BaseSimpleActivity.kt`、`EdgeToEdgeActivity.kt` | 選單圖示上色前先 `mutate()`，修正打開編輯器後看圖頁圖示變灰 |
 | `.github/dependabot.yml`（刪除） | 避免自動開一堆更新請求 |
 
 ## 怎麼編譯

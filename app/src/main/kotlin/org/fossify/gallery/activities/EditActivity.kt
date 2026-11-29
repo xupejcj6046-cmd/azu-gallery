@@ -64,6 +64,7 @@ import org.fossify.gallery.azu.AzuAdjust
 import org.fossify.gallery.azu.AzuAdjustParams
 import org.fossify.gallery.azu.AzuGeometryView
 import org.fossify.gallery.azu.AzuMarkupView
+import org.fossify.gallery.azu.AzuOriginals
 import org.fossify.gallery.azu.azuLoadEditableBitmap
 import org.fossify.gallery.databinding.ActivityEditBinding
 import org.fossify.gallery.dialogs.OtherAspectRatioDialog
@@ -208,7 +209,7 @@ class EditActivity : BaseCropActivity() {
     private fun setupOptionsMenu() {
         binding.editorToolbar.setOnMenuItemClickListener { menuItem ->
             when (menuItem.itemId) {
-                R.id.save_as -> startSaveFlow(overwrite = false)
+                R.id.save_as -> if (isCropIntent) startSaveFlow(overwrite = false) else azuAskSaveMode()
                 R.id.overwrite_original -> startSaveFlow(overwrite = true)
                 R.id.edit -> editWith()
                 R.id.share -> shareImage()
@@ -1000,8 +1001,15 @@ class EditActivity : BaseCropActivity() {
             resolveUriScheme(
                 uri = saveUri,
                 onPath = { path ->
-                    ensureWritablePath(targetPath = path, confirmOverwrite = false) {
-                        saveBitmapToPath(bitmap, it, showSavingToast)
+                    ensureWritablePath(targetPath = path, confirmOverwrite = false) { target ->
+                        // Azu 相簿：覆蓋前先把原圖留一份，之後可以在看圖頁復原
+                        ensureBackgroundThread {
+                            if (AzuOriginals.backup(this, target)) {
+                                saveBitmapToPath(bitmap, target, showSavingToast)
+                            } else {
+                                toast(R.string.azu_backup_failed)
+                            }
+                        }
                     }
                 },
                 onContentUri = { contentUri ->
@@ -1200,6 +1208,20 @@ class EditActivity : BaseCropActivity() {
             finish()
         }
         return true
+    }
+
+    /** 存檔：像 Google 相簿一樣選「儲存（可復原）」或「儲存副本」 */
+    private fun azuAskSaveMode() {
+        val canKeepOriginal = saveUri.scheme == "file"
+        val items = arrayOf(
+            getString(if (canKeepOriginal) R.string.azu_save_keep_original else R.string.azu_save_overwrite),
+            getString(R.string.azu_save_copy)
+        )
+        getAlertDialogBuilder()
+            .setTitle(R.string.azu_save)
+            .setItems(items) { _, which -> startSaveFlow(overwrite = which == 0) }
+            .setNegativeButton(org.fossify.commons.R.string.cancel, null)
+            .show()
     }
 
     private fun azuHasUnsavedChanges(): Boolean {

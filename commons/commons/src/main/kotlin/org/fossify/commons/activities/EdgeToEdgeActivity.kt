@@ -172,7 +172,7 @@ abstract class EdgeToEdgeActivity : AppCompatActivity() {
         val menu = topAppBar.toolbar?.menu ?: return
         for (i in 0 until menu.size) {
             try {
-                menu[i].icon?.setTint(contrastColor)
+                menu[i].icon?.mutate()?.setTint(contrastColor) // Azu 相簿：先 mutate，免得把別頁同一個圖示也染色
             } catch (ignored: Exception) {
             }
         }

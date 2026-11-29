@@ -1,0 +1,80 @@
+package org.fossify.gallery.azu
+
+import android.content.Context
+import java.io.File
+import java.util.UUID
+
+/**
+ * Azu 相簿：編輯後「儲存」會覆蓋照片，但先把原圖留一份在 App 自己的空間，
+ * 之後在看圖頁選單可以「復原成原始照片」（像 Google 相簿那樣）。
+ * - 同一張照片編輯很多次，只保留最早的原圖。
+ * - 照片被刪除、改名或搬走之後，留著的原圖會自動清掉（找不到對應的照片）。
+ * - 解除安裝 App 時，留著的原圖會一起被刪除。
+ */
+object AzuOriginals {
+    private const val PREFS = "azu_originals"
+
+    private fun dir(context: Context) = File(context.filesDir, "azu_originals")
+    private fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+    /** 同一個檔案可能寫成 /sdcard/... 或 /storage/emulated/0/...，統一成真正的路徑 */
+    private fun key(path: String): String = try {
+        File(path).canonicalPath
+    } catch (e: Exception) {
+        File(path).absolutePath
+    }
+
+    /** 這張照片有沒有留著原圖 */
+    fun has(context: Context, path: String): Boolean = backupFile(context, path) != null
+
+    fun backupFile(context: Context, path: String): File? {
+        val name = prefs(context).getString(key(path), null) ?: return null
+        return File(dir(context), name).takeIf { it.isFile }
+    }
+
+    /** 覆蓋之前呼叫（背景執行緒）。已經有原圖就不再存。回傳 true 表示原圖已保留 */
+    fun backup(context: Context, path: String): Boolean {
+        cleanup(context)
+        if (has(context, path)) return true
+        val src = File(path)
+        if (!src.isFile || !src.canRead()) return false
+        val folder = dir(context).apply { mkdirs() }
+        val dst = File(folder, UUID.randomUUID().toString() + if (src.extension.isNotEmpty()) "." + src.extension else "")
+        return try {
+            src.copyTo(dst, overwrite = true)
+            if (dst.length() != src.length()) throw IllegalStateException("copy size mismatch")
+            dst.setLastModified(src.lastModified())
+            prefs(context).edit().putString(key(path), dst.name).commit()
+        } catch (e: Exception) {
+            dst.delete()
+            false
+        }
+    }
+
+    /** 復原完成後呼叫：刪掉留著的原圖 */
+    fun forget(context: Context, path: String) {
+        backupFile(context, path)?.delete()
+        prefs(context).edit().remove(key(path)).commit()
+    }
+
+    /** 清掉找不到照片、或原圖檔案不見的紀錄 */
+    fun cleanup(context: Context) {
+        val prefs = prefs(context)
+        val folder = dir(context)
+        val editor = prefs.edit()
+        val kept = HashSet<String>()
+        for ((path, value) in prefs.all) {
+            val name = value as? String
+            val backup = name?.let { File(folder, it) }
+            if (backup == null || !backup.isFile || !File(path).exists()) {
+                backup?.delete()
+                editor.remove(path)
+            } else {
+                kept.add(name)
+            }
+        }
+        editor.commit()
+        // 沒有紀錄的孤兒檔案
+        folder.listFiles()?.forEach { if (it.name !in kept) it.delete() }
+    }
+}
