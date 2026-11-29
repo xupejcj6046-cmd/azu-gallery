@@ -74,4 +74,9 @@
     <string name="azu_history_nothing_undo">Nothing to undo</string>
     <string name="azu_history_nothing_redo">Nothing to redo</string>
     <string name="azu_history_reset_done">Back to the original. Use "Redo step" to bring changes back.</string>
+    <string name="azu_edit_shared_label">Edit with Azu Gallery</string>
+    <string name="azu_save_and_share">Save and share (keeps the original)</string>
+    <string name="azu_save_overwrite_and_share">Save and share</string>
+    <string name="azu_save_to_gallery">Save to gallery (as a new photo)</string>
+    <string name="azu_save_to_gallery_and_share">Save to gallery and share</string>
 </resources>

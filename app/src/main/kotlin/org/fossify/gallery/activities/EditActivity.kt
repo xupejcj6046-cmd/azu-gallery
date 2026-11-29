@@ -1,5 +1,7 @@
 package org.fossify.gallery.activities
 
+import android.content.ClipData
+import android.content.ComponentName
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
@@ -50,6 +52,10 @@ import org.fossify.commons.extensions.onGlobalLayout
 import org.fossify.commons.extensions.onSeekBarChangeListener
 import org.fossify.commons.extensions.rescanPaths
 import org.fossify.commons.extensions.sharePathIntent
+import org.fossify.commons.extensions.getFinalUriFromPath
+import org.fossify.commons.extensions.getFilenameFromContentUri
+import org.fossify.commons.extensions.getCurrentFormattedDateTime
+import org.fossify.commons.extensions.internalStoragePath
 import org.fossify.commons.extensions.showErrorToast
 import org.fossify.commons.extensions.toast
 import org.fossify.commons.extensions.viewBinding
@@ -132,6 +138,8 @@ class EditActivity : BaseCropActivity() {
     private var isCropIntent = false
     private var isEditingWithThirdParty = false
     private var isSharingBitmap = false
+    private var azuSharedIn = false        // 從別的 App「分享」進來的照片（只能另存，不覆蓋）
+    private var azuShareAfterSave = false  // 存好之後接著跳出分享選單
     private var wasDrawCanvasPositioned = false
     private var oldExif: ExifInterface? = null
     private var filterInitialBitmap: Bitmap? = null
@@ -227,13 +235,20 @@ class EditActivity : BaseCropActivity() {
     }
 
     private fun initEditActivity() {
-        if (intent.data == null) {
+        // Azu 相簿：從 LINE、IG、Chrome 等「分享」進來的照片放在 EXTRA_STREAM
+        azuSharedIn = intent.action == Intent.ACTION_SEND
+        val incoming = intent.data ?: if (azuSharedIn) {
+            androidx.core.content.IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
+        } else {
+            null
+        }
+        if (incoming == null) {
             toast(R.string.invalid_image_path)
             finish()
             return
         }
 
-        uri = intent.data!!
+        uri = incoming
         originalUri = uri
         if (uri!!.scheme != "file" && uri!!.scheme != "content") {
             toast(R.string.unknown_file_location)
@@ -1008,8 +1023,12 @@ class EditActivity : BaseCropActivity() {
                     SaveAsDialog(this, it, true, callback = callback)
                 },
                 onContentUri = {
-                    val (path, append) = proposeNewFilePath(it)
-                    SaveAsDialog(this, path, append, callback = callback)
+                    if (azuSharedIn) {
+                        SaveAsDialog(this, azuSharedInSavePath(it), true, callback = callback)
+                    } else {
+                        val (path, append) = proposeNewFilePath(it)
+                        SaveAsDialog(this, path, append, callback = callback)
+                    }
                 }
             )
         }
@@ -1141,7 +1160,7 @@ class EditActivity : BaseCropActivity() {
                     } else {
                         setResult(RESULT_OK, intent)
                         toast(org.fossify.commons.R.string.file_saved)
-                        finish()
+                        if (azuShareAfterSave) azuShareSavedAndFinish(null, uri) else finish()
                     }
                 }
             } catch (e: Exception) {
@@ -1163,7 +1182,7 @@ class EditActivity : BaseCropActivity() {
             fixDateTaken(paths, false)
             setResult(RESULT_OK, intent)
             toast(org.fossify.commons.R.string.file_saved)
-            finish()
+            if (azuShareAfterSave) azuShareSavedAndFinish(path, null) else finish()
         }
     }
 
@@ -1231,18 +1250,73 @@ class EditActivity : BaseCropActivity() {
         return true
     }
 
-    /** 存檔：像 Google 相簿一樣選「儲存（可復原）」或「儲存副本」 */
+    /** 存檔：像 Google 相簿一樣選「儲存（可復原）」「儲存副本」「儲存並分享」 */
     private fun azuAskSaveMode() {
-        val canKeepOriginal = saveUri.scheme == "file"
-        val items = arrayOf(
-            getString(if (canKeepOriginal) R.string.azu_save_keep_original else R.string.azu_save_overwrite),
-            getString(R.string.azu_save_copy)
-        )
+        val labels = ArrayList<String>()
+        val actions = ArrayList<() -> Unit>()
+        fun add(label: Int, share: Boolean, overwrite: Boolean) {
+            labels.add(getString(label))
+            actions.add {
+                azuShareAfterSave = share
+                startSaveFlow(overwrite)
+            }
+        }
+
+        if (azuSharedIn) {
+            // 別的 App 傳來的圖不覆蓋，另存到相簿
+            add(R.string.azu_save_to_gallery, share = false, overwrite = false)
+            add(R.string.azu_save_to_gallery_and_share, share = true, overwrite = false)
+        } else {
+            val canKeepOriginal = saveUri.scheme == "file"
+            add(if (canKeepOriginal) R.string.azu_save_keep_original else R.string.azu_save_overwrite, share = false, overwrite = true)
+            add(R.string.azu_save_copy, share = false, overwrite = false)
+            add(if (canKeepOriginal) R.string.azu_save_and_share else R.string.azu_save_overwrite_and_share, share = true, overwrite = true)
+        }
+
         getAlertDialogBuilder()
             .setTitle(R.string.azu_save)
-            .setItems(items) { _, which -> startSaveFlow(overwrite = which == 0) }
+            .setItems(labels.toTypedArray()) { _, which -> actions[which]() }
             .setNegativeButton(org.fossify.commons.R.string.cancel, null)
             .show()
+    }
+
+    /** 分享進來的圖：建議存到「圖片」資料夾，檔名沿用原本的 */
+    private fun azuSharedInSavePath(contentUri: Uri): String {
+        var name = applicationContext.getFilenameFromContentUri(contentUri).orEmpty()
+        if (name.isEmpty()) name = "Azu_${getCurrentFormattedDateTime()}.jpg"
+        val ext = name.substringAfterLast('.', "").lowercase()
+        if (ext !in listOf("jpg", "jpeg", "png", "webp")) {
+            name = (if (ext.isEmpty()) name else name.substringBeforeLast('.')) + ".jpg"
+        }
+        return "${internalStoragePath.trimEnd('/')}/Pictures/$name"
+    }
+
+    /** 存好之後跳出分享選單（不列出本編輯器自己），然後關掉編輯器 */
+    private fun azuShareSavedAndFinish(path: String?, contentUri: Uri?) {
+        ensureBackgroundThread {
+            val shareUri = contentUri ?: path?.let { getFinalUriFromPath(it, BuildConfig.APPLICATION_ID) }
+            runOnUiThread {
+                if (shareUri != null) {
+                    val send = Intent(Intent.ACTION_SEND).apply {
+                        putExtra(Intent.EXTRA_STREAM, shareUri)
+                        type = contentResolver.getType(shareUri) ?: "image/*"
+                        clipData = ClipData.newRawUri(null, shareUri)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    val chooser = Intent.createChooser(send, getString(org.fossify.commons.R.string.share_via)).apply {
+                        putExtra(Intent.EXTRA_EXCLUDE_COMPONENTS, arrayOf(ComponentName(this@EditActivity, EditActivity::class.java)))
+                    }
+                    try {
+                        startActivity(chooser)
+                    } catch (e: Exception) {
+                        showErrorToast(e)
+                    }
+                } else {
+                    toast(org.fossify.commons.R.string.unknown_error_occurred)
+                }
+                finish()
+            }
+        }
     }
 
     private fun azuHasUnsavedChanges(): Boolean {

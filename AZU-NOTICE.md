@@ -26,6 +26,7 @@ Azu 相簿是 [Fossify Gallery](https://github.com/FossifyOrg/Gallery) 的修改
 | `azu/AzuCollageActivity.kt`、`layout/azu_activity_collage.xml`（新增）、`menu/cab_media.xml`、`adapters/MediaAdapter.kt`、`foss/AndroidManifest.xml` | 多選 2～20 張圖片後，選單裡的「拼圖」：直向長圖、橫向長圖、格狀 |
 | `azu/AzuOriginals.kt`（新增）、`menu/menu_editor.xml`、`menu/menu_viewpager.xml`、`activities/ViewPagerActivity.kt`、`dialogs/SaveAsDialog.kt` | 編輯後「儲存」會保留原圖，可在看圖頁「復原成原始照片」；「儲存副本」自動取不重複的檔名；換模式時把改動接下去，最後存一次 |
 | `activities/EditActivity.kt`、`menu/menu_editor.xml` | 編輯器上一步／下一步／重設（整個編輯過程）；讀圖不用快取，避免讀到同名的舊暫存圖 |
+| `AndroidManifest.xml`、`activities/EditActivity.kt` | 從別的 App 分享圖片進來直接編輯（另存到相簿）；存檔選項多「儲存並分享」 |
 | `layout/photo_item_grid.xml`、`adapters/MediaAdapter.kt`、`azu/AzuOriginals.kt` | 相簿縮圖左上角標出用本 App 編輯過的照片 |
 | `commons/` 的 `BaseSimpleActivity.kt`、`EdgeToEdgeActivity.kt` | 選單圖示上色前先 `mutate()`，修正打開編輯器後看圖頁圖示變灰 |
 | `.github/dependabot.yml`（刪除） | 避免自動開一堆更新請求 |

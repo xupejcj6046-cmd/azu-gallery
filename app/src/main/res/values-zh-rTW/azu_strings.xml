@@ -72,4 +72,9 @@
     <string name="azu_history_nothing_undo">已經是最早的樣子了</string>
     <string name="azu_history_nothing_redo">沒有下一步了</string>
     <string name="azu_history_reset_done">已回到原圖，按「下一步」可以一步步改回來</string>
+    <string name="azu_edit_shared_label">用 Azu 相簿編輯</string>
+    <string name="azu_save_and_share">儲存並分享（原圖會保留）</string>
+    <string name="azu_save_overwrite_and_share">儲存並分享</string>
+    <string name="azu_save_to_gallery">存到相簿（另存一張）</string>
+    <string name="azu_save_to_gallery_and_share">存到相簿並分享</string>
 </resources>

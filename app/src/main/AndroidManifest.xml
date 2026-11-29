@@ -245,6 +245,15 @@
                 <data android:mimeType="image/*" />
             </intent-filter>
 
+            <!-- Azu 相簿：從別的 App 分享照片進來直接編輯 -->
+            <intent-filter android:label="@string/azu_edit_shared_label">
+                <action android:name="android.intent.action.SEND" />
+
+                <category android:name="android.intent.category.DEFAULT" />
+
+                <data android:mimeType="image/*" />
+            </intent-filter>
+
             <intent-filter>
                 <action android:name="com.android.camera.action.CROP" />
 
