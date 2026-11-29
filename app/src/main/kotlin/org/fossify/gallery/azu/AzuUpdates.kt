@@ -19,18 +19,24 @@ import java.net.URL
  * Azu 相簿：
  * - 更新後第一次打開，顯示「這版更新了什麼」（內容在 azu_whats_new_text 字串，每次發佈要改）。
  *   按「知道了」才算看過；沒看到（例如畫面馬上換頁）下次打開會再跳。
- * - 每天最多一次到 GitHub 查有沒有新版，有的話跳出提示，可以勾「不再提示」（設定裡可以再打開）。
+ * - 打開 App 時到 GitHub 查有沒有新版（最多每小時一次），有的話跳出提示，可以勾「不再提示」（設定裡可以再打開）。
+ *   同一個新版按「稍後」之後，一天內不再提醒。
  * - 「關於」頁可以手動「檢查新版本」、看「這版更新了什麼」。
  *   只連 api.github.com，不送任何個人資料。
  */
 object AzuUpdates {
     private const val LATEST_URL = "https://api.github.com/repos/xupejcj6046-cmd/azu-gallery/releases/latest"
     private const val RELEASES_PAGE = "https://github.com/xupejcj6046-cmd/azu-gallery/releases/latest"
-    private const val CHECK_INTERVAL = 24L * 60 * 60 * 1000
+    // azu11 以前是一天查一次：當天裝了舊版，新版發佈後要等到隔天才提示（2026-11-29 使用者回報）
+    private const val CHECK_INTERVAL = 60L * 60 * 1000
+    private const val RETRY_AFTER_FAIL = 10L * 60 * 1000
+    private const val REMIND_INTERVAL = 24L * 60 * 60 * 1000
 
     private const val KEY_ENABLED = "check_enabled"
     private const val KEY_LAST_CHECK = "last_check"
     private const val KEY_SEEN_CODE = "seen_version_code"
+    private const val KEY_PROMPTED_VERSION = "prompted_version"
+    private const val KEY_PROMPTED_AT = "prompted_at"
 
     private var dialogShowing = false      // 同一時間只跳一個
     private var updatePromptShown = false  // 這次開 App 已經提示過新版
@@ -118,14 +124,20 @@ object AzuUpdates {
         ensureBackgroundThread {
             val latest = fetchLatest()
             if (latest == null) {
-                // 沒連上：一小時後再試
-                prefs(app).edit().putLong(KEY_LAST_CHECK, now - CHECK_INTERVAL + 60 * 60 * 1000).apply()
+                // 沒連上：過一會兒再試
+                prefs(app).edit().putLong(KEY_LAST_CHECK, now - CHECK_INTERVAL + RETRY_AFTER_FAIL).apply()
                 return@ensureBackgroundThread
             }
             if (!isNewer(latest.versionName, BuildConfig.VERSION_NAME)) return@ensureBackgroundThread
+            // 同一個新版已經提示過：一天內不再提醒
+            val p = prefs(app)
+            if (p.getString(KEY_PROMPTED_VERSION, null) == latest.versionName &&
+                now - p.getLong(KEY_PROMPTED_AT, 0L) in 0 until REMIND_INTERVAL
+            ) return@ensureBackgroundThread
             activity.runOnUiThread {
                 if (!activity.isFinishing && !activity.isDestroyed && !dialogShowing && !updatePromptShown) {
                     updatePromptShown = true
+                    p.edit().putString(KEY_PROMPTED_VERSION, latest.versionName).putLong(KEY_PROMPTED_AT, now).apply()
                     showUpdateDialog(activity, latest, showDontAsk = true)
                 }
             }

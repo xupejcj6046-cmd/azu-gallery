@@ -85,7 +85,7 @@ object AzuOriginals {
         for ((path, value) in prefs.all) {
             val name = value as? String
             val backup = name?.let { File(folder, it) }
-            if (backup == null || !backup.isFile || !File(path).exists()) {
+            if (backup == null || !backup.isFile || isGone(path)) {
                 backup?.delete()
                 editor.remove(path)
             } else {
@@ -95,10 +95,20 @@ object AzuOriginals {
         editor.commit()
         val copies = copies(context)
         val copyEditor = copies.edit()
-        copies.all.keys.forEach { if (!File(it).exists()) copyEditor.remove(it) }
+        copies.all.keys.forEach { if (isGone(it)) copyEditor.remove(it) }
         copyEditor.apply()
         // 沒有紀錄的孤兒檔案
         folder.listFiles()?.forEach { if (it.name !in kept) it.delete() }
+    }
+
+    /**
+     * 照片確定不在了。整個資料夾都找不到時不算（可能是記憶卡、隨身碟暫時拔掉），
+     * 不然拔掉記憶卡後編輯別張照片，記憶卡上照片的原圖會被當成沒用的刪掉。
+     */
+    private fun isGone(path: String): Boolean {
+        val file = File(path)
+        if (file.exists()) return false
+        return file.parentFile?.exists() == true
     }
 
     /** 設定頁用：留著的原圖有幾張、總共多大 */

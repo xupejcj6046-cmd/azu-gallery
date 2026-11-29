@@ -80,7 +80,7 @@
     <string name="azu_save_to_gallery">Save to gallery (as a new photo)</string>
     <string name="azu_save_to_gallery_and_share">Save to gallery and share</string>
     <string name="azu_whats_new_title">Updated to %s</string>
-    <string name="azu_whats_new_text">• Pinch or double tap to zoom in the comic scroll mode\n• New setting to clear all originals kept after editing\n• Deleting a file with the same name no longer overwrites the older one in the recycle bin\n• Removed the app icon color option, which had no effect</string>
+    <string name="azu_whats_new_text">• New versions are now noticed when you open the app (it used to check only once a day); \"Later\" snoozes the same version for a day\n• Touches are ignored for a moment while the editor applies changes when switching tools\n• Kept originals of photos on an SD card or USB drive are no longer deleted while the card is removed</string>
     <string name="azu_got_it">Got it</string>
     <string name="azu_update_title">New version available</string>
     <string name="azu_update_message">Azu Gallery %1$s is available (you have %2$s).\n\nTap "Download" to download the installer in your browser, then open it to update. Your data and settings are kept.</string>

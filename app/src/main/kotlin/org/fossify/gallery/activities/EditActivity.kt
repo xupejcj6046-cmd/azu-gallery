@@ -1567,6 +1567,15 @@ class EditActivity : BaseCropActivity() {
     }
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        // 換模式時改動在背景處理，這段時間不讓手指再改畫布或裁切框（不然存進去的那一步可能不對）
+        if (azuChaining) {
+            if (ev.actionMasked == MotionEvent.ACTION_UP || ev.actionMasked == MotionEvent.ACTION_CANCEL) {
+                val cancel = MotionEvent.obtain(ev).apply { action = MotionEvent.ACTION_CANCEL }
+                super.dispatchTouchEvent(cancel)
+                cancel.recycle()
+            }
+            return true
+        }
         val handled = super.dispatchTouchEvent(ev)
         if (ev.actionMasked == MotionEvent.ACTION_UP || ev.actionMasked == MotionEvent.ACTION_CANCEL) {
             binding.root.postDelayed({ if (!isDestroyed) azuUpdateHistoryButtons() }, 150)

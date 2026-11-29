@@ -37,6 +37,8 @@ Azu 相簿是 [Fossify Gallery](https://github.com/FossifyOrg/Gallery) 的修改
 | `azu/AzuOriginals.kt`、`activities/SettingsActivity.kt`、`layout/activity_settings.xml` | 設定裡「清除編輯時保留的原圖」 |
 | `extensions/Activity.kt`、`interfaces/MediumDao.kt` | 回收桶已有同名舊檔時，先把舊檔改名成「名稱(1)」，不再被新刪的檔案蓋掉 |
 | `commons/` 的 `CustomizationActivity.kt` | 自訂外觀不顯示「圖示顏色」、不改圖示、不跳圖示警告 |
+| `azu/AzuUpdates.kt`、`PRIVACY.md` | 打開 App 最多每小時查一次新版（原本每天一次）；同一版按「稍後」一天內不再提醒 |
+| `activities/EditActivity.kt` | 換模式時背景處理改動的那一下不接受觸控 |
 | `.github/dependabot.yml`（刪除） | 避免自動開一堆更新請求 |
 
 ## 怎麼編譯
