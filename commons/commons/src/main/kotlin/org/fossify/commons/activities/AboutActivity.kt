@@ -25,6 +25,7 @@ import org.fossify.commons.compose.screens.AboutScreen
 import org.fossify.commons.compose.screens.AboutSection
 import org.fossify.commons.compose.screens.HelpUsSection
 import org.fossify.commons.compose.screens.OtherSection
+import org.fossify.commons.helpers.AzuAboutHooks
 import org.fossify.commons.compose.screens.SocialSection
 import org.fossify.commons.compose.theme.AppThemeSurface
 import org.fossify.commons.dialogs.ConfirmationAdvancedAlertDialog
@@ -123,7 +124,9 @@ class AboutActivity : BaseComposeActivity() {
                         onLicenseClick = ::onLicenseClick,
                         versionName = versionName,
                         packageName = packageName,
-                        onVersionClick = ::onVersionClick
+                        onVersionClick = ::onVersionClick,
+                        onCheckUpdateClick = AzuAboutHooks.checkForUpdates?.let { hook -> { hook(this@AboutActivity) } },
+                        onWhatsNewClick = AzuAboutHooks.showWhatsNew?.let { hook -> { hook(this@AboutActivity) } }
                     )
                 }
             }
@@ -320,6 +323,8 @@ class AboutActivity : BaseComposeActivity() {
     }
 
     private fun onVersionClick() {
+        // Azu 相簿：點版本號也檢查新版本
+        AzuAboutHooks.checkForUpdates?.invoke(this)
         if (firstVersionClickTS == 0L) {
             firstVersionClickTS = System.currentTimeMillis()
             Handler(Looper.getMainLooper()).postDelayed({

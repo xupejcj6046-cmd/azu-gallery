@@ -95,6 +95,8 @@ internal fun OtherSection(
     versionName: String,
     packageName: String,
     onVersionClick: () -> Unit,
+    onCheckUpdateClick: (() -> Unit)? = null, // Azu 相簿
+    onWhatsNewClick: (() -> Unit)? = null,    // Azu 相簿
 ) {
     SettingsGroup(title = {
         SettingsTitleTextComponent(
@@ -120,6 +122,21 @@ internal fun OtherSection(
             text = stringResource(id = R.string.third_party_licences),
             icon = R.drawable.ic_article_outline_vector
         )
+        // Azu 相簿：檢查新版本、這版更新了什麼
+        if (onCheckUpdateClick != null) {
+            TwoLinerTextItem(
+                click = onCheckUpdateClick,
+                text = stringResource(id = R.string.azu_about_check_update),
+                icon = R.drawable.azu_ic_update_outline_vector
+            )
+        }
+        if (onWhatsNewClick != null) {
+            TwoLinerTextItem(
+                click = onWhatsNewClick,
+                text = stringResource(id = R.string.azu_about_whats_new),
+                icon = R.drawable.azu_ic_whats_new_outline_vector
+            )
+        }
         SettingsListItem(
             tint = SimpleTheme.colorScheme.onSurface,
             click = onVersionClick,

@@ -6,6 +6,7 @@ import org.fossify.commons.extensions.getAlertDialogBuilder
 import org.fossify.commons.extensions.launchViewIntent
 import org.fossify.commons.extensions.setupDialogStuff
 import org.fossify.commons.extensions.toast
+import org.fossify.commons.helpers.AzuAboutHooks
 import org.fossify.commons.helpers.ensureBackgroundThread
 import org.fossify.gallery.BuildConfig
 import org.fossify.gallery.R
@@ -17,7 +18,9 @@ import java.net.URL
 /**
  * Azu 相簿：
  * - 更新後第一次打開，顯示「這版更新了什麼」（內容在 azu_whats_new_text 字串，每次發佈要改）。
+ *   按「知道了」才算看過；沒看到（例如畫面馬上換頁）下次打開會再跳。
  * - 每天最多一次到 GitHub 查有沒有新版，有的話跳出提示，可以勾「不再提示」（設定裡可以再打開）。
+ * - 「關於」頁可以手動「檢查新版本」、看「這版更新了什麼」。
  *   只連 api.github.com，不送任何個人資料。
  */
 object AzuUpdates {
@@ -29,7 +32,17 @@ object AzuUpdates {
     private const val KEY_LAST_CHECK = "last_check"
     private const val KEY_SEEN_CODE = "seen_version_code"
 
+    private var dialogShowing = false      // 同一時間只跳一個
+    private var updatePromptShown = false  // 這次開 App 已經提示過新版
+    private var manualCheckRunning = false
+
     private fun prefs(context: Context) = context.getSharedPreferences("azu_updates", Context.MODE_PRIVATE)
+
+    /** App 啟動時呼叫：讓「關於」頁多出兩個項目 */
+    fun installAboutHooks() {
+        AzuAboutHooks.checkForUpdates = { activity -> checkNow(activity) }
+        AzuAboutHooks.showWhatsNew = { activity -> showWhatsNew(activity, markSeen = false) }
+    }
 
     fun isCheckEnabled(context: Context) = prefs(context).getBoolean(KEY_ENABLED, true)
 
@@ -38,29 +51,43 @@ object AzuUpdates {
         prefs(context).edit().putBoolean(KEY_ENABLED, enabled).putLong(KEY_LAST_CHECK, 0L).apply()
     }
 
-    /** 主畫面打開時呼叫 */
-    fun onMainLaunch(activity: Activity) {
-        if (showWhatsNewIfUpdated(activity)) return
+    /** 主畫面（資料夾或「顯示全部」）回到前景時呼叫 */
+    fun onMainScreenResumed(activity: Activity) {
+        if (dialogShowing || activity.isFinishing) return
+        if (shouldShowWhatsNew(activity)) {
+            showWhatsNew(activity, markSeen = true)
+            return
+        }
         maybeCheckForUpdate(activity)
     }
 
     // ----- 這版更新了什麼 -----
 
-    private fun showWhatsNewIfUpdated(activity: Activity): Boolean {
+    private fun shouldShowWhatsNew(activity: Activity): Boolean {
         val prefs = prefs(activity)
         val seen = prefs.getInt(KEY_SEEN_CODE, -1)
-        val current = BuildConfig.VERSION_CODE
-        if (seen >= current) return false
-        prefs.edit().putInt(KEY_SEEN_CODE, current).apply()
+        if (seen >= BuildConfig.VERSION_CODE) return false
+        if (seen == -1 && !wasUpdated(activity)) {
+            // 第一次安裝，不用說更新了什麼
+            prefs.edit().putInt(KEY_SEEN_CODE, BuildConfig.VERSION_CODE).apply()
+            return false
+        }
+        return true
+    }
 
-        if (seen == -1 && !wasUpdated(activity)) return false   // 第一次安裝，不用說更新了什麼
-
+    private fun showWhatsNew(activity: Activity, markSeen: Boolean) {
+        if (activity.isFinishing || activity.isDestroyed) return
+        val markAsSeen = {
+            if (markSeen) prefs(activity).edit().putInt(KEY_SEEN_CODE, BuildConfig.VERSION_CODE).apply()
+        }
+        dialogShowing = true
         activity.getAlertDialogBuilder()
             .setTitle(activity.getString(R.string.azu_whats_new_title, BuildConfig.VERSION_NAME))
             .setMessage(R.string.azu_whats_new_text)
-            .setPositiveButton(R.string.azu_got_it, null)
+            .setPositiveButton(R.string.azu_got_it) { _, _ -> markAsSeen() }
+            .setOnCancelListener { markAsSeen() }
+            .setOnDismissListener { dialogShowing = false }
             .show()
-        return true
     }
 
     /** 這個 App 是不是從舊版更新上來的（舊版還沒有記錄看過哪一版） */
@@ -76,19 +103,48 @@ object AzuUpdates {
     private class Latest(val versionName: String, val downloadUrl: String)
 
     private fun maybeCheckForUpdate(activity: Activity) {
+        if (updatePromptShown) return
         val prefs = prefs(activity)
         if (!prefs.getBoolean(KEY_ENABLED, true)) return
         val now = System.currentTimeMillis()
         val last = prefs.getLong(KEY_LAST_CHECK, 0L)
         if (now - last in 0 until CHECK_INTERVAL) return
+        // 先記下時間，避免來回切換畫面時一直重查
+        prefs.edit().putLong(KEY_LAST_CHECK, now).apply()
 
         val app = activity.applicationContext
         ensureBackgroundThread {
-            val latest = fetchLatest() ?: return@ensureBackgroundThread
-            prefs(app).edit().putLong(KEY_LAST_CHECK, System.currentTimeMillis()).apply()
+            val latest = fetchLatest()
+            if (latest == null) {
+                // 沒連上：一小時後再試
+                prefs(app).edit().putLong(KEY_LAST_CHECK, now - CHECK_INTERVAL + 60 * 60 * 1000).apply()
+                return@ensureBackgroundThread
+            }
             if (!isNewer(latest.versionName, BuildConfig.VERSION_NAME)) return@ensureBackgroundThread
             activity.runOnUiThread {
-                if (!activity.isFinishing && !activity.isDestroyed) showUpdateDialog(activity, latest)
+                if (!activity.isFinishing && !activity.isDestroyed && !dialogShowing && !updatePromptShown) {
+                    updatePromptShown = true
+                    showUpdateDialog(activity, latest, showDontAsk = true)
+                }
+            }
+        }
+    }
+
+    /** 「關於」頁的「檢查新版本」 */
+    fun checkNow(activity: Activity) {
+        if (manualCheckRunning) return
+        manualCheckRunning = true
+        activity.toast(R.string.azu_update_checking)
+        ensureBackgroundThread {
+            val latest = fetchLatest()
+            activity.runOnUiThread {
+                manualCheckRunning = false
+                if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
+                when {
+                    latest == null -> activity.toast(R.string.azu_update_check_failed)
+                    isNewer(latest.versionName, BuildConfig.VERSION_NAME) -> showUpdateDialog(activity, latest, showDontAsk = false)
+                    else -> activity.toast(activity.getString(R.string.azu_update_up_to_date, BuildConfig.VERSION_NAME))
+                }
             }
         }
     }
@@ -139,14 +195,28 @@ object AzuUpdates {
         return false
     }
 
-    private fun showUpdateDialog(activity: Activity, latest: Latest) {
+    private fun showUpdateDialog(activity: Activity, latest: Latest, showDontAsk: Boolean) {
+        val message = activity.getString(R.string.azu_update_message, latest.versionName, BuildConfig.VERSION_NAME)
+        dialogShowing = true
+        if (!showDontAsk) {
+            // 手動檢查（「關於」頁）：用系統的訊息樣式，深色、淺色背景文字都看得清楚
+            activity.getAlertDialogBuilder()
+                .setTitle(R.string.azu_update_title)
+                .setMessage(message)
+                .setPositiveButton(R.string.azu_update_download) { _, _ -> activity.launchViewIntent(latest.downloadUrl) }
+                .setNegativeButton(R.string.azu_update_later, null)
+                .setOnDismissListener { dialogShowing = false }
+                .show()
+            return
+        }
         val binding = AzuDialogUpdateBinding.inflate(activity.layoutInflater)
-        binding.azuUpdateMessage.text = activity.getString(R.string.azu_update_message, latest.versionName, BuildConfig.VERSION_NAME)
+        binding.azuUpdateMessage.text = message
         val builder = activity.getAlertDialogBuilder()
             .setPositiveButton(R.string.azu_update_download) { _, _ -> activity.launchViewIntent(latest.downloadUrl) }
             .setNegativeButton(R.string.azu_update_later, null)
         activity.setupDialogStuff(binding.root, builder, R.string.azu_update_title) { dialog ->
             dialog.setOnDismissListener {
+                dialogShowing = false
                 if (binding.azuUpdateDontAsk.isChecked) {
                     prefs(activity).edit().putBoolean(KEY_ENABLED, false).apply()
                     activity.toast(R.string.azu_update_disabled_toast)

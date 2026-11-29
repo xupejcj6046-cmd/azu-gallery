@@ -14,6 +14,7 @@ class App : FossifyApp() {
     override fun onCreate() {
         super.onCreate()
         Reprint.initialize(this)
+        org.fossify.gallery.azu.AzuUpdates.installAboutHooks()
         Picasso.setSingletonInstance(Picasso.Builder(this).downloader(object : Downloader {
             override fun load(request: Request) = Response.Builder().build()
 

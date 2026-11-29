@@ -239,11 +239,6 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
         binding.directoriesRefreshLayout.setOnRefreshListener { getDirectories() }
         storeStateVariables()
         checkWhatsNewDialog()
-        // Azu 相簿：更新後顯示這版改了什麼；每天查一次有沒有新版
-        // （圖示啟動會先經過 SplashActivity，傳進來的 intent 沒有 ACTION_MAIN，所以改看「不是別的 App 來挑照片」）
-        if (!mIsThirdPartyIntent && savedInstanceState == null) {
-            org.fossify.gallery.azu.AzuUpdates.onMainLaunch(this)
-        }
         setupLatestMediaId()
 
         if (!config.wereFavoritesPinned) {
@@ -299,6 +294,11 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
         super.onResume()
         updateMenuColors()
         config.isThirdPartyIntent = false
+        // Azu 相簿：更新後顯示這版改了什麼；每天查一次有沒有新版。
+        // 「顯示全部」模式下這個畫面會馬上換成照片牆，改由 MediaActivity 負責跳出。
+        if (!mIsThirdPartyIntent && !config.showAll) {
+            binding.root.post { org.fossify.gallery.azu.AzuUpdates.onMainScreenResumed(this) }
+        }
         mDateFormat = config.dateFormat
         mTimeFormat = getTimeFormat()
 
