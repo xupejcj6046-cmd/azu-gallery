@@ -505,6 +505,9 @@ class EditActivity : BaseCropActivity() {
                 callback(AzuAdjust.apply(original, adjust))
             } catch (_: OutOfMemoryError) {
                 toast(org.fossify.commons.R.string.out_of_memory_error)
+            } catch (e: Exception) {
+                // Azu 相簿：圖片讀不到（被刪掉、記憶體不夠被包成別的錯）時只提示，不要閃退
+                showErrorToast(e)
             }
         }
     }
@@ -525,23 +528,30 @@ class EditActivity : BaseCropActivity() {
 
     private fun shareImage() {
         ensureBackgroundThread {
-            when {
-                binding.defaultImageView.isVisible() -> {
-                    val currentFilter = getFiltersAdapter()?.getCurrentFilter()
-                    val originalBitmap = getOriginalBitmap()
-                    currentFilter?.filter?.processFilter(originalBitmap)
-                    shareBitmap(AzuAdjust.apply(originalBitmap, azuAdjust.copy()))
-                }
-
-                binding.cropImageView.isVisible() -> {
-                    isSharingBitmap = true
-                    runOnUiThread {
-                        cropImage()
+            // Azu 相簿：做不出要分享的圖（記憶體不夠、圖片讀不到）時只提示，不要閃退
+            try {
+                when {
+                    binding.defaultImageView.isVisible() -> {
+                        val currentFilter = getFiltersAdapter()?.getCurrentFilter()
+                        val originalBitmap = getOriginalBitmap()
+                        currentFilter?.filter?.processFilter(originalBitmap)
+                        shareBitmap(AzuAdjust.apply(originalBitmap, azuAdjust.copy()))
                     }
-                }
 
-                binding.editorDrawCanvas.isVisible() -> binding.editorDrawCanvas.render()?.let { shareBitmap(it) }
-                binding.azuGeometryView.isVisible() -> binding.azuGeometryView.render()?.let { shareBitmap(it) }
+                    binding.cropImageView.isVisible() -> {
+                        isSharingBitmap = true
+                        runOnUiThread {
+                            cropImage()
+                        }
+                    }
+
+                    binding.editorDrawCanvas.isVisible() -> binding.editorDrawCanvas.render()?.let { shareBitmap(it) }
+                    binding.azuGeometryView.isVisible() -> binding.azuGeometryView.render()?.let { shareBitmap(it) }
+                }
+            } catch (_: OutOfMemoryError) {
+                toast(org.fossify.commons.R.string.out_of_memory_error)
+            } catch (e: Exception) {
+                showErrorToast(e)
             }
         }
     }

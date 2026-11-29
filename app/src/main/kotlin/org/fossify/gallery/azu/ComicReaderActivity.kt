@@ -4,6 +4,11 @@ import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.ColorFilter
+import android.graphics.PixelFormat
 import android.graphics.drawable.Drawable
 import android.os.Bundle
 import android.view.GestureDetector
@@ -12,6 +17,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.ImageView
+import androidx.exifinterface.media.ExifInterface
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.PagerSnapHelper
 import androidx.recyclerview.widget.RecyclerView
@@ -30,12 +36,16 @@ import org.fossify.gallery.R
 import org.fossify.gallery.activities.SimpleActivity
 import org.fossify.gallery.databinding.AzuActivityComicReaderBinding
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.min
+import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 /**
  * Azu 相簿：看本模式。把一個資料夾當成一本書看。
  * - 捲動模式：圖片由上往下接成一長條（適合條漫）。
  * - 翻頁模式：一次一頁，可以設成「右翻左」（日漫）或「左翻右」。
- * - 每個資料夾各自記住：看到第幾頁、用哪個模式、翻頁方向。
+ * - 每個資料夾各自記住：看到第幾頁（捲動模式連那一頁看到哪裡也記）、用哪個模式、翻頁方向。
  * - 翻頁模式可以雙指放大、點兩下放大（AzuPageZoom）；捲動模式也可以（AzuScrollZoom）。
  */
 class ComicReaderActivity : SimpleActivity() {
@@ -63,6 +73,13 @@ class ComicReaderActivity : SimpleActivity() {
     private var pageZoom: AzuPageZoom? = null
     private var scrollZoom: AzuScrollZoom? = null
 
+    // 捲動模式：每張圖的寬高（已照 EXIF 轉正）。圖還沒載入就先留對的高度，
+    // 不然重開後往回捲，上面的圖載入時高度一變，畫面會一次跳掉好幾頁。
+    private val pageSizes = ConcurrentHashMap<String, Pair<Int, Int>>()
+
+    // 捲動模式：上次離開時，畫面正中間是那一頁的幾分之幾（0～1）；-1 = 沒有記
+    private var restoreFraction = -1f
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(binding.root)
@@ -78,16 +95,20 @@ class ComicReaderActivity : SimpleActivity() {
         scrollMode = prefs.getBoolean("mode:$folder", prefs.getBoolean("mode_default", false))
         rightToLeft = prefs.getBoolean("rtl:$folder", prefs.getBoolean("rtl_default", true))
         currentPage = prefs.getInt("page:$folder", 0).coerceIn(0, pages.lastIndex)
+        restoreFraction = prefs.getFloat("pos:$folder", -1f)
+        measurePagesInBackground()
 
         binding.comicTitle.text = folder.getFilenameFromPath()
         binding.comicBack.setOnClickListener { finish() }
         binding.comicMode.setOnClickListener {
             scrollMode = !scrollMode
+            restoreFraction = -1f
             prefs.edit().putBoolean("mode:$folder", scrollMode).putBoolean("mode_default", scrollMode).apply()
             setupList()
         }
         binding.comicDirection.setOnClickListener {
             rightToLeft = !rightToLeft
+            restoreFraction = -1f
             prefs.edit().putBoolean("rtl:$folder", rightToLeft).putBoolean("rtl_default", rightToLeft).apply()
             setupList()
         }
@@ -102,8 +123,99 @@ class ComicReaderActivity : SimpleActivity() {
     override fun onPause() {
         super.onPause()
         if (pages.isNotEmpty()) {
-            prefs.edit().putInt("page:$folder", currentPage).apply()
+            val editor = prefs.edit().putInt("page:$folder", currentPage)
+            val fraction = if (scrollMode) currentScrollFraction() else null
+            if (fraction != null) editor.putFloat("pos:$folder", fraction) else editor.remove("pos:$folder")
+            editor.apply()
         }
+    }
+
+    /** 捲動模式：列表已經捲到 currentPage 之後，再捲到 restoreFraction 記的那個位置（那一頁的幾分之幾） */
+    private fun restoreScrollFraction() {
+        val list = binding.comicList
+        val page = currentPage
+        val fraction = restoreFraction
+        restoreFraction = -1f
+        if (!scrollMode || fraction !in 0f..1f) return
+        // 等列表排好、知道這一頁多高，再捲過去
+        list.post {
+            val manager = list.layoutManager as? LinearLayoutManager ?: return@post
+            val child = manager.findViewByPosition(page) ?: return@post
+            if (!scrollMode || child.height <= 0) return@post
+            manager.scrollToPositionWithOffset(page, (list.height / 2f - fraction * child.height).roundToInt())
+        }
+    }
+
+    /** 轉成橫向／直向：捲動模式每一頁的高度都跟著變，照原本看到的地方捲回去（不然會跑到別頁） */
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (!scrollMode || pages.isEmpty()) return
+        val fraction = currentScrollFraction() ?: return
+        val list = binding.comicList
+        val page = currentPage
+        val oldWidth = list.width
+        val listener = object : View.OnLayoutChangeListener {
+            override fun onLayoutChange(
+                v: View, left: Int, top: Int, right: Int, bottom: Int, oldLeft: Int, oldTop: Int, oldRight: Int, oldBottom: Int
+            ) {
+                if (right - left == oldWidth) return   // 還沒換成新的寬度
+                list.removeOnLayoutChangeListener(this)
+                list.post {
+                    if (!scrollMode || isDestroyed) return@post
+                    currentPage = page
+                    restoreFraction = fraction
+                    list.scrollToPosition(page)
+                    restoreScrollFraction()
+                    updatePageNumber()
+                }
+            }
+        }
+        list.addOnLayoutChangeListener(listener)
+        // 寬度沒變（例如只是分割畫面改高度）就不用處理
+        list.postDelayed({ list.removeOnLayoutChangeListener(listener) }, 1500)
+    }
+
+    /** 捲動模式：畫面正中間落在目前這一頁的幾分之幾 */
+    private fun currentScrollFraction(): Float? {
+        val list = binding.comicList
+        val manager = list.layoutManager as? LinearLayoutManager ?: return null
+        val child = list.findChildViewUnder(list.width / 2f, list.height / 2f) ?: return null
+        if (manager.getPosition(child) != currentPage || child.height <= 0) return null
+        return ((list.height / 2f - child.top) / child.height).coerceIn(0f, 1f)
+    }
+
+    /** 量一張圖的寬高（只讀檔頭，不解整張圖） */
+    private fun measurePage(file: File): Pair<Int, Int>? {
+        pageSizes[file.path]?.let { return it }
+        return try {
+            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.path, opts)
+            if (opts.outWidth <= 0 || opts.outHeight <= 0) return null
+            val orientation = try {
+                ExifInterface(file.path).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+            } catch (e: Exception) {
+                ExifInterface.ORIENTATION_NORMAL
+            }
+            val sideways = orientation == ExifInterface.ORIENTATION_ROTATE_90 || orientation == ExifInterface.ORIENTATION_ROTATE_270 ||
+                orientation == ExifInterface.ORIENTATION_TRANSPOSE || orientation == ExifInterface.ORIENTATION_TRANSVERSE
+            val size = if (sideways) opts.outHeight to opts.outWidth else opts.outWidth to opts.outHeight
+            pageSizes.putIfAbsent(file.path, size) ?: size
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    /** 背景先把每一頁的寬高量好，從目前這頁往前後兩邊量（近的先） */
+    private fun measurePagesInBackground() {
+        val all = pages
+        val start = currentPage
+        Thread {
+            for (d in all.indices) {
+                if (isDestroyed) return@Thread
+                all.getOrNull(start - d)?.let { measurePage(it) }
+                all.getOrNull(start + d + 1)?.let { measurePage(it) }
+            }
+        }.start()
     }
 
     private fun setupList() {
@@ -128,6 +240,7 @@ class ComicReaderActivity : SimpleActivity() {
             override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) = updateCurrentPage()
         })
         list.scrollToPosition(currentPage)
+        restoreScrollFraction()
 
         binding.comicMode.setText(if (scrollMode) R.string.azu_mode_scroll else R.string.azu_mode_page)
         binding.comicDirection.setText(if (rightToLeft) R.string.azu_direction_rtl else R.string.azu_direction_ltr)
@@ -225,13 +338,16 @@ class ComicReaderActivity : SimpleActivity() {
                 image.layoutParams = RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
                 image.adjustViewBounds = true
                 image.scaleType = ImageView.ScaleType.FIT_CENTER
-                // 還沒載入前先佔一個螢幕高，避免一次載入太多張
-                image.minimumHeight = resources.displayMetrics.heightPixels
+                // 還沒載入前先照圖的比例把高度留好（往回捲才不會跳）；
+                // 量不到寬高的圖先佔一個螢幕高，避免一次載入太多張
+                val size = pageSizes[file.path] ?: measurePage(file)
+                image.minimumHeight = if (size == null) resources.displayMetrics.heightPixels else 0
                 Glide.with(image)
                     .load(file)
                     .override(resources.displayMetrics.widthPixels, Target.SIZE_ORIGINAL)
-                    .downsample(DownsampleStrategy.FIT_CENTER)
+                    .downsample(AzuStripDownsample)
                     .dontTransform()
+                    .placeholder(size?.let { AzuSizeDrawable(it.first, it.second) })
                     .listener(object : RequestListener<Drawable> {
                         override fun onLoadFailed(
                             e: GlideException?, model: Any?, target: Target<Drawable>, isFirstResource: Boolean
@@ -241,6 +357,9 @@ class ComicReaderActivity : SimpleActivity() {
                             resource: Drawable, model: Any, target: Target<Drawable>?, dataSource: DataSource, isFirstResource: Boolean
                         ): Boolean {
                             image.minimumHeight = 0
+                            if (resource.intrinsicWidth > 0 && resource.intrinsicHeight > 0) {
+                                pageSizes[file.path] = resource.intrinsicWidth to resource.intrinsicHeight
+                            }
                             return false
                         }
                     })
@@ -265,6 +384,36 @@ class ComicReaderActivity : SimpleActivity() {
             Glide.with(holder.image).clear(holder.image)
         }
     }
+}
+
+/**
+ * 捲動模式的縮圖規則：寬度縮到螢幕寬（不放大）；單張圖太長時再縮小，整張不超過約 2200 萬像素。
+ * 系統一次能畫的圖有大小上限（常見是 100 MB，約 2600 萬像素），超過會直接閃退
+ * （實測 720×60000 的長圖會閃退：Canvas: trying to draw too large bitmap）。
+ */
+private object AzuStripDownsample : DownsampleStrategy() {
+    private const val MAX_PIXELS = 22_000_000f
+
+    override fun getScaleFactor(sourceWidth: Int, sourceHeight: Int, requestedWidth: Int, requestedHeight: Int): Float {
+        val fit = min(1f, requestedWidth / sourceWidth.toFloat())
+        val pixels = sourceWidth * fit * sourceHeight * fit
+        return if (pixels > MAX_PIXELS) fit * sqrt(MAX_PIXELS / pixels) else fit
+    }
+
+    override fun getSampleSizeRounding(sourceWidth: Int, sourceHeight: Int, requestedWidth: Int, requestedHeight: Int) =
+        SampleSizeRounding.QUALITY
+}
+
+/** 看不見、只有寬高的佔位圖：讓還沒載入的頁先佔好跟圖一樣比例的位置 */
+private class AzuSizeDrawable(private val w: Int, private val h: Int) : Drawable() {
+    override fun draw(canvas: Canvas) {}
+    override fun setAlpha(alpha: Int) {}
+    override fun setColorFilter(colorFilter: ColorFilter?) {}
+
+    @Deprecated("Deprecated in Java")
+    override fun getOpacity() = PixelFormat.TRANSPARENT
+    override fun getIntrinsicWidth() = w
+    override fun getIntrinsicHeight() = h
 }
 
 /** 從資料夾選單或資料夾內選單打開看本模式（上鎖的資料夾要先解鎖）。 */

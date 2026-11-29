@@ -78,7 +78,7 @@
     <string name="azu_save_to_gallery">存到相簿（另存一張）</string>
     <string name="azu_save_to_gallery_and_share">存到相簿並分享</string>
     <string name="azu_whats_new_title">已更新到 %s</string>
-    <string name="azu_whats_new_text">• 新版發佈後，打開 App 就會提示（以前一天只查一次，可能要等到隔天）；同一版按「稍後」一天內不再提醒\n• 編輯照片換工具時，處理中的那一下不會再被手指誤改\n• 記憶卡或隨身碟暫時拔掉時，上面照片保留的原圖不會被誤刪</string>
+    <string name="azu_whats_new_text">• 新版發佈後，打開 App 就會提示（以前一天只查一次，可能要等到隔天）；同一版按「稍後」一天內不再提醒\n• 編輯照片換工具時，處理中的那一下不會再被手指誤改\n• 記憶卡或隨身碟暫時拔掉時，上面照片保留的原圖不會被誤刪\n• 看條漫（捲動模式）關掉再打開，會回到上次看到的地方；往回捲不會再一次跳掉好幾頁；單張超長的圖不會再閃退</string>
     <string name="azu_got_it">知道了</string>
     <string name="azu_update_title">有新版可以下載</string>
     <string name="azu_update_message">Azu 相簿有新版 %1$s（你目前是 %2$s）。\n\n按「下載」會用瀏覽器下載安裝檔，下載完在手機上開啟就會更新，資料和設定都會留著。</string>

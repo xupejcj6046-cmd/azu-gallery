@@ -39,6 +39,8 @@ Azu 相簿是 [Fossify Gallery](https://github.com/FossifyOrg/Gallery) 的修改
 | `commons/` 的 `CustomizationActivity.kt` | 自訂外觀不顯示「圖示顏色」、不改圖示、不跳圖示警告 |
 | `azu/AzuUpdates.kt`、`PRIVACY.md` | 打開 App 最多每小時查一次新版（原本每天一次）；同一版按「稍後」一天內不再提醒 |
 | `activities/EditActivity.kt` | 換模式時背景處理改動的那一下不接受觸控 |
+| `azu/ComicReaderActivity.kt` | 看本「捲動模式」先量好每頁寬高，往回捲不跳頁；記住看到那一頁的哪裡；轉橫向留在原位；單張超長的圖縮小載入，避免超過系統上限閃退 |
+| `activities/EditActivity.kt` | 「篩選／調整」存檔和分享時圖片讀不到只提示、不閃退 |
 | `.github/dependabot.yml`（刪除） | 避免自動開一堆更新請求 |
 
 ## 怎麼編譯
