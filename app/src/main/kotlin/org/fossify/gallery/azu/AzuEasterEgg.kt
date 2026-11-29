@@ -168,7 +168,15 @@ class AzuEasterEggActivity : Activity() {
         fallback.visibility = View.VISIBLE
     }
 
-    private fun randomLine(): String = resources.getStringArray(R.array.azu_egg_lines).random()
+    /** 隨機一句台詞，不要連續兩次一樣 */
+    private fun randomLine(): String {
+        val prefs = getSharedPreferences("azu_egg", Context.MODE_PRIVATE)
+        val lines = resources.getStringArray(R.array.azu_egg_lines).toList()
+        val last = prefs.getString("last_line", null)
+        val chosen = (if (lines.size > 1) lines.filter { it != last } else lines).random()
+        prefs.edit().putString("last_line", chosen).apply()
+        return chosen
+    }
 
     private fun dp(value: Int) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value.toFloat(), resources.displayMetrics).toInt()
 
