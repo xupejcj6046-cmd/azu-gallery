@@ -27,6 +27,8 @@ Azu 相簿是 [Fossify Gallery](https://github.com/FossifyOrg/Gallery) 的修改
 | `azu/AzuOriginals.kt`（新增）、`menu/menu_editor.xml`、`menu/menu_viewpager.xml`、`activities/ViewPagerActivity.kt`、`dialogs/SaveAsDialog.kt` | 編輯後「儲存」會保留原圖，可在看圖頁「復原成原始照片」；「儲存副本」自動取不重複的檔名；換模式時把改動接下去，最後存一次 |
 | `activities/EditActivity.kt`、`menu/menu_editor.xml` | 編輯器上一步／下一步／重設（整個編輯過程）；讀圖不用快取，避免讀到同名的舊暫存圖 |
 | `AndroidManifest.xml`、`activities/EditActivity.kt` | 從別的 App 分享圖片進來直接編輯（另存到相簿）；存檔選項多「儲存並分享」 |
+| `azu/AzuUpdates.kt`、`layout/azu_dialog_update.xml`（新增）、`AndroidManifest.xml`（網路權限）、`activities/MainActivity.kt`、`activities/SettingsActivity.kt`、`layout/activity_settings.xml`、`PRIVACY.md` | 每天最多一次到 GitHub 查新版並提示（可勾不再提示、設定可關）；更新後第一次打開顯示這版改了什麼 |
+| `activities/MainActivity.kt`、`activities/MediaActivity.kt` | 雙指縮放手勢偵測改在畫面執行緒建立，修正打開時偶爾閃退 |
 | `layout/photo_item_grid.xml`、`adapters/MediaAdapter.kt`、`azu/AzuOriginals.kt` | 相簿縮圖左上角標出用本 App 編輯過的照片 |
 | `commons/` 的 `BaseSimpleActivity.kt`、`EdgeToEdgeActivity.kt` | 選單圖示上色前先 `mutate()`，修正打開編輯器後看圖頁圖示變灰 |
 | `.github/dependabot.yml`（刪除） | 避免自動開一堆更新請求 |

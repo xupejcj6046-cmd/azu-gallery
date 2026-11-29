@@ -58,6 +58,7 @@ class SettingsActivity : SimpleActivity() {
         setupCustomizeColors()
         setupUseEnglish()
         setupLanguage()
+        setupAzuUpdateCheck()
         setupChangeDateTimeFormat()
         setupFileLoadingPriority()
         setupManageIncludedFolders()
@@ -160,6 +161,15 @@ class SettingsActivity : SimpleActivity() {
             binding.settingsUseEnglish.toggle()
             config.useEnglish = binding.settingsUseEnglish.isChecked
             exitProcess(0)
+        }
+    }
+
+    // Azu 相簿：有新版時提示（對話框勾了「不再提示」之後可以在這裡打開）
+    private fun setupAzuUpdateCheck() {
+        binding.azuSettingsUpdateCheck.isChecked = org.fossify.gallery.azu.AzuUpdates.isCheckEnabled(this)
+        binding.azuSettingsUpdateCheckHolder.setOnClickListener {
+            binding.azuSettingsUpdateCheck.toggle()
+            org.fossify.gallery.azu.AzuUpdates.setCheckEnabled(this, binding.azuSettingsUpdateCheck.isChecked)
         }
     }
 

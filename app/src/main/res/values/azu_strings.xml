@@ -79,4 +79,14 @@
     <string name="azu_save_overwrite_and_share">Save and share</string>
     <string name="azu_save_to_gallery">Save to gallery (as a new photo)</string>
     <string name="azu_save_to_gallery_and_share">Save to gallery and share</string>
+    <string name="azu_whats_new_title">Updated to %s</string>
+    <string name="azu_whats_new_text">• Share a photo from other apps and pick "Edit with Azu Gallery" to edit and save it\n• New "Save and share" option when saving\n• You will be told when a new version is available (can be turned off)\n• After an update, the first launch shows what changed</string>
+    <string name="azu_got_it">Got it</string>
+    <string name="azu_update_title">New version available</string>
+    <string name="azu_update_message">Azu Gallery %1$s is available (you have %2$s).\n\nTap "Download" to download the installer in your browser, then open it to update. Your data and settings are kept.</string>
+    <string name="azu_update_download">Download</string>
+    <string name="azu_update_later">Later</string>
+    <string name="azu_update_dont_ask">Don\'t remind me again</string>
+    <string name="azu_update_disabled_toast">New version reminders are off. You can turn them on again in Settings.</string>
+    <string name="azu_update_check_setting">Tell me about new versions</string>
 </resources>

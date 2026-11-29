@@ -888,6 +888,8 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
             mZoomListener = null
         }
         // Azu 相簿：改用跟著手指走、有動畫的雙指縮放，取代上面一次跳一格的做法
+        // 這裡可能在背景執行緒被呼叫（載入資料夾後），建立手勢偵測一定要在畫面執行緒
+        runOnUiThread {
         if (azuPinch == null) {
             azuPinch = AzuPinchColumns(
                 recycler = binding.mediaGrid,
@@ -908,6 +910,7 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
             )
         }
         azuPinch?.enabled = mZoomListener != null
+        }
         mZoomListener = null
     }
 

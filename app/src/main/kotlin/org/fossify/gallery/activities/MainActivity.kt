@@ -239,6 +239,11 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
         binding.directoriesRefreshLayout.setOnRefreshListener { getDirectories() }
         storeStateVariables()
         checkWhatsNewDialog()
+        // Azu 相簿：更新後顯示這版改了什麼；每天查一次有沒有新版
+        // （圖示啟動會先經過 SplashActivity，傳進來的 intent 沒有 ACTION_MAIN，所以改看「不是別的 App 來挑照片」）
+        if (!mIsThirdPartyIntent && savedInstanceState == null) {
+            org.fossify.gallery.azu.AzuUpdates.onMainLaunch(this)
+        }
         setupLatestMediaId()
 
         if (!config.wereFavoritesPinned) {
@@ -901,6 +906,8 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
             mZoomListener = null
         }
         // Azu 相簿：改用跟著手指走、有動畫的雙指縮放，取代上面一次跳一格的做法
+        // 這裡可能在背景執行緒被呼叫（載入資料夾後），建立手勢偵測一定要在畫面執行緒
+        runOnUiThread {
         if (azuPinch == null) {
             azuPinch = AzuPinchColumns(
                 recycler = binding.directoriesGrid,
@@ -919,6 +926,7 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
             )
         }
         azuPinch?.enabled = mZoomListener != null
+        }
         mZoomListener = null
     }
 

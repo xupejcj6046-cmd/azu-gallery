@@ -113,6 +113,22 @@
 
             </RelativeLayout>
 
+            <!-- Azu 相簿：有新版時提示 -->
+            <RelativeLayout
+                android:id="@+id/azu_settings_update_check_holder"
+                style="@style/SettingsHolderSwitchStyle"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content">
+
+                <org.fossify.commons.views.MyMaterialSwitch
+                    android:id="@+id/azu_settings_update_check"
+                    style="@style/SettingsSwitchStyle"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="@string/azu_update_check_setting" />
+
+            </RelativeLayout>
+
             <RelativeLayout
                 android:id="@+id/settings_change_date_time_format_holder"
                 style="@style/SettingsHolderTextViewOneLinerStyle"

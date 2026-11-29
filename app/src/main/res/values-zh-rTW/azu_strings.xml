@@ -77,4 +77,14 @@
     <string name="azu_save_overwrite_and_share">儲存並分享</string>
     <string name="azu_save_to_gallery">存到相簿（另存一張）</string>
     <string name="azu_save_to_gallery_and_share">存到相簿並分享</string>
+    <string name="azu_whats_new_title">已更新到 %s</string>
+    <string name="azu_whats_new_text">• 在 LINE、IG、Chrome 等 App 按「分享」，可以選「用 Azu 相簿編輯」，改完存到相簿\n• 存檔多了「儲存並分享」，存好直接跳出分享選單\n• 有新版時會提示，可以勾「不再提示」（設定裡可以再打開）\n• 更新後第一次打開，會顯示這版更新了什麼</string>
+    <string name="azu_got_it">知道了</string>
+    <string name="azu_update_title">有新版可以下載</string>
+    <string name="azu_update_message">Azu 相簿有新版 %1$s（你目前是 %2$s）。\n\n按「下載」會用瀏覽器下載安裝檔，下載完在手機上開啟就會更新，資料和設定都會留著。</string>
+    <string name="azu_update_download">下載</string>
+    <string name="azu_update_later">稍後</string>
+    <string name="azu_update_dont_ask">不再提示</string>
+    <string name="azu_update_disabled_toast">之後不會再提示新版，可以在「設定」重新打開</string>
+    <string name="azu_update_check_setting">有新版時提示我</string>
 </resources>
