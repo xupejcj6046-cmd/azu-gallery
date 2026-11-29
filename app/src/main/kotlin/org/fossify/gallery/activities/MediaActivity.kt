@@ -441,19 +441,25 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
         }
     }
 
+    // Azu 相簿：打字很快時，比較早、比較慢的那次搜尋可能最後才跑完，把新的結果蓋掉；只留最後一次的
+    private val azuSearchSeq = java.util.concurrent.atomic.AtomicInteger()
+
     private fun searchQueryChanged(text: String) {
+        val seq = azuSearchSeq.incrementAndGet()
         ensureBackgroundThread {
             try {
+                // Azu 相簿：多個關鍵字、日期、類型都可以搜（AzuSearch）
+                val query = org.fossify.gallery.azu.AzuSearch.parse(applicationContext, text)
                 val filtered = mMedia
-                    .filter { it is Medium && it.name.contains(text, true) } as ArrayList
+                    .filter { it is Medium && org.fossify.gallery.azu.AzuSearch.matches(query, it, includeFolder = false) } as ArrayList
                 filtered.sortBy { it is Medium && !it.name.startsWith(text, true) }
                 val grouped = MediaFetcher(applicationContext).groupMedia(
                     media = filtered as ArrayList<Medium>, path = mPath
                 )
                 runOnUiThread {
+                    if (seq != azuSearchSeq.get()) return@runOnUiThread
                     if (grouped.isEmpty()) {
-                        binding.mediaEmptyTextPlaceholder.text =
-                            getString(org.fossify.commons.R.string.no_items_found)
+                        binding.mediaEmptyTextPlaceholder.text = getString(R.string.azu_search_no_results)
                         binding.mediaEmptyTextPlaceholder.beVisible()
                         binding.mediaFastscroller.beGone()
                     } else {
@@ -1064,6 +1070,13 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
             Thread {
                 try {
                     mediaDB.insertAll(mediaToInsert)
+                } catch (e: Exception) {
+                }
+                // Azu 相簿：改名、搬過來的照片，把「編輯過」的紀錄接上，縮圖的小筆才會出現
+                try {
+                    if (org.fossify.gallery.azu.AzuOriginals.relinkAll(applicationContext, mediaToInsert.map { it.path })) {
+                        runOnUiThread { if (!isDestroyed) binding.mediaGrid.adapter?.notifyDataSetChanged() }
+                    }
                 } catch (e: Exception) {
                 }
             }.start()

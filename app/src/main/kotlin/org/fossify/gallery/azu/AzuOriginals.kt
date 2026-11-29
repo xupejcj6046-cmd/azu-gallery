@@ -155,6 +155,35 @@ object AzuOriginals {
         }
     }
 
+    /**
+     * 相簿載入一個資料夾之後呼叫（背景執行緒）：裡面如果有改名、搬過來的「編輯過」照片，把紀錄接上。
+     * 平常沒有「不見的照片」時馬上就結束（不會去碰每個檔案）。回傳有沒有接到。
+     */
+    fun relinkAll(context: Context, paths: List<String>): Boolean {
+        if (paths.isEmpty()) return false
+        val all = prints(context).all
+        if (all.isEmpty()) return false
+        val prefs = prefs(context)
+        val copies = copies(context)
+        // 編輯過、原本的位置現在沒有的那些照片的檔案大小
+        val goneSizes = HashSet<String>()
+        for ((oldKey, value) in all) {
+            if ((prefs.contains(oldKey) || copies.contains(oldKey)) && isGone(oldKey)) {
+                (value as? String)?.substringBefore(':')?.let { goneSizes.add(it) }
+            }
+        }
+        if (goneSizes.isEmpty()) return false
+        var any = false
+        for (path in paths) {
+            // 回收桶裡的（路徑不是 / 開頭）不接；檔案大小對得上的才去確認修改時間
+            // （相簿清單裡的大小平常是空的，所以直接問檔案）
+            if (!path.startsWith("/") || File(path).length().toString() !in goneSizes) continue
+            val linked = lock.withLock { relinkLocked(context, path, prints(context).all) }
+            if (linked) any = true
+        }
+        return any
+    }
+
     private fun relinkLocked(context: Context, path: String, all: Map<String, *>): Boolean {
         val p = prints(context)
         val k = key(path)

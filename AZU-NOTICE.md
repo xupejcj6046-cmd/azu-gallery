@@ -45,6 +45,10 @@ Azu 相簿是 [Fossify Gallery](https://github.com/FossifyOrg/Gallery) 的修改
 | `azu/AzuMarkupView.kt`、`azu/AzuGeometryView.kt` | 有透明背景的圖編輯後保留透明 |
 | `azu/AzuStripView.kt`（新增）、`azu/ComicReaderActivity.kt` | 看本「捲動模式」單張超長的圖分段載入，不用縮小 |
 | `activities/ViewPagerActivity.kt` | 看圖頁改名後重新判斷「復原成原始照片」 |
+| `azu/AzuSearch.kt`（新增）、`activities/SearchActivity.kt`、`activities/MediaActivity.kt` | 搜尋可以用多個關鍵字、資料夾名稱、日期、類型；打字很快時只採用最後一次的結果；找不到時顯示可以怎麼搜 |
+| `activities/ViewPagerActivity.kt` | 投影片開始、停止時顯示說明 |
+| `azu/AzuOriginals.kt`、`activities/MediaActivity.kt` | 載入資料夾時把改名、搬過來的「編輯過」照片的紀錄接上 |
+| `azu/AzuEditorImages.kt`、`activities/EditActivity.kt` | 超過約 4000 萬像素的照片，畫圖、拉直前提示會縮小 |
 | `.github/dependabot.yml`（刪除） | 避免自動開一堆更新請求 |
 
 ## 怎麼編譯

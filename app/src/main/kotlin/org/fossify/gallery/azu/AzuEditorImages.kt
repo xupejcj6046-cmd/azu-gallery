@@ -41,6 +41,12 @@ fun Context.azuLoadEditableBitmap(uri: Uri): Bitmap {
     }
 }
 
+/** 這張圖是不是大到「原尺寸載入」時會被縮小（超過約 4000 萬像素） */
+fun Context.azuIsShrunkForEdit(uri: Uri): Boolean {
+    val (w, h) = azuImageSize(uri)
+    return w > 0 && h > 0 && w.toLong() * h > AZU_MAX_EDIT_PIXELS
+}
+
 private fun Context.azuImageSize(uri: Uri): Pair<Int, Int> {
     return try {
         val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }

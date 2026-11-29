@@ -71,6 +71,7 @@ import org.fossify.gallery.azu.AzuAdjustParams
 import org.fossify.gallery.azu.AzuGeometryView
 import org.fossify.gallery.azu.AzuMarkupView
 import org.fossify.gallery.azu.AzuOriginals
+import org.fossify.gallery.azu.azuIsShrunkForEdit
 import org.fossify.gallery.azu.azuLoadEditableBitmap
 import org.fossify.gallery.databinding.ActivityEditBinding
 import org.fossify.gallery.dialogs.OtherAspectRatioDialog
@@ -155,6 +156,7 @@ class EditActivity : BaseCropActivity() {
     private var azuPreviewSeq = 0
     private var azuFullBitmap: Bitmap? = null
     private var azuFullLoading = false
+    private var azuShrunkNoticeShown = false
     private val azuFullWaiters = ArrayList<(Bitmap) -> Unit>()
     private var wasGeometryLoaded = false
 
@@ -1226,8 +1228,18 @@ class EditActivity : BaseCropActivity() {
                 showErrorToast(e)
                 null
             }
+            // 很大的照片（超過約 4000 萬像素）會縮小再處理，第一次先說一聲
+            val shrunk = bitmap != null && !azuShrunkNoticeShown && try {
+                azuIsShrunkForEdit(source)
+            } catch (e: Exception) {
+                false
+            }
             runOnUiThread {
                 azuFullLoading = false
+                if (shrunk && !azuShrunkNoticeShown) {
+                    azuShrunkNoticeShown = true
+                    toast(R.string.azu_big_image_notice, android.widget.Toast.LENGTH_LONG)
+                }
                 if (gen != azuFullGen) {
                     // 載入途中已經換成接力的新圖：丟掉舊的，重新載
                     val waiters = ArrayList(azuFullWaiters)

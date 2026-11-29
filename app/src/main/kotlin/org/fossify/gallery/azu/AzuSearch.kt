@@ -1,0 +1,168 @@
+package org.fossify.gallery.azu
+
+import android.content.Context
+import org.fossify.commons.extensions.getFilenameFromPath
+import org.fossify.gallery.models.Medium
+import java.util.Calendar
+
+/**
+ * Azu 相簿：比較聰明的搜尋（不連網、不看圖片內容，只用檔名、資料夾、日期、類型）。
+ *
+ * 輸入用空白隔開的每個詞都要符合（全部符合才算）。一個詞符合的條件是下面任何一個：
+ * - 檔名裡有這個詞（原本的搜尋只有這一條）
+ * - 資料夾名稱裡有這個詞（只在「搜尋所有檔案」時）
+ * - 這個詞是類型：影片、圖片／照片、GIF、RAW、SVG、截圖、編輯過、最愛
+ * - 這個詞是日期：2026、2026-11、2026/11/29、20261129、11/29、11月、今天、昨天、本週、上週、本月、上個月、今年、去年
+ *
+ * 因為「檔名裡有這個詞」一直都算，所以以前搜得到的，現在照樣搜得到。
+ */
+object AzuSearch {
+
+    class Query internal constructor(
+        val text: String,
+        internal val tokens: List<Token>,
+    ) {
+        val isEmpty get() = tokens.isEmpty()
+    }
+
+    internal class Token(val word: String, val special: ((Medium) -> Boolean)?)
+
+    private val VIDEO = setOf("影片", "視訊", "錄影", "video", "videos")
+    private val IMAGE = setOf("圖片", "照片", "相片", "photo", "photos", "image", "images")
+    private val GIF = setOf("gif", "gifs", "動圖")
+    private val RAW = setOf("raw", "raws")
+    private val SVG = setOf("svg", "svgs")
+    private val SCREENSHOT = setOf("截圖", "螢幕截圖", "擷取畫面", "screenshot", "screenshots")
+    private val EDITED = setOf("編輯過", "已編輯", "修過", "edited")
+    private val FAVORITE = setOf("最愛", "我的最愛", "收藏", "favorite", "favorites")
+
+    fun parse(context: Context, text: String, now: Long = System.currentTimeMillis()): Query {
+        val app = context.applicationContext
+        val tokens = text.trim().split(Regex("[\\s\\u3000]+")).filter { it.isNotEmpty() }.map { raw ->
+            val word = raw.lowercase()
+            Token(word, special(app, word, now))
+        }
+        return Query(text, tokens)
+    }
+
+    /** includeFolder：資料夾名稱也算（在單一資料夾裡搜尋時不要，不然打資料夾的名字會全部符合） */
+    fun matches(query: Query, medium: Medium, includeFolder: Boolean): Boolean {
+        if (query.tokens.isEmpty()) return true
+        val name = medium.name.lowercase()
+        val folder = if (includeFolder) medium.parentPath.getFilenameFromPath().lowercase() else ""
+        return query.tokens.all { token ->
+            name.contains(token.word) || (includeFolder && folder.contains(token.word)) || token.special?.invoke(medium) == true
+        }
+    }
+
+    private fun special(context: Context, word: String, now: Long): ((Medium) -> Boolean)? {
+        when (word) {
+            in VIDEO -> return { it.isVideo() }
+            in IMAGE -> return { it.isImage() || it.isPortrait() || it.isRaw() }
+            in GIF -> return { it.isGIF() }
+            in RAW -> return { it.isRaw() }
+            in SVG -> return { it.isSVG() }
+            in SCREENSHOT -> return { m ->
+                val path = m.path.lowercase()
+                path.contains("screenshot") || path.contains("截圖") || path.contains("截屏") || path.contains("screen_shot")
+            }
+            in EDITED -> return { m -> AzuOriginals.isEdited(context, m.path) }
+            in FAVORITE -> return { it.isFavorite }
+        }
+        val range = dateRange(word, now)
+        if (range != null) return { m -> time(m) in range.first until range.second }
+        val monthDay = monthDay(word)
+        if (monthDay != null) return { m ->
+            val t = time(m)
+            if (t <= 0L) {
+                false
+            } else {
+                val c = Calendar.getInstance().apply { timeInMillis = t }
+                c.get(Calendar.MONTH) + 1 == monthDay.first && (monthDay.second == 0 || c.get(Calendar.DAY_OF_MONTH) == monthDay.second)
+            }
+        }
+        return null
+    }
+
+    /** 拍攝時間，沒有就用修改時間 */
+    private fun time(m: Medium): Long = if (m.taken > 0L) m.taken else m.modified
+
+    private fun startOfDay(now: Long): Calendar = Calendar.getInstance().apply {
+        timeInMillis = now
+        set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+    }
+
+    private fun range(start: Calendar, field: Int, amount: Int): Pair<Long, Long> {
+        val end = (start.clone() as Calendar).apply { add(field, amount) }
+        return start.timeInMillis to end.timeInMillis
+    }
+
+    private fun ymd(year: Int, month: Int, day: Int): Calendar? {
+        if (year !in 1970..2100 || month !in 1..12 || day !in 1..31) return null
+        val c = Calendar.getInstance().apply {
+            clear()
+            isLenient = false
+            set(year, month - 1, day)
+        }
+        return try {
+            c.timeInMillis
+            c
+        } catch (e: Exception) {
+            null   // 例如 2 月 30 日
+        }
+    }
+
+    /** 這個詞代表的時間範圍 [開始, 結束)；不是日期就回傳 null */
+    internal fun dateRange(word: String, now: Long): Pair<Long, Long>? {
+        val today = startOfDay(now)
+        when (word) {
+            "今天", "今日", "today" -> return range(today, Calendar.DAY_OF_MONTH, 1)
+            "昨天", "昨日", "yesterday" -> return range(today.apply { add(Calendar.DAY_OF_MONTH, -1) }, Calendar.DAY_OF_MONTH, 1)
+            "前天" -> return range(today.apply { add(Calendar.DAY_OF_MONTH, -2) }, Calendar.DAY_OF_MONTH, 1)
+            "本週", "本周", "這週", "這周", "這星期", "這禮拜" -> return range(weekStart(today), Calendar.DAY_OF_MONTH, 7)
+            "上週", "上周", "上星期", "上禮拜" -> return range(weekStart(today).apply { add(Calendar.DAY_OF_MONTH, -7) }, Calendar.DAY_OF_MONTH, 7)
+            "本月", "這個月", "這月" -> return range(today.apply { set(Calendar.DAY_OF_MONTH, 1) }, Calendar.MONTH, 1)
+            "上個月", "上月" -> return range(today.apply { set(Calendar.DAY_OF_MONTH, 1); add(Calendar.MONTH, -1) }, Calendar.MONTH, 1)
+            "今年" -> return range(today.apply { set(Calendar.DAY_OF_YEAR, 1) }, Calendar.YEAR, 1)
+            "去年" -> return range(today.apply { set(Calendar.DAY_OF_YEAR, 1); add(Calendar.YEAR, -1) }, Calendar.YEAR, 1)
+        }
+
+        // 2026、2026年
+        Regex("^(\\d{4})年?$").matchEntire(word)?.let { m ->
+            return ymd(m.groupValues[1].toInt(), 1, 1)?.let { range(it, Calendar.YEAR, 1) }
+        }
+        // 2026-11、2026/11、2026.11、2026年11月
+        Regex("^(\\d{4})[-/.年](\\d{1,2})月?$").matchEntire(word)?.let { m ->
+            return ymd(m.groupValues[1].toInt(), m.groupValues[2].toInt(), 1)?.let { range(it, Calendar.MONTH, 1) }
+        }
+        // 2026-11-29、2026/11/29、2026年11月29日
+        Regex("^(\\d{4})[-/.年](\\d{1,2})[-/.月](\\d{1,2})日?$").matchEntire(word)?.let { m ->
+            return ymd(m.groupValues[1].toInt(), m.groupValues[2].toInt(), m.groupValues[3].toInt())?.let { range(it, Calendar.DAY_OF_MONTH, 1) }
+        }
+        // 20261129
+        Regex("^(\\d{4})(\\d{2})(\\d{2})$").matchEntire(word)?.let { m ->
+            return ymd(m.groupValues[1].toInt(), m.groupValues[2].toInt(), m.groupValues[3].toInt())?.let { range(it, Calendar.DAY_OF_MONTH, 1) }
+        }
+        return null
+    }
+
+    /** 每年的某月（日＝0）或某月某日：11月、11/29、11月29日 */
+    internal fun monthDay(word: String): Pair<Int, Int>? {
+        Regex("^(\\d{1,2})月$").matchEntire(word)?.let { m ->
+            val month = m.groupValues[1].toInt()
+            return if (month in 1..12) month to 0 else null
+        }
+        Regex("^(\\d{1,2})[/月](\\d{1,2})日?$").matchEntire(word)?.let { m ->
+            val month = m.groupValues[1].toInt()
+            val day = m.groupValues[2].toInt()
+            return if (month in 1..12 && day in 1..31) month to day else null
+        }
+        return null
+    }
+
+    /** 這一週的星期一 00:00 */
+    private fun weekStart(today: Calendar): Calendar = (today.clone() as Calendar).apply {
+        val back = (get(Calendar.DAY_OF_WEEK) + 5) % 7   // 星期一＝0 … 星期日＝6
+        add(Calendar.DAY_OF_MONTH, -back)
+    }
+}

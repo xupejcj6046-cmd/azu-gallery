@@ -263,7 +263,7 @@ class ViewPagerActivity : BaseViewerActivity(), ViewPager.OnPageChangeListener, 
 
     override fun onPause() {
         super.onPause()
-        stopSlideshow()
+        stopSlideshow(showHint = !isFinishing)
     }
 
     override fun onDestroy() {
@@ -670,6 +670,8 @@ class ViewPagerActivity : BaseViewerActivity(), ViewPager.OnPageChangeListener, 
                     mSlideshowMoveBackwards = config.slideshowMoveBackwards
                     mIsSlideshowActive = true
                     window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    // Azu 相簿：說清楚投影片開始了、怎麼停（不然點一下圖片就停了也不知道）
+                    toast(getString(R.string.azu_slideshow_started, mSlideshowInterval), Toast.LENGTH_LONG)
                     scheduleSwipe()
                 }
             }
@@ -748,13 +750,15 @@ class ViewPagerActivity : BaseViewerActivity(), ViewPager.OnPageChangeListener, 
                 binding.viewPager.setCurrentItem(binding.viewPager.adapter!!.count - 1, false)
             }
         } else {
-            stopSlideshow()
+            stopSlideshow(showHint = false)
             toast(R.string.slideshow_ended)
         }
     }
 
-    private fun stopSlideshow() {
+    private fun stopSlideshow(showHint: Boolean = true) {
         if (mIsSlideshowActive) {
+            // Azu 相簿：投影片停下來時說一聲（播完的那次另外有「投影片結束」）
+            if (showHint) toast(R.string.azu_slideshow_stopped)
             binding.viewPager.setPageTransformer(false, DefaultPageTransformer())
             mIsSlideshowActive = false
             showSystemUI()

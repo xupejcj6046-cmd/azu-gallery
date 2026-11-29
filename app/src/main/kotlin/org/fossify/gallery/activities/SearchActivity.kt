@@ -96,15 +96,22 @@ class SearchActivity : SimpleActivity(), MediaOperationsListener {
         binding.searchMenu.updateColors()
     }
 
+    // Azu 相簿：打字很快時，比較早、比較慢的那次搜尋可能最後才跑完，把新的結果蓋掉；只留最後一次的
+    private val azuSearchSeq = java.util.concurrent.atomic.AtomicInteger()
+
     private fun textChanged(text: String) {
+        val seq = azuSearchSeq.incrementAndGet()
         ensureBackgroundThread {
             try {
-                val filtered = mAllMedia.filter { it is Medium && it.name.contains(text, true) } as ArrayList
+                // Azu 相簿：多個關鍵字、資料夾名稱、日期、類型都可以搜（AzuSearch）
+                val query = org.fossify.gallery.azu.AzuSearch.parse(applicationContext, text)
+                val filtered = mAllMedia.filter { it is Medium && org.fossify.gallery.azu.AzuSearch.matches(query, it, includeFolder = true) } as ArrayList
                 filtered.sortBy { it is Medium && !it.name.startsWith(text, true) }
                 val grouped = MediaFetcher(applicationContext).groupMedia(filtered as ArrayList<Medium>, "")
                 runOnUiThread {
+                    if (seq != azuSearchSeq.get()) return@runOnUiThread
                     if (grouped.isEmpty()) {
-                        binding.searchEmptyTextPlaceholder.text = getString(org.fossify.commons.R.string.no_items_found)
+                        binding.searchEmptyTextPlaceholder.text = getString(R.string.azu_search_no_results)
                         binding.searchEmptyTextPlaceholder.beVisible()
                     } else {
                         binding.searchEmptyTextPlaceholder.beGone()
