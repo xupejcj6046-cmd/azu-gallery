@@ -43,6 +43,8 @@ Azu 相簿是 [Fossify Gallery](https://github.com/FossifyOrg/Gallery) 的修改
 | `activities/EditActivity.kt` | 「篩選／調整」存檔和分享時圖片讀不到只提示、不閃退 |
 | `azu/AzuOriginals.kt`、`App.kt`、`activities/EditActivity.kt` | 保留的原圖在照片改名、搬移、回收桶還原後接得回來；照片不見 30 天才清掉；縮圖查「編輯過」改查記憶體 |
 | `azu/AzuMarkupView.kt`、`azu/AzuGeometryView.kt` | 有透明背景的圖編輯後保留透明 |
+| `azu/AzuStripView.kt`（新增）、`azu/ComicReaderActivity.kt` | 看本「捲動模式」單張超長的圖分段載入，不用縮小 |
+| `activities/ViewPagerActivity.kt` | 看圖頁改名後重新判斷「復原成原始照片」 |
 | `.github/dependabot.yml`（刪除） | 避免自動開一堆更新請求 |
 
 ## 怎麼編譯

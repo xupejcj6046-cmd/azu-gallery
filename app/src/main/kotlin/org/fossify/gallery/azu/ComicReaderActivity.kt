@@ -47,6 +47,7 @@ import kotlin.math.sqrt
  * - 翻頁模式：一次一頁，可以設成「右翻左」（日漫）或「左翻右」。
  * - 每個資料夾各自記住：看到第幾頁（捲動模式連那一頁看到哪裡也記）、用哪個模式、翻頁方向。
  * - 翻頁模式可以雙指放大、點兩下放大（AzuPageZoom）；捲動模式也可以（AzuScrollZoom）。
+ * - 捲動模式裡單張超長的圖用 AzuStripView 分段載入（整張載入會超過系統上限）。
  */
 class ComicReaderActivity : SimpleActivity() {
 
@@ -54,6 +55,9 @@ class ComicReaderActivity : SimpleActivity() {
         const val EXTRA_PATH = "azu_comic_path"
         private const val PREFS = "azu_comic"
         private val IMAGE_EXTENSIONS = setOf("jpg", "jpeg", "png", "webp", "gif", "bmp", "avif", "heic", "heif")
+        private val STRIP_EXTENSIONS = setOf("jpg", "jpeg", "png", "webp")
+        private const val TYPE_IMAGE = 0
+        private const val TYPE_STRIP = 1
 
         fun listPages(folder: String): List<File> =
             File(folder).listFiles()
@@ -76,6 +80,9 @@ class ComicReaderActivity : SimpleActivity() {
     // 捲動模式：每張圖的寬高（已照 EXIF 轉正）。圖還沒載入就先留對的高度，
     // 不然重開後往回捲，上面的圖載入時高度一變，畫面會一次跳掉好幾頁。
     private val pageSizes = ConcurrentHashMap<String, Pair<Int, Int>>()
+
+    // 捲動模式：單張太長、要分段載入的圖（AzuStripView）
+    private val stripPages: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
     // 捲動模式：上次離開時，畫面正中間是那一頁的幾分之幾（0～1）；-1 = 沒有記
     private var restoreFraction = -1f
@@ -199,6 +206,14 @@ class ComicReaderActivity : SimpleActivity() {
             val sideways = orientation == ExifInterface.ORIENTATION_ROTATE_90 || orientation == ExifInterface.ORIENTATION_ROTATE_270 ||
                 orientation == ExifInterface.ORIENTATION_TRANSPOSE || orientation == ExifInterface.ORIENTATION_TRANSVERSE
             val size = if (sideways) opts.outHeight to opts.outWidth else opts.outWidth to opts.outHeight
+            // 照螢幕寬度載入後還是超過上限的長圖：改用分段載入
+            // （只收沒有轉向標記、而且確定可以分段解碼的格式；其他的照舊縮小載入）
+            val upright = orientation == ExifInterface.ORIENTATION_NORMAL || orientation == ExifInterface.ORIENTATION_UNDEFINED
+            if (upright && file.extension.lowercase() in STRIP_EXTENSIONS) {
+                val metrics = resources.displayMetrics
+                val fit = min(1f, min(metrics.widthPixels, metrics.heightPixels) / size.first.toFloat())
+                if (size.first * fit * size.second * fit > AzuStripDownsample.MAX_PIXELS) stripPages.add(file.path)
+            }
             pageSizes.putIfAbsent(file.path, size) ?: size
         } catch (e: Exception) {
             null
@@ -321,18 +336,38 @@ class ComicReaderActivity : SimpleActivity() {
     }
 
     private inner class PageAdapter : RecyclerView.Adapter<PageAdapter.Holder>() {
-        inner class Holder(val image: ImageView) : RecyclerView.ViewHolder(image)
+        inner class Holder(view: View) : RecyclerView.ViewHolder(view) {
+            val image = view as? ImageView
+            val strip = view as? AzuStripView
+        }
 
         override fun getItemCount() = pages.size
 
+        override fun getItemViewType(position: Int): Int {
+            if (!scrollMode) return TYPE_IMAGE
+            val file = pages[position]
+            if (pageSizes[file.path] == null) measurePage(file)
+            return if (file.path in stripPages) TYPE_STRIP else TYPE_IMAGE
+        }
+
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder {
+            if (viewType == TYPE_STRIP) {
+                val strip = AzuStripView(parent.context)
+                strip.layoutParams = RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                return Holder(strip)
+            }
             val image = LayoutInflater.from(parent.context).inflate(R.layout.azu_item_comic_page, parent, false) as ImageView
             return Holder(image)
         }
 
         override fun onBindViewHolder(holder: Holder, position: Int) {
-            val image = holder.image
             val file = pages[position]
+            holder.strip?.let { strip ->
+                val size = pageSizes[file.path] ?: measurePage(file) ?: return
+                strip.setSource(file, size.first, size.second)
+                return
+            }
+            val image = holder.image ?: return
             pageZoom?.ensureNormal(image)
             if (scrollMode) {
                 image.layoutParams = RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
@@ -381,18 +416,20 @@ class ComicReaderActivity : SimpleActivity() {
         }
 
         override fun onViewRecycled(holder: Holder) {
-            Glide.with(holder.image).clear(holder.image)
+            holder.strip?.release()
+            holder.image?.let { Glide.with(it).clear(it) }
         }
     }
 }
 
 /**
  * 捲動模式的縮圖規則：寬度縮到螢幕寬（不放大）；單張圖太長時再縮小，整張不超過約 2200 萬像素。
+ * （超過的長圖正常會走 AzuStripView 分段載入，不會到這裡；這裡是分段載入不能用時的保底。）
  * 系統一次能畫的圖有大小上限（常見是 100 MB，約 2600 萬像素），超過會直接閃退
  * （實測 720×60000 的長圖會閃退：Canvas: trying to draw too large bitmap）。
  */
 private object AzuStripDownsample : DownsampleStrategy() {
-    private const val MAX_PIXELS = 22_000_000f
+    const val MAX_PIXELS = 22_000_000f
 
     override fun getScaleFactor(sourceWidth: Int, sourceHeight: Int, requestedWidth: Int, requestedHeight: Int): Float {
         val fit = min(1f, requestedWidth / sourceWidth.toFloat())

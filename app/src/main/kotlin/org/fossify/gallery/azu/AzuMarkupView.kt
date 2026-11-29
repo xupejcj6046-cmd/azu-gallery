@@ -150,7 +150,7 @@ class AzuMarkupView(context: Context, attrs: AttributeSet?) : View(context, attr
             setLocalMatrix(Matrix().apply { setScale(imgW / smallW.toFloat(), imgH / smallH.toFloat()) })
         }
 
-        marks.clear()
+        synchronized(marks) { marks.clear() }
         redoStack.clear()
         current = null
         zoom = 1f
@@ -166,7 +166,7 @@ class AzuMarkupView(context: Context, attrs: AttributeSet?) : View(context, attr
         full = null
         preview = null
         mosaicShader = null
-        marks.clear()
+        synchronized(marks) { marks.clear() }
         redoStack.clear()
         current = null
         onHistoryChanged?.invoke()
@@ -175,14 +175,15 @@ class AzuMarkupView(context: Context, attrs: AttributeSet?) : View(context, attr
 
     fun undo() {
         if (marks.isEmpty()) return
-        redoStack.add(marks.removeAt(marks.lastIndex))
+        // 存檔時背景會複製這份清單，改動時鎖起來
+        redoStack.add(synchronized(marks) { marks.removeAt(marks.lastIndex) })
         onHistoryChanged?.invoke()
         invalidate()
     }
 
     fun redo() {
         if (redoStack.isEmpty()) return
-        marks.add(redoStack.removeAt(redoStack.lastIndex))
+        synchronized(marks) { marks.add(redoStack.removeAt(redoStack.lastIndex)) }
         onHistoryChanged?.invoke()
         invalidate()
     }
