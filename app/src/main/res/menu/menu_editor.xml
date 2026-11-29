@@ -1,11 +1,22 @@
 <?xml version="1.0" encoding="utf-8"?>
 <menu xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto">
+    <!-- Azu 相簿：整個編輯過程的上一步／下一步／重設 -->
+    <item
+        android:id="@+id/azu_undo"
+        android:icon="@drawable/ic_undo_vector"
+        android:title="@string/azu_history_undo"
+        app:showAsAction="always" />
+    <item
+        android:id="@+id/azu_redo"
+        android:icon="@drawable/azu_ic_redo"
+        android:title="@string/azu_history_redo"
+        app:showAsAction="always" />
     <item
         android:id="@+id/save_as"
         android:icon="@drawable/ic_check_vector"
         android:title="@string/azu_save"
-        app:showAsAction="ifRoom" />
+        app:showAsAction="always" />
     <item
         android:id="@+id/overwrite_original"
         android:icon="@drawable/ic_check_vector"
@@ -22,4 +33,8 @@
         android:icon="@drawable/ic_share_vector"
         android:title="@string/share"
         app:showAsAction="ifRoom" />
+    <item
+        android:id="@+id/azu_reset"
+        android:title="@string/azu_history_reset"
+        app:showAsAction="never" />
 </menu>

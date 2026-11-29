@@ -28,6 +28,21 @@
         android:textSize="@dimen/bigger_text_size"
         android:visibility="gone" />
 
+    <!-- Azu 相簿：編輯過的照片在左上角標一個小筆 -->
+    <ImageView
+        android:id="@+id/azu_edited_badge"
+        android:layout_width="@dimen/selection_check_size"
+        android:layout_height="@dimen/selection_check_size"
+        android:layout_alignParentStart="true"
+        android:layout_alignParentTop="true"
+        android:layout_margin="@dimen/smaller_margin"
+        android:background="@drawable/circle_black_background"
+        android:contentDescription="@string/azu_edited_badge"
+        android:padding="@dimen/small_margin"
+        android:src="@drawable/ic_edit_vector"
+        android:visibility="gone"
+        tools:visibility="visible" />
+
     <ImageView
         android:id="@+id/medium_check"
         android:layout_width="@dimen/selection_check_size"

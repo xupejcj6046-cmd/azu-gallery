@@ -1,6 +1,7 @@
 package org.fossify.gallery.adapters
 
 import org.fossify.gallery.azu.AzuCollageActivity
+import org.fossify.gallery.azu.AzuOriginals
 import org.fossify.gallery.azu.azuWarnBeforeHide
 import org.fossify.gallery.azu.azuConfirmMoveItems
 import org.fossify.gallery.azu.AZU_BULK_CONFIRM_COUNT
@@ -704,6 +705,11 @@ class MediaAdapter(
             } else {
                 fileType?.beGone()
             }
+
+            // Azu 相簿：用本 App 編輯過（儲存或儲存副本）的照片，左上角標一個小筆
+            view.findViewById<View>(R.id.azu_edited_badge)?.beVisibleIf(
+                fileType?.visibility != View.VISIBLE && !medium.isVideo() && AzuOriginals.isEdited(activity, medium.path)
+            )
 
             mediumName.beVisibleIf(displayFilenames || isListViewType)
             mediumName.text = medium.name

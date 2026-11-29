@@ -67,4 +67,11 @@
     <string name="azu_revert_original">Revert to original</string>
     <string name="azu_revert_confirm">Revert this photo to the original before editing? Your edits will be removed.</string>
     <string name="azu_reverted">Reverted to the original</string>
+    <string name="azu_edited_badge">Edited</string>
+    <string name="azu_history_undo">Undo step</string>
+    <string name="azu_history_redo">Redo step</string>
+    <string name="azu_history_reset">Reset (back to original)</string>
+    <string name="azu_history_nothing_undo">Nothing to undo</string>
+    <string name="azu_history_nothing_redo">Nothing to redo</string>
+    <string name="azu_history_reset_done">Back to the original. Use "Redo step" to bring changes back.</string>
 </resources>

@@ -17,6 +17,9 @@ object AzuOriginals {
     private fun dir(context: Context) = File(context.filesDir, "azu_originals")
     private fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
+    /** 「儲存副本」存出來的照片（沒有原圖可復原，但縮圖一樣標成編輯過） */
+    private fun copies(context: Context) = context.getSharedPreferences("azu_edited_copies", Context.MODE_PRIVATE)
+
     /** 同一個檔案可能寫成 /sdcard/... 或 /storage/emulated/0/...，統一成真正的路徑 */
     private fun key(path: String): String = try {
         File(path).canonicalPath
@@ -26,6 +29,22 @@ object AzuOriginals {
 
     /** 這張照片有沒有留著原圖 */
     fun has(context: Context, path: String): Boolean = backupFile(context, path) != null
+
+    /** 相簿縮圖用：這張是不是用 Azu 相簿編輯過（只查記錄，不碰檔案，夠快） */
+    fun isEdited(context: Context, path: String): Boolean {
+        val p = prefs(context)
+        val c = copies(context)
+        if (p.all.isEmpty() && c.all.isEmpty()) return false
+        val k = key(path)
+        return p.contains(k) || c.contains(k)
+    }
+
+    /** 「儲存副本」之後呼叫 */
+    fun markEdited(context: Context, path: String) {
+        copies(context).edit().putBoolean(key(path), true).apply()
+        val app = context.applicationContext
+        Thread { try { cleanup(app) } catch (_: Exception) {} }.start()
+    }
 
     fun backupFile(context: Context, path: String): File? {
         val name = prefs(context).getString(key(path), null) ?: return null
@@ -74,6 +93,10 @@ object AzuOriginals {
             }
         }
         editor.commit()
+        val copies = copies(context)
+        val copyEditor = copies.edit()
+        copies.all.keys.forEach { if (!File(it).exists()) copyEditor.remove(it) }
+        copyEditor.apply()
         // 沒有紀錄的孤兒檔案
         folder.listFiles()?.forEach { if (it.name !in kept) it.delete() }
     }

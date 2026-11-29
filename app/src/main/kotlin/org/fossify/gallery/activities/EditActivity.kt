@@ -90,6 +90,7 @@ import org.fossify.gallery.helpers.ColorModeHelper
 import org.fossify.gallery.helpers.FilterThumbnailsManager
 import org.fossify.gallery.helpers.getPermissionToRequest
 import org.fossify.gallery.models.FilterItem
+import android.view.MotionEvent
 import android.view.View
 import java.io.File
 import java.io.FileOutputStream
@@ -151,7 +152,9 @@ class EditActivity : BaseCropActivity() {
 
     // Azu 相簿：換模式時把改動接下去（暫存圖），最後一次存檔
     private var azuSourceUri: Uri? = null   // 真正的原圖，讀 EXIF 用
-    private var azuChained = false          // 已經有改動接到暫存圖上
+    private val azuHistory = ArrayList<Uri>()   // 編輯步驟：第 0 個是原圖，後面是接力做出來的暫存圖
+    private var azuHistoryPos = 0               // 目前停在哪一步（上一步／下一步會移動它）
+    private var azuFirstLoadDone = false
     private var azuChaining = false
     private var azuChainStep = 0
     private var azuFullGen = 0
@@ -193,6 +196,7 @@ class EditActivity : BaseCropActivity() {
         isEditingWithThirdParty = false
         binding.bottomEditorDrawActions.bottomDrawWidth.setColors(getProperTextColor(), getProperPrimaryColor(), getProperBackgroundColor())
         setupTopAppBar(binding.editorAppbar, NavigationIcon.Arrow)
+        azuUpdateHistoryButtons()
         // Azu 相簿：有改過就先問要不要放棄
         binding.editorToolbar.setNavigationOnClickListener {
             if (!onBackPressedCompat()) finish()
@@ -210,6 +214,9 @@ class EditActivity : BaseCropActivity() {
         binding.editorToolbar.setOnMenuItemClickListener { menuItem ->
             when (menuItem.itemId) {
                 R.id.save_as -> if (isCropIntent) startSaveFlow(overwrite = false) else azuAskSaveMode()
+                R.id.azu_undo -> azuUndo()
+                R.id.azu_redo -> azuRedo()
+                R.id.azu_reset -> azuReset()
                 R.id.overwrite_original -> startSaveFlow(overwrite = true)
                 R.id.edit -> editWith()
                 R.id.share -> shareImage()
@@ -255,6 +262,9 @@ class EditActivity : BaseCropActivity() {
         }
         azuSourceUri = uri
         azuClearChainFiles()
+        azuHistory.clear()
+        azuHistory.add(uri!!)
+        azuHistoryPos = 0
 
         if (isCropIntent) {
             binding.bottomEditorPrimaryActions.root.beGone()
@@ -266,6 +276,9 @@ class EditActivity : BaseCropActivity() {
             }
 
             binding.editorToolbar.menu.findItem(R.id.overwrite_original).isVisible = false
+            binding.editorToolbar.menu.findItem(R.id.azu_undo).isVisible = false
+            binding.editorToolbar.menu.findItem(R.id.azu_redo).isVisible = false
+            binding.editorToolbar.menu.findItem(R.id.azu_reset).isVisible = false
         }
 
         loadDefaultImageView()
@@ -328,10 +341,11 @@ class EditActivity : BaseCropActivity() {
                 ): Boolean {
                     ColorModeHelper.setColorModeForImage(this@EditActivity, bitmap, config.ultraHdrRendering)
                     val currentFilter = getFiltersAdapter()?.getCurrentFilter()
-                    if (filterInitialBitmap == null && !azuChained) {
+                    if (filterInitialBitmap == null && !azuFirstLoadDone) {
                         loadCropImageView()
                         bottomCropRotateClicked()
                     }
+                    azuFirstLoadDone = true
 
                     if (filterInitialBitmap != null && currentFilter != null && currentFilter.filter.name != getString(org.fossify.commons.R.string.none)) {
                         binding.defaultImageView.onGlobalLayout {
@@ -455,9 +469,11 @@ class EditActivity : BaseCropActivity() {
     }
 
     private fun getOriginalBitmap(): Bitmap {
+        // Azu 相簿：不用快取，否則同名的暫存圖（或剛被覆蓋的照片）會讀到舊的內容
         return Glide.with(applicationContext)
             .asBitmap()
             .load(uri)
+            .apply(RequestOptions().skipMemoryCache(true).diskCacheStrategy(DiskCacheStrategy.NONE))
             .submit(Target.SIZE_ORIGINAL, Target.SIZE_ORIGINAL)
             .get()
     }
@@ -738,6 +754,7 @@ class EditActivity : BaseCropActivity() {
         actions.azuToolFill.alpha = if (fillUseful) 1f else 0.35f
         actions.bottomDrawUndo.alpha = if (canvas.canUndo) 1f else 0.35f
         actions.azuDrawRedo.alpha = if (canvas.canRedo) 1f else 0.35f
+        azuUpdateHistoryButtons()
     }
 
     private fun askAzuText(existing: String?, done: (String) -> Unit) {
@@ -818,7 +835,9 @@ class EditActivity : BaseCropActivity() {
                 val bitmap = try {
                     Glide.with(this)
                         .asBitmap()
-                        .load(uri).listener(object : RequestListener<Bitmap> {
+                        .load(uri)
+                        .apply(RequestOptions().skipMemoryCache(true).diskCacheStrategy(DiskCacheStrategy.NONE))
+                        .listener(object : RequestListener<Bitmap> {
                             override fun onLoadFailed(e: GlideException?, model: Any?, target: Target<Bitmap>, isFirstResource: Boolean): Boolean {
                                 showErrorToast(e.toString())
                                 return false
@@ -1018,6 +1037,8 @@ class EditActivity : BaseCropActivity() {
             )
         } else {
             resolveSaveAsPath { path ->
+                // Azu 相簿：副本在相簿縮圖上也標成「編輯過」
+                if (!isCropIntent) AzuOriginals.markEdited(this, path)
                 saveBitmapToPath(bitmap, path, showSavingToast)
             }
         }
@@ -1225,7 +1246,7 @@ class EditActivity : BaseCropActivity() {
     }
 
     private fun azuHasUnsavedChanges(): Boolean {
-        return azuChained || binding.editorDrawCanvas.hasChanges || !azuAdjust.isIdentity || binding.azuGeometryView.hasChanges ||
+        return azuHistoryPos > 0 || binding.editorDrawCanvas.hasChanges || !azuAdjust.isIdentity || binding.azuGeometryView.hasChanges ||
                 azuHasFilter() || (binding.cropImageView.isVisible() && azuCropHasChanges())
     }
 
@@ -1266,6 +1287,16 @@ class EditActivity : BaseCropActivity() {
         binding.defaultImageView, binding.cropImageView, binding.editorDrawCanvas, binding.azuGeometryView
     ).firstOrNull { it.isVisible() }
 
+    /** 目前顯示的模式有沒有還沒接下去的改動 */
+    private fun azuCurrentHasChanges(): Boolean {
+        return when (azuVisibleEditorView() ?: return false) {
+            binding.defaultImageView -> azuHasFilter() || !azuAdjust.isIdentity
+            binding.cropImageView -> azuCropHasChanges()
+            binding.editorDrawCanvas -> binding.editorDrawCanvas.hasChanges
+            else -> binding.azuGeometryView.hasChanges
+        }
+    }
+
     /** 要換模式、而且目前模式有改動：在背景做成暫存圖，做完再換。回傳 true 表示正在處理 */
     private fun azuMaybeChain(): Boolean {
         if (azuChaining) return true
@@ -1273,14 +1304,20 @@ class EditActivity : BaseCropActivity() {
         val target = azuViewFor(currPrimaryAction) ?: return false
         val current = azuVisibleEditorView() ?: return false
         if (target == current) return false
-
-        val hasChanges = when (current) {
-            binding.defaultImageView -> azuHasFilter() || !azuAdjust.isIdentity
-            binding.cropImageView -> azuCropHasChanges()
-            binding.editorDrawCanvas -> binding.editorDrawCanvas.hasChanges
-            else -> binding.azuGeometryView.hasChanges
+        return azuCommitPending { ok ->
+            // 失敗：留在原本的模式，改動還在
+            if (!ok) currPrimaryAction = azuLastAction
+            updatePrimaryActionButtons()
         }
-        if (!hasChanges) return false
+    }
+
+    /**
+     * 把目前模式的改動做成新的一步（背景處理）。沒有改動就回傳 false、什麼都不做。
+     * 成功時各模式已歸零、畫面全部藏起來，由 done 決定接著顯示什麼。
+     */
+    private fun azuCommitPending(done: (Boolean) -> Unit): Boolean {
+        if (azuChaining || isCropIntent || !azuCurrentHasChanges()) return false
+        val current = azuVisibleEditorView() ?: return false
 
         val filter = getFiltersAdapter()?.getCurrentFilter()?.filter
         val adjust = azuAdjust.copy()
@@ -1305,7 +1342,7 @@ class EditActivity : BaseCropActivity() {
             val file = try {
                 val bitmap = render() ?: throw IllegalStateException("render failed")
                 val dir = azuChainDir().apply { mkdirs() }
-                val f = File(dir, "step_$step." + if (lossless) "png" else "jpg")
+                val f = File(dir, "step_${System.currentTimeMillis()}_$step." + if (lossless) "png" else "jpg")
                 FileOutputStream(f).use {
                     bitmap.compress(if (lossless) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG, 100, it)
                 }
@@ -1321,24 +1358,31 @@ class EditActivity : BaseCropActivity() {
                 azuChaining = false
                 binding.azuChainProgress.beGone()
                 if (isDestroyed || isFinishing) return@runOnUiThread
-                if (file == null) {
-                    // 失敗：留在原本的模式，改動還在
-                    currPrimaryAction = azuLastAction
-                    updatePrimaryActionButtons()
-                    return@runOnUiThread
-                }
-                azuApplyChain(file)
-                updatePrimaryActionButtons()
+                if (file != null) azuPushStep(file)
+                done(file != null)
+                azuUpdateHistoryButtons()
             }
         }
         return true
     }
 
-    /** 改用暫存圖當來源，各模式歸零（改動已經做進圖裡了） */
-    private fun azuApplyChain(file: File) {
-        val old = uri
-        uri = Uri.fromFile(file)
-        azuChained = true
+    /** 新的一步。如果是從中間（按過上一步）接著改，後面那些步驟就作廢 */
+    private fun azuPushStep(file: File) {
+        while (azuHistory.size > azuHistoryPos + 1) {
+            azuDeleteStepFile(azuHistory.removeAt(azuHistory.size - 1))
+        }
+        azuHistory.add(Uri.fromFile(file))
+        azuHistoryPos = azuHistory.size - 1
+        azuLoadStep()
+    }
+
+    private fun azuDeleteStepFile(stepUri: Uri) {
+        stepUri.path?.let { File(it) }?.takeIf { it.parentFile == azuChainDir() }?.delete()
+    }
+
+    /** 改用目前這一步的圖當來源，各模式歸零（改動已經做進圖裡了） */
+    private fun azuLoadStep() {
+        uri = azuHistory[azuHistoryPos]
 
         // 濾鏡、調整
         filterInitialBitmap = null
@@ -1359,14 +1403,101 @@ class EditActivity : BaseCropActivity() {
         binding.azuGeometryView.clear()
         updateAzuGeometryUi()
 
-        // 全部藏起來，讓 updatePrimaryActionButtons 重新載入要去的模式
+        // 全部藏起來，之後再載入要顯示的模式
         binding.defaultImageView.beGone()
         binding.cropImageView.beGone()
         binding.editorDrawCanvas.beGone()
         binding.azuGeometryView.beGone()
+    }
 
-        // 上一張暫存圖用不到了
-        old?.path?.let { File(it) }?.takeIf { it.parentFile == azuChainDir() }?.delete()
+    /** 跳到第 pos 步，停在原本的模式 */
+    private fun azuGoTo(pos: Int, view: View?) {
+        azuHistoryPos = pos
+        azuLoadStep()
+        when (view) {
+            binding.cropImageView -> loadCropImageView()
+            binding.editorDrawCanvas -> loadDrawCanvas()
+            binding.azuGeometryView -> azuLoadGeometryView()
+            else -> loadDefaultImageView()
+        }
+        updatePrimaryActionButtons()
+        azuUpdateHistoryButtons()
+    }
+
+    // ----- 上一步／下一步／重設（整個編輯過程） -----
+
+    private fun azuUndo() {
+        if (azuChaining) return
+        val canvas = binding.editorDrawCanvas
+        if (canvas.isVisible() && canvas.canUndo) {
+            canvas.undo()   // 畫圖模式：一筆一筆退
+            return
+        }
+        val view = azuVisibleEditorView()
+        // 目前模式有改動：先把它記成一步（這樣按「下一步」還拿得回來），再退一步
+        if (azuCommitPending { ok -> if (ok) azuGoTo(azuHistoryPos - 1, view) }) return
+        if (azuHistoryPos == 0) {
+            toast(R.string.azu_history_nothing_undo)
+            return
+        }
+        azuGoTo(azuHistoryPos - 1, view)
+    }
+
+    private fun azuRedo() {
+        if (azuChaining) return
+        val canvas = binding.editorDrawCanvas
+        if (canvas.isVisible() && canvas.canRedo) {
+            canvas.redo()
+            return
+        }
+        if (azuHistoryPos >= azuHistory.size - 1 || azuCurrentHasChanges()) {
+            toast(R.string.azu_history_nothing_redo)
+            return
+        }
+        azuGoTo(azuHistoryPos + 1, azuVisibleEditorView())
+    }
+
+    private fun azuReset() {
+        if (azuChaining) return
+        val view = azuVisibleEditorView()
+        val goStart = {
+            azuGoTo(0, view)
+            toast(R.string.azu_history_reset_done)
+        }
+        if (azuCommitPending { ok -> if (ok) goStart() }) return
+        if (azuHistoryPos == 0) {
+            toast(R.string.azu_history_nothing_undo)
+            return
+        }
+        goStart()
+    }
+
+    /** 上一步／下一步的圖示：不能按的時候變淡 */
+    private fun azuUpdateHistoryButtons() {
+        if (isCropIntent) return
+        val menu = binding.editorToolbar.menu
+        val pending = azuCurrentHasChanges()
+        val canvas = binding.editorDrawCanvas
+        val canUndo = azuHistoryPos > 0 || pending
+        val canRedo = (canvas.isVisible() && canvas.canRedo) || (!pending && azuHistoryPos < azuHistory.size - 1)
+        azuSetMenuIconAlpha(menu.findItem(R.id.azu_undo), if (canUndo) 255 else 90)
+        azuSetMenuIconAlpha(menu.findItem(R.id.azu_redo), if (canRedo) 255 else 90)
+    }
+
+    private fun azuSetMenuIconAlpha(item: android.view.MenuItem?, alpha: Int) {
+        val icon = item?.icon?.mutate() ?: return
+        if (icon.alpha == alpha) return
+        icon.alpha = alpha
+        // 重新設定一次，工具列才會重畫（打開過「更多選項」之後，只改透明度畫面不會更新）
+        item.icon = icon
+    }
+
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        val handled = super.dispatchTouchEvent(ev)
+        if (ev.actionMasked == MotionEvent.ACTION_UP || ev.actionMasked == MotionEvent.ACTION_CANCEL) {
+            binding.root.postDelayed({ if (!isDestroyed) azuUpdateHistoryButtons() }, 150)
+        }
+        return handled
     }
 
     // ----- 調整 -----

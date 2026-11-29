@@ -65,4 +65,11 @@
     <string name="azu_revert_original">復原成原始照片</string>
     <string name="azu_revert_confirm">要把這張照片復原成編輯前的原圖嗎？編輯過的內容會被移除。</string>
     <string name="azu_reverted">已復原成原始照片</string>
+    <string name="azu_edited_badge">編輯過</string>
+    <string name="azu_history_undo">上一步</string>
+    <string name="azu_history_redo">下一步</string>
+    <string name="azu_history_reset">重設（回到原圖）</string>
+    <string name="azu_history_nothing_undo">已經是最早的樣子了</string>
+    <string name="azu_history_nothing_redo">沒有下一步了</string>
+    <string name="azu_history_reset_done">已回到原圖，按「下一步」可以一步步改回來</string>
 </resources>
