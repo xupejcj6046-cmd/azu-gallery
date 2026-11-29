@@ -85,7 +85,8 @@ object AzuUpdates {
             .setTitle(activity.getString(R.string.azu_whats_new_title, BuildConfig.VERSION_NAME))
             .setMessage(R.string.azu_whats_new_text)
             .setPositiveButton(R.string.azu_got_it) { _, _ -> markAsSeen() }
-            .setOnCancelListener { markAsSeen() }
+            // 更新後自動跳出的那次：點框外面、按返回都不會關，避免一閃就被點掉（azu9 實機回報）
+            .setCancelable(!markSeen)
             .setOnDismissListener { dialogShowing = false }
             .show()
     }
