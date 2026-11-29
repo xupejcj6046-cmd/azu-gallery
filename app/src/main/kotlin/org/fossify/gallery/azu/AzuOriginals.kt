@@ -100,4 +100,25 @@ object AzuOriginals {
         // 沒有紀錄的孤兒檔案
         folder.listFiles()?.forEach { if (it.name !in kept) it.delete() }
     }
+
+    /** 設定頁用：留著的原圖有幾張、總共多大 */
+    fun usage(context: Context): Pair<Int, Long> {
+        val files = dir(context).listFiles()?.filter { it.isFile }.orEmpty()
+        return files.size to files.sumOf { it.length() }
+    }
+
+    /**
+     * 設定頁「清除保留的原圖」：刪掉所有留著的原圖。
+     * 編輯過的照片本身不動，縮圖上的「編輯過」小筆也保留（改記到 azu_edited_copies）。
+     */
+    fun clearAll(context: Context) {
+        val prefs = prefs(context)
+        val copyEditor = copies(context).edit()
+        for (path in prefs.all.keys) {
+            if (File(path).exists()) copyEditor.putBoolean(path, true)
+        }
+        copyEditor.commit()
+        prefs.edit().clear().commit()
+        dir(context).listFiles()?.forEach { it.delete() }
+    }
 }

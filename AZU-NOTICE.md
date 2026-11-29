@@ -33,6 +33,10 @@ Azu 相簿是 [Fossify Gallery](https://github.com/FossifyOrg/Gallery) 的修改
 | `commons/` 的 `AboutActivity.kt`、`compose/screens/AboutScreen.kt`、`helpers/AzuAboutHooks.kt`、`res/drawable/azu_ic_*_outline_vector.xml`、`res/values*/azu_commons.xml`（新增）；`App.kt`、`activities/MainActivity.kt`、`activities/MediaActivity.kt`、`azu/AzuUpdates.kt` | 關於頁多「檢查新版本」（點版本號也會檢查）和「這版更新了什麼」；更新說明按「知道了」才算看過，「顯示全部」模式也會跳出 |
 | `azu/AzuEasterEgg.kt`、`easter-egg.json`（新增）、`AndroidManifest.xml`、`commons/` 的 `AboutActivity.kt`、`helpers/AzuAboutHooks.kt`、`PRIVACY.md` | 關於頁連點版本號 7 下的彩蛋：從 GitHub 上的清單隨機挑一張圖床的圖、GIF 或影片全螢幕顯示（原本是顯示「Hello」）；單點版本號不再檢查新版本 |
 | `commons/` 的 `BaseSimpleActivity.kt`、`EdgeToEdgeActivity.kt` | 選單圖示上色前先 `mutate()`，修正打開編輯器後看圖頁圖示變灰 |
+| `azu/AzuScrollZoom.kt`（新增）、`azu/ComicReaderActivity.kt` | 看本「捲動模式」雙指放大、點兩下放大／還原 |
+| `azu/AzuOriginals.kt`、`activities/SettingsActivity.kt`、`layout/activity_settings.xml` | 設定裡「清除編輯時保留的原圖」 |
+| `extensions/Activity.kt`、`interfaces/MediumDao.kt` | 回收桶已有同名舊檔時，先把舊檔改名成「名稱(1)」，不再被新刪的檔案蓋掉 |
+| `commons/` 的 `CustomizationActivity.kt` | 自訂外觀不顯示「圖示顏色」、不改圖示、不跳圖示警告 |
 | `.github/dependabot.yml`（刪除） | 避免自動開一堆更新請求 |
 
 ## 怎麼編譯

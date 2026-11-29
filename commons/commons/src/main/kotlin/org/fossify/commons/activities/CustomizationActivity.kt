@@ -257,7 +257,8 @@ class CustomizationActivity : BaseSimpleActivity() {
         updateAutoThemeFields()
         handleAccentColorLayout()
         binding.customizationThemeHolder.setOnClickListener {
-            if (baseConfig.wasAppIconCustomizationWarningShown) {
+            // Azu 相簿：圖示顏色不能換，不用跳「圖示可能消失」的警告
+            if (baseConfig.wasAppIconCustomizationWarningShown || isAzuFork) {
                 themePickerClicked()
             } else {
                 ConfirmationDialog(
@@ -454,7 +455,11 @@ class CustomizationActivity : BaseSimpleActivity() {
         }
     }
 
+    // Azu 相簿：圖示是一張插畫，換顏色看不出差別，而且換圖示時桌面捷徑可能被移除，所以不讓它變
+    private val isAzuFork get() = getString(R.string.azu_repo_url).isNotEmpty()
+
     private fun saveChanges(finishAfterSave: Boolean) {
+        if (isAzuFork) curAppIconColor = originalAppIconColor
         val didAppIconColorChange = curAppIconColor != originalAppIconColor
         baseConfig.apply {
             textColor = curTextColor
@@ -554,6 +559,7 @@ class CustomizationActivity : BaseSimpleActivity() {
 
         handleAccentColorLayout()
         binding.applyToAllHolder.setOnClickListener { applyToAll() }
+        binding.customizationAppIconColorHolder.beVisibleIf(!isAzuFork)
         binding.customizationAppIconColorHolder.setOnClickListener {
             if (baseConfig.wasAppIconCustomizationWarningShown) {
                 pickAppIconColor()

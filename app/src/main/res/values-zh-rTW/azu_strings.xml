@@ -78,7 +78,7 @@
     <string name="azu_save_to_gallery">存到相簿（另存一張）</string>
     <string name="azu_save_to_gallery_and_share">存到相簿並分享</string>
     <string name="azu_whats_new_title">已更新到 %s</string>
-    <string name="azu_whats_new_text">• 「關於」頁連點版本號 7 下，有驚喜\n• 更新後跳出的說明，要按「知道了」才會關掉，不會再一閃就不見</string>
+    <string name="azu_whats_new_text">• 看本「捲動模式」可以雙指放大、點兩下放大\n• 設定多了「清除編輯時保留的原圖」，一次清掉省空間\n• 回收桶裡有同名的舊照片時，再刪一張同名的不會再把舊的蓋掉\n• 自訂顏色裡沒作用的「圖示顏色」拿掉了</string>
     <string name="azu_got_it">知道了</string>
     <string name="azu_update_title">有新版可以下載</string>
     <string name="azu_update_message">Azu 相簿有新版 %1$s（你目前是 %2$s）。\n\n按「下載」會用瀏覽器下載安裝檔，下載完在手機上開啟就會更新，資料和設定都會留著。</string>
@@ -104,4 +104,9 @@
         <item>再點一次會是哪一張呢？</item>
         <item>休息一下吧</item>
     </string-array>
+    <string name="azu_clear_originals">清除編輯時保留的原圖</string>
+    <string name="azu_clear_originals_value">%1$d 張，%2$s</string>
+    <string name="azu_clear_originals_none">沒有保留的原圖</string>
+    <string name="azu_clear_originals_confirm">要刪掉 %1$d 張照片編輯前的原圖（共 %2$s）嗎？\n\n刪掉後，這些照片就不能「復原成原始照片」。編輯過的照片本身不會動。</string>
+    <string name="azu_clear_originals_done">已清除保留的原圖</string>
 </resources>

@@ -1014,6 +1014,30 @@
 
             </RelativeLayout>
 
+            <!-- Azu 相簿：清除編輯時保留的原圖 -->
+            <RelativeLayout
+                android:id="@+id/azu_settings_clear_originals_holder"
+                style="@style/SettingsHolderTextViewStyle"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content">
+
+                <org.fossify.commons.views.MyTextView
+                    android:id="@+id/azu_settings_clear_originals_label"
+                    style="@style/SettingsTextLabelStyle"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="@string/azu_clear_originals" />
+
+                <org.fossify.commons.views.MyTextView
+                    android:id="@+id/azu_settings_clear_originals_size"
+                    style="@style/SettingsTextValueStyle"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_below="@+id/azu_settings_clear_originals_label"
+                    tools:text="0 B" />
+
+            </RelativeLayout>
+
             <include
                 android:id="@+id/settings_recycle_bin_divider"
                 layout="@layout/divider" />

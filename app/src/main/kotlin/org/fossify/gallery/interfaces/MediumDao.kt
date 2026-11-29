@@ -38,6 +38,10 @@ interface MediumDao {
     @Query("UPDATE OR REPLACE media SET filename = :newFilename, full_path = :newFullPath, parent_path = :newParentPath WHERE full_path = :oldPath COLLATE NOCASE")
     fun updateMedium(oldPath: String, newParentPath: String, newFilename: String, newFullPath: String)
 
+    // Azu 相簿：回收桶裡同名的舊檔改名時，只改路徑和檔名（原本的資料夾不變，還原時才知道放回哪裡）
+    @Query("UPDATE media SET filename = :newFilename, full_path = :newFullPath WHERE full_path = :oldPath COLLATE NOCASE")
+    fun azuRenameDeleted(oldPath: String, newFilename: String, newFullPath: String)
+
     @Query("UPDATE OR REPLACE media SET full_path = :newPath, deleted_ts = :deletedTS WHERE full_path = :oldPath COLLATE NOCASE")
     fun updateDeleted(newPath: String, deletedTS: Long, oldPath: String)
 

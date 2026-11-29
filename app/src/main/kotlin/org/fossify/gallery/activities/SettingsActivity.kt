@@ -108,6 +108,7 @@ class SettingsActivity : SimpleActivity() {
         setupShowRecycleBin()
         setupShowRecycleBinLast()
         setupEmptyRecycleBin()
+        setupAzuClearOriginals()
         updateTextColors(binding.settingsHolder)
         setupClearCache()
         setupExportFavorites()
@@ -766,6 +767,44 @@ class SettingsActivity : SimpleActivity() {
         binding.settingsShowRecycleBinLastHolder.beVisibleIf(config.useRecycleBin && config.showRecycleBinAtFolders)
         binding.settingsEmptyRecycleBinHolder.beVisibleIf(config.useRecycleBin)
         binding.settingsShowRecycleBinHolder.beVisibleIf(config.useRecycleBin)
+    }
+
+    // Azu 相簿：清除編輯時保留的原圖
+    private fun setupAzuClearOriginals() {
+        fun refresh() {
+            ensureBackgroundThread {
+                val (count, size) = org.fossify.gallery.azu.AzuOriginals.usage(this)
+                runOnUiThread {
+                    binding.azuSettingsClearOriginalsSize.text = if (count == 0) {
+                        getString(R.string.azu_clear_originals_none)
+                    } else {
+                        getString(R.string.azu_clear_originals_value, count, size.formatSize())
+                    }
+                }
+            }
+        }
+        refresh()
+        binding.azuSettingsClearOriginalsHolder.setOnClickListener {
+            ensureBackgroundThread {
+                val (count, size) = org.fossify.gallery.azu.AzuOriginals.usage(this)
+                runOnUiThread {
+                    if (count == 0) {
+                        toast(R.string.azu_clear_originals_none)
+                    } else {
+                        val message = getString(R.string.azu_clear_originals_confirm, count, size.formatSize())
+                        org.fossify.commons.dialogs.ConfirmationDialog(this, message, positive = org.fossify.commons.R.string.delete, negative = org.fossify.commons.R.string.cancel) {
+                            ensureBackgroundThread {
+                                org.fossify.gallery.azu.AzuOriginals.clearAll(this)
+                                runOnUiThread {
+                                    toast(R.string.azu_clear_originals_done)
+                                    refresh()
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     private fun setupEmptyRecycleBin() {

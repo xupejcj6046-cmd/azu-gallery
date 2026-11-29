@@ -356,6 +356,7 @@ fun BaseSimpleActivity.movePathsInRecycleBin(paths: ArrayList<String>, callback:
                 var out: OutputStream? = null
                 try {
                     val destination = "$recycleBinPath/$source"
+                    azuKeepOlderRecycleBinCopy(File(destination))
                     val fileDocument = getSomeDocumentFile(source)
                     inputStream = applicationContext.contentResolver.openInputStream(fileDocument?.uri!!)
                     out = getFileOutputStreamSync(destination, source.getMimeType())
@@ -385,6 +386,7 @@ fun BaseSimpleActivity.movePathsInRecycleBin(paths: ArrayList<String>, callback:
             } else {
                 val file = File(source)
                 val internalFile = File(recycleBinPath, source)
+                azuKeepOlderRecycleBinCopy(internalFile)
                 val lastModified = file.lastModified()
                 try {
                     if (file.copyRecursively(internalFile, true)) {
@@ -402,6 +404,22 @@ fun BaseSimpleActivity.movePathsInRecycleBin(paths: ArrayList<String>, callback:
             }
         }
         callback?.invoke(pathsCnt == 0)
+    }
+}
+
+/**
+ * Azu 相簿：回收桶裡已經有同一個路徑的舊檔時（例如刪掉一張照片後，又刪了同名的新照片），
+ * 原本會直接蓋掉舊檔。改成先把舊檔改名成「名稱(1).jpg」保留下來，資料庫紀錄跟著改，還原時會用新名字放回原資料夾。
+ */
+private fun BaseSimpleActivity.azuKeepOlderRecycleBinCopy(trashFile: File) {
+    try {
+        if (!trashFile.exists() || trashFile.isDirectory) return
+        val renamed = getAlternativeFile(trashFile)
+        if (!trashFile.renameTo(renamed)) return
+        val oldDbPath = RECYCLE_BIN + trashFile.absolutePath.removePrefix(recycleBinPath)
+        val newDbPath = RECYCLE_BIN + renamed.absolutePath.removePrefix(recycleBinPath)
+        mediaDB.azuRenameDeleted(oldDbPath, renamed.name, newDbPath)
+    } catch (_: Exception) {
     }
 }
 

@@ -36,7 +36,7 @@ import java.io.File
  * - 捲動模式：圖片由上往下接成一長條（適合條漫）。
  * - 翻頁模式：一次一頁，可以設成「右翻左」（日漫）或「左翻右」。
  * - 每個資料夾各自記住：看到第幾頁、用哪個模式、翻頁方向。
- * - 翻頁模式可以雙指放大、點兩下放大（AzuPageZoom）。
+ * - 翻頁模式可以雙指放大、點兩下放大（AzuPageZoom）；捲動模式也可以（AzuScrollZoom）。
  */
 class ComicReaderActivity : SimpleActivity() {
 
@@ -61,6 +61,7 @@ class ComicReaderActivity : SimpleActivity() {
     private var currentPage = 0
     private var snapHelper: PagerSnapHelper? = null
     private var pageZoom: AzuPageZoom? = null
+    private var scrollZoom: AzuScrollZoom? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -94,6 +95,7 @@ class ComicReaderActivity : SimpleActivity() {
         setupEdgeToEdge(padTopSystem = listOf(binding.comicTopBar), padBottomSystem = listOf(binding.comicPageNumber))
         setupTapHandling()
         pageZoom = AzuPageZoom(binding.comicList, isEnabled = { !scrollMode }, onZoomEnd = ::snapToCurrentPage)
+        scrollZoom = AzuScrollZoom(binding.comicList, isEnabled = { scrollMode })
         setupList()
     }
 
@@ -107,6 +109,7 @@ class ComicReaderActivity : SimpleActivity() {
     private fun setupList() {
         val list = binding.comicList
         pageZoom?.reset()
+        scrollZoom?.reset()
         snapHelper?.attachToRecyclerView(null)
         snapHelper = null
 

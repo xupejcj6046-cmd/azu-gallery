@@ -80,7 +80,7 @@
     <string name="azu_save_to_gallery">Save to gallery (as a new photo)</string>
     <string name="azu_save_to_gallery_and_share">Save to gallery and share</string>
     <string name="azu_whats_new_title">Updated to %s</string>
-    <string name="azu_whats_new_text">• Tap the version number 7 times on the About page for a surprise\n• The note shown after an update now closes only with "Got it", so it will not vanish by accident</string>
+    <string name="azu_whats_new_text">• Pinch or double tap to zoom in the comic scroll mode\n• New setting to clear all originals kept after editing\n• Deleting a file with the same name no longer overwrites the older one in the recycle bin\n• Removed the app icon color option, which had no effect</string>
     <string name="azu_got_it">Got it</string>
     <string name="azu_update_title">New version available</string>
     <string name="azu_update_message">Azu Gallery %1$s is available (you have %2$s).\n\nTap "Download" to download the installer in your browser, then open it to update. Your data and settings are kept.</string>
@@ -105,4 +105,9 @@
         <item>Which one will it be next time?</item>
         <item>Take a break</item>
     </string-array>
+    <string name="azu_clear_originals">Clear originals kept after editing</string>
+    <string name="azu_clear_originals_value">%1$d photos, %2$s</string>
+    <string name="azu_clear_originals_none">No kept originals</string>
+    <string name="azu_clear_originals_confirm">Delete the originals of %1$d edited photos (%2$s)?\n\nAfter this, those photos can no longer be reverted to the original. The edited photos themselves are not changed.</string>
+    <string name="azu_clear_originals_done">Kept originals cleared</string>
 </resources>
