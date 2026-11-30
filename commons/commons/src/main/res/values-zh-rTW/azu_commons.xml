@@ -2,4 +2,5 @@
 <resources>
     <string name="azu_about_check_update">檢查新版本</string>
     <string name="azu_about_whats_new">這版更新了什麼</string>
+    <string name="azu_about_report_problem">回報問題</string>
 </resources>

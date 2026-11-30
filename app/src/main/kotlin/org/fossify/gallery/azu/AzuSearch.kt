@@ -6,13 +6,15 @@ import org.fossify.gallery.models.Medium
 import java.util.Calendar
 
 /**
- * Azu 相簿：比較聰明的搜尋（不連網、不看圖片內容，只用檔名、資料夾、日期、類型）。
+ * Azu 相簿：比較聰明的搜尋（不連網；用檔名、資料夾、日期、類型，有打開 AI 看圖搜尋的話再加上圖片內容）。
  *
  * 輸入用空白隔開的每個詞都要符合（全部符合才算）。一個詞符合的條件是下面任何一個：
  * - 檔名裡有這個詞（原本的搜尋只有這一條）
  * - 資料夾名稱裡有這個詞（只在「搜尋所有檔案」時）
  * - 這個詞是類型：影片、圖片／照片、GIF、RAW、SVG、截圖、編輯過、最愛
  * - 這個詞是日期：2026、2026-11、2026/11/29、20261129、11/29、11月、今天、昨天、本週、上週、本月、上個月、今年、去年
+ *
+ * - 設定裡有打開「AI 看圖搜尋」時：這個詞是 AI 認得的東西（貓、海邊、收據…），而且圖片內容符合（見 AzuAi）
  *
  * 因為「檔名裡有這個詞」一直都算，所以以前搜得到的，現在照樣搜得到。
  */
@@ -40,7 +42,10 @@ object AzuSearch {
         val app = context.applicationContext
         val tokens = text.trim().split(Regex("[\\s\\u3000]+")).filter { it.isNotEmpty() }.map { raw ->
             val word = raw.lowercase()
-            Token(word, special(app, word, now))
+            val rule = special(app, word, now)
+            // AI 看圖搜尋有打開、這個詞又在詞彙表裡：圖片內容符合的也算
+            val ai = AzuAi.matcher(app, word)
+            Token(word, if (rule == null) ai else if (ai == null) rule else { m -> rule(m) || ai(m) })
         }
         return Query(text, tokens)
     }

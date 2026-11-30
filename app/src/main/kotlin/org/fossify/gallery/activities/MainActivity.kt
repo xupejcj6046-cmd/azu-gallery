@@ -3,6 +3,7 @@ package org.fossify.gallery.activities
 import android.content.ClipData
 import android.content.Intent
 import android.net.Uri
+import org.fossify.gallery.azu.openComicArchive
 import android.os.Bundle
 import android.os.Handler
 import android.provider.MediaStore
@@ -152,6 +153,25 @@ import java.io.OutputStream
 
 class MainActivity : SimpleActivity(), DirectoryOperationsListener {
     override var isSearchBarEnabled = true
+
+    // Azu 相簿：用系統的選檔畫面選一個 zip／cbz 漫畫檔來看
+    private val azuBookPicker = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) openComicArchive(uri)
+    }
+
+    private fun azuPickBook() {
+        try {
+            // .cbz 在很多手機上會被當成「不明的檔案」，所以也要讓不明的檔案可以選；選錯會有提示
+            azuBookPicker.launch(
+                arrayOf(
+                    "application/zip", "application/x-zip", "application/x-zip-compressed",
+                    "application/vnd.comicbook+zip", "application/x-cbz", "application/octet-stream"
+                )
+            )
+        } catch (e: Exception) {
+            toast(R.string.azu_book_no_picker, Toast.LENGTH_LONG)
+        }
+    }
     
     companion object {
         private const val PICK_MEDIA = 2
@@ -293,6 +313,7 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
         super.onResume()
         updateMenuColors()
         config.isThirdPartyIntent = false
+        org.fossify.gallery.azu.AzuAi.startIndexing(this) // Azu 相簿：有打開 AI 看圖搜尋才會動
         // Azu 相簿：更新後顯示這版改了什麼；每天查一次有沒有新版。
         // 「顯示全部」模式下這個畫面會馬上換成照片牆，改由 MediaActivity 負責跳出。
         if (!mIsThirdPartyIntent && !config.showAll) {
@@ -516,6 +537,7 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
                 R.id.set_as_default_folder -> setAsDefaultFolder()
                 R.id.more_apps_from_us -> launchMoreAppsFromUsIntent()
                 R.id.azu_tags -> org.fossify.gallery.azu.AzuTags.showBrowseDialog(this) // Azu 相簿
+                R.id.azu_open_book -> azuPickBook() // Azu 相簿
                 R.id.settings -> launchSettings()
                 R.id.about -> launchAbout()
                 else -> return@setOnMenuItemClickListener false

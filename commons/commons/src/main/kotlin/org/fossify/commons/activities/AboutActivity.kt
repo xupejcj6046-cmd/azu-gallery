@@ -126,7 +126,8 @@ class AboutActivity : BaseComposeActivity() {
                         packageName = packageName,
                         onVersionClick = ::onVersionClick,
                         onCheckUpdateClick = AzuAboutHooks.checkForUpdates?.let { hook -> { hook(this@AboutActivity) } },
-                        onWhatsNewClick = AzuAboutHooks.showWhatsNew?.let { hook -> { hook(this@AboutActivity) } }
+                        onWhatsNewClick = AzuAboutHooks.showWhatsNew?.let { hook -> { hook(this@AboutActivity) } },
+                        onReportProblemClick = AzuAboutHooks.reportProblem?.let { hook -> { hook(this@AboutActivity) } }
                     )
                 }
             }

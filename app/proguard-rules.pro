@@ -21,3 +21,7 @@ native <methods>;
 
 # Reprint
 -keep class com.github.ajalt.reprint.module.** { *; }
+
+# Azu 相簿：LiteRT（AI 看圖搜尋）。原生程式庫會用名字找這些類別，不能被改名或刪掉
+-keep class org.tensorflow.lite.** { *; }
+-dontwarn org.tensorflow.lite.**

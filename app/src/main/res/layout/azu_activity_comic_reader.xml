@@ -11,6 +11,18 @@
         android:layout_height="match_parent"
         android:scrollbars="none" />
 
+    <!-- 打開 zip／cbz 時：正在解壓縮的進度 -->
+    <TextView
+        android:id="@+id/comic_loading"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="center"
+        android:gravity="center"
+        android:padding="24dp"
+        android:textColor="@android:color/white"
+        android:textSize="16sp"
+        android:visibility="gone" />
+
     <LinearLayout
         android:id="@+id/comic_top_bar"
         android:layout_width="match_parent"

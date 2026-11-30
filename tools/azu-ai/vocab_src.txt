@@ -1,0 +1,363 @@
+# Azu 相簿 AI 看圖搜尋的詞彙表（原始檔）。
+# 每行：代號 | 給模型看的英文描述 | 上層代號（可空白） | 中文說法（逗號分隔，第一個是顯示用的名字） | 英文說法（逗號分隔）
+# 搜上層的詞（例如「動物」）會連同下層（貓、狗…）一起找。改了這個檔要重跑 build_vocab.py。
+
+# ---- 人 ----
+person | a person | | 人,人物,人像,有人 | person,people
+man | a man | person | 男人,男生,男性,男子 | man,men
+woman | a woman | person | 女人,女生,女性,女子 | woman,women
+child | a child | person | 小孩,孩子,兒童,小朋友,小孩子 | child,children,kid,kids
+baby | a baby | person | 嬰兒,寶寶,小嬰兒,小寶寶 | baby,babies
+elderly | an elderly person | person | 老人,長輩,爺爺,奶奶,阿公,阿嬤 | elderly,old people
+selfie | a selfie | person | 自拍,自拍照 | selfie,selfies
+group_photo | a group photo of people | person | 合照,團體照,大合照,合影 | group photo
+crowd | a crowd of people | person | 人群,人潮 | crowd
+couple | a couple in love | person | 情侶,夫妻,情人 | couple
+family | a family portrait | person | 全家福,家人,家庭 | family
+wedding | a wedding | person | 婚禮,結婚,婚紗,婚宴 | wedding
+graduation | a graduation ceremony | person | 畢業,畢業典禮,畢業照 | graduation
+birthday | a birthday party with a cake and candles | | 生日,慶生,生日派對 | birthday
+party | a party | person | 派對,聚會,聚餐 | party
+concert | a concert with stage lights | | 演唱會,音樂會,表演,舞台 | concert,stage
+cosplay | a cosplay costume | person | cosplay,角色扮演,扮裝 | cosplay
+portrait | a close-up portrait of a face | person | 大頭照,臉,特寫,證件照 | portrait,face
+hand | a hand | | 手,手指,手部 | hand,hands
+feet | feet and legs | | 腳,腿 | feet,legs
+tattoo | a tattoo | | 刺青,紋身 | tattoo
+makeup | makeup and cosmetics | | 化妝,彩妝,化妝品,保養品 | makeup,cosmetics
+nails | manicured nails | | 指甲,美甲 | nails,manicure
+hairstyle | a hairstyle | person | 髮型,頭髮 | hair,hairstyle
+
+# ---- 動物 ----
+animal | an animal | | 動物 | animal,animals
+cat | a cat | animal | 貓,貓咪,小貓,喵 | cat,cats,kitten
+dog | a dog | animal | 狗,狗狗,小狗,汪 | dog,dogs,puppy
+bird | a bird | animal | 鳥,小鳥,鳥類 | bird,birds
+parrot | a parrot | bird | 鸚鵡 | parrot
+owl | an owl | bird | 貓頭鷹 | owl
+penguin | a penguin | bird | 企鵝 | penguin
+duck | a duck | bird | 鴨,鴨子 | duck
+chicken_bird | a live chicken | bird | 雞,公雞,母雞 | chicken,rooster
+fish | a fish swimming | animal | 魚 | fish
+goldfish | a goldfish in a fish tank | fish | 金魚,魚缸 | goldfish
+shark | a shark | fish | 鯊魚 | shark
+dolphin | a dolphin | animal | 海豚 | dolphin
+whale | a whale | animal | 鯨魚 | whale
+jellyfish | a jellyfish | animal | 水母 | jellyfish
+turtle | a turtle | animal | 烏龜,海龜 | turtle
+horse | a horse | animal | 馬 | horse
+cow | a cow | animal | 牛 | cow
+sheep | a sheep | animal | 羊,綿羊 | sheep
+goat | a goat | animal | 山羊 | goat
+pig | a pig | animal | 豬 | pig
+rabbit | a rabbit | animal | 兔,兔子 | rabbit,bunny
+hamster | a hamster | animal | 倉鼠,老鼠 | hamster,mouse
+squirrel | a squirrel | animal | 松鼠 | squirrel
+monkey | a monkey | animal | 猴,猴子 | monkey
+elephant | an elephant | animal | 大象 | elephant
+giraffe | a giraffe | animal | 長頸鹿 | giraffe
+zebra | a zebra | animal | 斑馬 | zebra
+lion | a lion | animal | 獅子 | lion
+tiger | a tiger | animal | 老虎 | tiger
+bear | a bear | animal | 熊 | bear
+panda | a panda | animal | 熊貓,貓熊 | panda
+deer | a deer | animal | 鹿 | deer
+fox | a fox | animal | 狐狸 | fox
+koala | a koala | animal | 無尾熊 | koala
+kangaroo | a kangaroo | animal | 袋鼠 | kangaroo
+snake | a snake | animal | 蛇 | snake
+lizard | a lizard | animal | 蜥蜴,壁虎 | lizard
+frog | a frog | animal | 青蛙 | frog
+butterfly | a butterfly | animal | 蝴蝶 | butterfly
+insect | an insect | animal | 昆蟲,蟲,蟲子 | insect,bug
+bee | a bee on a flower | insect | 蜜蜂 | bee
+spider | a spider | animal | 蜘蛛 | spider
+crab | a crab | animal | 螃蟹 | crab
+snail | a snail | animal | 蝸牛 | snail
+
+# ---- 食物 ----
+food | food on a plate | | 食物,美食,吃的,料理,餐點 | food,meal
+pizza | a pizza | food | 披薩,比薩 | pizza
+hamburger | a hamburger | food | 漢堡 | hamburger,burger
+fries | french fries | food | 薯條 | fries
+sandwich | a sandwich | food | 三明治,吐司 | sandwich,toast
+hotdog | a hot dog | food | 熱狗 | hot dog,hotdog
+noodles | a bowl of noodles | food | 麵,麵條,拉麵,牛肉麵,義大利麵 | noodles,ramen,pasta
+rice | a bowl of rice | food | 飯,白飯,炒飯 | rice
+bento | a bento lunch box | food | 便當,餐盒 | bento,lunch box
+sushi | sushi | food | 壽司,生魚片 | sushi,sashimi
+dumplings | dumplings | food | 水餃,餃子,小籠包,煎餃,鍋貼 | dumplings
+hotpot | a hot pot | food | 火鍋,鍋物 | hot pot,hotpot
+steak | a steak | food | 牛排,排餐 | steak
+bbq | grilled meat on a barbecue | food | 烤肉,燒烤,燒肉 | barbecue,bbq
+fried_chicken | fried chicken | food | 炸雞,雞排,鹹酥雞 | fried chicken
+seafood | seafood such as shrimp and crab | food | 海鮮,蝦,蝦子 | seafood,shrimp
+soup | a bowl of soup | food | 湯 | soup
+salad | a salad | food | 沙拉 | salad
+egg | fried eggs | food | 蛋,雞蛋,荷包蛋 | egg,eggs
+breakfast | a breakfast | food | 早餐 | breakfast
+bread | bread | food | 麵包,吐司麵包 | bread
+cake | a cake | dessert | 蛋糕 | cake
+dessert | a dessert | food | 甜點,甜食,點心 | dessert,sweets
+icecream | ice cream | dessert | 冰淇淋,冰,霜淇淋,剉冰 | ice cream
+donut | donuts | dessert | 甜甜圈 | donut
+cookies | cookies | dessert | 餅乾 | cookies,biscuits
+chocolate | chocolate | dessert | 巧克力 | chocolate
+candy | candy | dessert | 糖果 | candy
+snacks | packaged snacks | food | 零食,洋芋片 | snacks,chips
+fruit | fruit | food | 水果 | fruit,fruits
+banana | a banana | fruit | 香蕉 | banana
+apple | an apple | fruit | 蘋果 | apple
+orange | an orange | fruit | 橘子,柳丁,柳橙 | orange
+strawberry | strawberries | fruit | 草莓 | strawberry
+watermelon | a watermelon | fruit | 西瓜 | watermelon
+grapes | grapes | fruit | 葡萄 | grapes
+mango | a mango | fruit | 芒果 | mango
+vegetables | vegetables | food | 蔬菜,青菜,菜 | vegetables
+drink | a drink in a glass | | 飲料,喝的 | drink,drinks,beverage
+coffee | a cup of coffee | drink | 咖啡,拿鐵 | coffee,latte
+tea | a cup of tea | drink | 茶 | tea
+bubble_tea | bubble tea | drink | 珍珠奶茶,珍奶,手搖飲,奶茶,手搖 | bubble tea,boba
+beer | a glass of beer | drink | 啤酒 | beer
+wine | a glass of wine | drink | 紅酒,葡萄酒,酒 | wine
+cocktail | a cocktail | drink | 調酒,雞尾酒 | cocktail
+juice | a glass of juice | drink | 果汁 | juice
+
+# ---- 風景、自然 ----
+scenery | a landscape photo of nature | | 風景,景色,自然,大自然 | scenery,landscape,nature
+beach | a beach | scenery | 海邊,海灘,沙灘 | beach
+sea | the ocean | scenery | 海,大海,海洋 | sea,ocean
+mountain | a mountain | scenery | 山,高山,山景 | mountain,mountains
+forest | a forest | scenery | 森林,樹林 | forest,woods
+lake | a lake | scenery | 湖,湖泊 | lake
+river | a river | scenery | 河,溪,河流,小溪 | river,stream
+waterfall | a waterfall | scenery | 瀑布 | waterfall
+sky | the sky with clouds | scenery | 天空,雲,藍天 | sky,clouds
+sunset | a sunset | scenery | 夕陽,日落,晚霞,黃昏 | sunset
+sunrise | a sunrise | scenery | 日出,朝陽 | sunrise
+stars | a starry night sky | scenery | 星空,星星,銀河 | stars,starry sky,milky way
+moon | the moon | scenery | 月亮,月 | moon
+rainbow | a rainbow | scenery | 彩虹 | rainbow
+snow | a snowy landscape | scenery | 雪,雪景,下雪 | snow
+rain | a rainy day | scenery | 下雨,雨,雨天 | rain,rainy
+fog | fog and mist | scenery | 霧,起霧 | fog,mist
+desert | a desert | scenery | 沙漠 | desert
+grassland | a grass field | scenery | 草原,草地,草皮 | grass,meadow,field
+farm | a farm field | scenery | 農田,稻田,田,農場 | farm,rice field
+island | an island | scenery | 島,小島 | island
+cave | a cave | scenery | 洞穴,山洞 | cave
+fireworks | fireworks | | 煙火,煙花 | fireworks
+lightning | lightning | scenery | 閃電,打雷 | lightning
+flower | a flower | | 花,花朵 | flower,flowers
+cherry_blossom | cherry blossoms | flower | 櫻花 | cherry blossom,sakura
+rose | a rose | flower | 玫瑰,玫瑰花 | rose
+sunflower | a sunflower | flower | 向日葵 | sunflower
+lotus | a lotus flower | flower | 荷花,蓮花 | lotus
+tulip | tulips | flower | 鬱金香 | tulip
+bouquet | a bouquet of flowers | flower | 花束 | bouquet
+tree | a tree | scenery | 樹,樹木 | tree,trees
+autumn_leaves | autumn leaves | scenery | 楓葉,紅葉,落葉 | autumn leaves,maple
+plant | a potted plant | | 植物,盆栽,多肉 | plant,plants
+garden | a garden | scenery | 花園,庭園,庭院 | garden
+park | a park | | 公園 | park
+
+# ---- 城市、地點 ----
+city | a city skyline | | 城市,都市,市區 | city,skyline
+street | a street | | 街道,街景,馬路,巷子,街 | street,road
+alley | a narrow alley | street | 小巷,巷弄 | alley
+building | a building | | 建築,大樓,建築物,房子 | building,architecture
+skyscraper | a skyscraper | building | 摩天大樓,高樓,101 | skyscraper
+house | a house | building | 房屋,住家,透天 | house,home
+night_view | a city at night | | 夜景,夜晚 | night view,night
+bridge | a bridge | | 橋,大橋 | bridge
+temple | a temple | building | 寺廟,廟,廟宇,寺 | temple
+shrine | a Japanese shrine with a torii gate | building | 神社,鳥居 | shrine,torii
+church | a church | building | 教堂 | church
+castle | a castle | building | 城堡,城 | castle
+tower | a tower | building | 塔,鐵塔 | tower
+statue | a statue | | 雕像,銅像 | statue
+fountain | a fountain | | 噴水池,噴泉 | fountain
+living_room | a living room | room | 客廳 | living room
+room | the interior of a room | | 房間,室內 | room,indoor
+bedroom | a bedroom | room | 臥室,臥房,床 | bedroom,bed
+kitchen | a kitchen | room | 廚房 | kitchen
+bathroom | a bathroom | room | 浴室,廁所,馬桶 | bathroom,toilet
+office | an office | room | 辦公室 | office
+classroom | a classroom | room | 教室 | classroom
+restaurant | the inside of a restaurant | | 餐廳 | restaurant
+cafe | a cafe | | 咖啡廳,咖啡店 | cafe,coffee shop
+bar | a bar | | 酒吧 | bar,pub
+shop | a shop | | 商店,店,店面 | shop,store
+supermarket | supermarket shelves | shop | 超市,賣場,超商,便利商店,貨架 | supermarket,convenience store
+market | a street market | | 市場,夜市,菜市場,攤販 | market,night market
+mall | a shopping mall | | 百貨,百貨公司,商場 | mall
+hotel | a hotel room | room | 飯店,旅館,民宿 | hotel
+hospital | a hospital | | 醫院,診所 | hospital,clinic
+library | a library | | 圖書館,書店 | library,bookstore
+museum | a museum exhibition | | 博物館,展覽,美術館 | museum,exhibition
+aquarium | an aquarium | | 水族館 | aquarium
+zoo | a zoo | | 動物園 | zoo
+amusement_park | an amusement park | | 遊樂園,樂園,摩天輪,旋轉木馬 | amusement park,ferris wheel
+playground | a playground | | 遊樂場,溜滑梯,遊戲場 | playground
+pool | a swimming pool | | 游泳池,泳池 | swimming pool,pool
+gym | a gym | | 健身房 | gym
+stadium | a stadium | | 體育場,球場 | stadium
+airport | an airport | | 機場 | airport
+station | a train station | | 車站,火車站,月台,捷運站 | station,train station
+parking | a parking lot | | 停車場 | parking lot
+gas_station | a gas station | | 加油站 | gas station
+campsite | a campsite with tents | | 露營,帳篷,營地 | camping,tent
+hot_spring | a hot spring | | 溫泉 | hot spring,onsen
+cemetery | a cemetery | | 墓園,墓地 | cemetery
+construction | a construction site | | 工地,施工 | construction
+
+# ---- 交通工具 ----
+vehicle | a vehicle | | 交通工具,車輛 | vehicle
+car | a car | vehicle | 車,汽車,轎車,車子 | car,cars
+taxi | a taxi | car | 計程車 | taxi
+bus | a bus | vehicle | 公車,巴士,遊覽車 | bus
+truck | a truck | vehicle | 卡車,貨車 | truck
+train | a train | vehicle | 火車,列車,高鐵,電車,捷運 | train,subway,metro
+airplane | an airplane | vehicle | 飛機 | airplane,plane
+helicopter | a helicopter | vehicle | 直升機 | helicopter
+boat | a boat | vehicle | 船,小船,渡輪 | boat,ship
+bicycle | a bicycle | vehicle | 腳踏車,自行車,單車 | bicycle,bike
+motorcycle | a motorcycle | vehicle | 機車,摩托車,重機 | motorcycle,scooter
+car_interior | the interior of a car with a steering wheel | | 車內,方向盤,儀表板 | car interior,dashboard
+
+# ---- 東西 ----
+phone | a smartphone | | 手機 | phone,smartphone
+computer | a desktop computer | | 電腦,桌機,螢幕 | computer,monitor
+laptop | a laptop | | 筆電,筆記型電腦 | laptop
+keyboard | a computer keyboard | | 鍵盤 | keyboard
+tablet | a tablet computer | | 平板 | tablet,ipad
+television | a television | | 電視 | tv,television
+camera | a camera | | 相機,鏡頭 | camera
+headphones | headphones | | 耳機 | headphones,earphones
+game_console | a video game console and controller | | 遊戲機,手把,主機 | game console,controller
+watch | a wristwatch | | 手錶,錶 | watch
+clock | a clock | | 時鐘,鬧鐘 | clock
+book | a book | | 書,書本,書籍 | book,books
+bag | a bag | | 包包,背包,袋子,行李 | bag,backpack,luggage
+shoes | shoes | | 鞋,鞋子,球鞋 | shoes,sneakers
+clothes | clothes | | 衣服,服裝,穿搭,上衣 | clothes,outfit
+dress | a dress | clothes | 洋裝,裙子,禮服 | dress,skirt
+kimono | a kimono | clothes | 和服,浴衣 | kimono
+hat | a hat | | 帽子 | hat,cap
+glasses | eyeglasses | | 眼鏡,太陽眼鏡,墨鏡 | glasses,sunglasses
+jewelry | jewelry | | 首飾,項鍊,戒指,耳環,飾品 | jewelry,ring,necklace
+umbrella | an umbrella | | 雨傘,傘 | umbrella
+toy | a toy | | 玩具 | toy,toys
+plush | a stuffed toy | toy | 娃娃,玩偶,布偶,絨毛娃娃 | plush,stuffed toy,teddy bear
+figure | an anime figure | toy | 公仔,模型,手辦,扭蛋 | figure,figurine
+lego | lego bricks | toy | 積木,樂高 | lego,blocks
+balloon | balloons | | 氣球 | balloon
+gift | a wrapped gift box | | 禮物,禮盒 | gift,present
+furniture | furniture | | 家具 | furniture
+sofa | a sofa | furniture | 沙發 | sofa,couch
+table | a table | furniture | 桌子,餐桌 | table
+chair | a chair | furniture | 椅子 | chair
+desk | a desk | furniture | 書桌,辦公桌 | desk
+lamp | a lamp | | 燈,檯燈,吊燈 | lamp,light
+cup | a cup | | 杯子,馬克杯 | cup,mug
+bottle | a bottle | | 瓶子,水瓶,寶特瓶 | bottle
+money | money | | 錢,鈔票,現金,硬幣 | money,cash
+medicine | medicine pills | | 藥,藥品,藥丸 | medicine,pills
+tools | hand tools | | 工具 | tools
+guitar | a guitar | instrument | 吉他 | guitar
+piano | a piano | instrument | 鋼琴 | piano
+instrument | a musical instrument | | 樂器 | instrument
+ball | a ball | | 球 | ball
+cards | playing cards | | 撲克牌,紙牌,卡牌,桌遊 | cards,board game
+christmas_tree | a Christmas tree | christmas | 聖誕樹 | christmas tree
+candle | candles | | 蠟燭 | candle
+package | a cardboard delivery box | | 包裹,紙箱,箱子 | package,box
+appliance | a household appliance | | 家電,冰箱,洗衣機,冷氣 | appliance,refrigerator
+trash | garbage | | 垃圾 | trash,garbage
+door | a door | | 門 | door
+window | a window | | 窗戶,窗 | window
+stairs | stairs | | 樓梯 | stairs
+elevator | an elevator | | 電梯 | elevator
+mirror | a mirror | | 鏡子 | mirror
+
+# ---- 活動、運動 ----
+sport | a sport | | 運動,比賽 | sport,sports
+skiing | skiing | sport | 滑雪 | skiing,ski
+surfing | surfing | sport | 衝浪 | surfing
+skateboarding | skateboarding | sport | 滑板 | skateboard
+swimming | swimming | sport | 游泳 | swimming
+running | running | sport | 跑步,慢跑,馬拉松 | running,marathon
+hiking | hiking on a trail | sport | 爬山,登山,健行,步道 | hiking,trail
+cycling | cycling | sport | 騎車,騎腳踏車 | cycling
+baseball | baseball | sport | 棒球 | baseball
+basketball | basketball | sport | 籃球 | basketball
+soccer | soccer | sport | 足球 | soccer,football
+tennis | tennis | sport | 網球 | tennis
+badminton | badminton | sport | 羽球,羽毛球 | badminton
+volleyball | volleyball | sport | 排球 | volleyball
+golf | golf | sport | 高爾夫 | golf
+fishing | fishing | | 釣魚 | fishing
+yoga | yoga | sport | 瑜珈 | yoga
+dancing | dancing | | 跳舞,舞蹈 | dance,dancing
+diving | scuba diving underwater | sport | 潛水,浮潛,水下 | diving,underwater
+cooking | cooking | | 煮飯,做菜,下廚,烹飪 | cooking
+travel | travel | | 旅行,旅遊 | travel
+
+# ---- 節日 ----
+christmas | Christmas decorations | | 聖誕節,聖誕,耶誕 | christmas,xmas
+halloween | Halloween | | 萬聖節,南瓜 | halloween,pumpkin
+new_year | Lunar New Year decorations | | 過年,新年,春節,春聯,紅包 | new year,lunar new year
+lantern | lanterns | | 燈籠,天燈,燈會,元宵 | lantern
+
+# ---- 文件、螢幕畫面 ----
+screenshot | a screenshot of a phone screen | | 截圖,螢幕截圖,擷取畫面,手機畫面 | screenshot,screenshots
+chat | a screenshot of a chat conversation | screenshot | 聊天紀錄,對話,對話截圖,聊天,訊息,line | chat,conversation,messages
+website | a screenshot of a website | screenshot | 網頁,網站 | website,webpage
+game_screen | a screenshot of a video game | | 遊戲,遊戲畫面,遊戲截圖,電玩 | game,video game
+code | computer programming code | | 程式碼,程式,代碼 | code,programming
+document | a document | | 文件,資料,紙本 | document,paper
+text | a page of text | document | 文字,文章 | text
+handwriting | handwritten notes | document | 手寫,筆記,手寫字 | handwriting,notes
+receipt | a receipt | document | 收據,發票,明細,帳單 | receipt,invoice,bill
+ticket | a ticket | document | 票,車票,門票,機票,登機證 | ticket,boarding pass
+menu | a restaurant menu | document | 菜單,價目表 | menu
+business_card | a business card | document | 名片 | business card
+id_card | an identity card | document | 證件,身分證,駕照,健保卡,學生證 | id card,license
+passport | a passport | document | 護照 | passport
+certificate | a certificate | document | 證書,獎狀 | certificate,diploma
+form | a form to fill in | document | 表單,申請表 | form
+newspaper | a newspaper | document | 報紙 | newspaper
+book_page | a page of a book | document | 書頁,課本,講義 | book page,textbook
+whiteboard | a whiteboard | | 白板 | whiteboard
+blackboard | a blackboard | | 黑板 | blackboard
+slide | a presentation slide | | 簡報,投影片 | slide,presentation
+map | a map | | 地圖 | map
+chart | a chart or graph | | 圖表,統計圖,折線圖 | chart,graph
+spreadsheet | a spreadsheet table | | 表格,試算表 | table,spreadsheet
+qr_code | a QR code | | qr,qrcode,二維碼,行動條碼 | qr code
+barcode | a barcode | | 條碼 | barcode
+calendar | a calendar | | 行事曆,月曆,日曆 | calendar
+poster | a poster | | 海報,傳單,廣告 | poster,flyer
+sign | a signboard | | 招牌,告示,路牌,標誌 | sign,signboard
+license_plate | a car license plate | | 車牌 | license plate
+logo | a logo | | 標誌圖,商標 | logo
+meme | a meme with text | | 梗圖,迷因,哏圖 | meme
+blueprint | a floor plan | | 平面圖,設計圖,藍圖 | floor plan,blueprint
+xray | an x-ray image | | x光,檢查報告 | x-ray,xray
+price_tag | a price tag | | 價格,標價,價錢 | price tag
+product | a product photo on a white background | | 商品,商品照,產品 | product
+
+# ---- 畫、動漫 ----
+anime | an anime illustration | drawing | 動漫,動畫,二次元,動漫圖,插圖 | anime
+manga | a manga page | drawing | 漫畫,漫畫頁,黑白漫畫 | manga,comic,comics
+cartoon | a cartoon | drawing | 卡通 | cartoon
+drawing | a drawing | | 畫,繪圖,插畫,圖畫 | drawing,illustration,art
+sketch | a pencil sketch | drawing | 素描,草稿,線稿 | sketch
+painting | an oil painting | drawing | 油畫,畫作,水彩,名畫 | painting,watercolor
+calligraphy | Chinese calligraphy | drawing | 書法,毛筆字 | calligraphy
+pixel_art | pixel art | drawing | 像素圖,點陣圖 | pixel art
+render_3d | a 3D render | drawing | 3d,建模 | 3d render
+sticker | a sticker | drawing | 貼圖,貼紙 | sticker
+wallpaper | an abstract wallpaper pattern | | 桌布,背景圖,花紋,圖案 | wallpaper,pattern
+black_white | a black and white photo | | 黑白,黑白照 | black and white,monochrome
+old_photo | an old vintage photograph | | 老照片,舊照片 | old photo,vintage

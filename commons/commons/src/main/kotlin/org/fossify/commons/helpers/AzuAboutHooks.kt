@@ -9,5 +9,6 @@ import android.app.Activity
 object AzuAboutHooks {
     var checkForUpdates: ((Activity) -> Unit)? = null
     var showWhatsNew: ((Activity) -> Unit)? = null
+    var reportProblem: ((Activity) -> Unit)? = null
     var easterEgg: ((Activity) -> Unit)? = null
 }

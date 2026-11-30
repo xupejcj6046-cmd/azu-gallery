@@ -1,0 +1,338 @@
+person	-1	人,人物,人像,有人	person,people
+man	0	男人,男生,男性,男子	man,men
+woman	0	女人,女生,女性,女子	woman,women
+child	0	小孩,孩子,兒童,小朋友,小孩子	child,children,kid,kids
+baby	0	嬰兒,寶寶,小嬰兒,小寶寶	baby,babies
+elderly	0	老人,長輩,爺爺,奶奶,阿公,阿嬤	elderly,old people
+selfie	0	自拍,自拍照	selfie,selfies
+group_photo	0	合照,團體照,大合照,合影	group photo
+crowd	0	人群,人潮	crowd
+couple	0	情侶,夫妻,情人	couple
+family	0	全家福,家人,家庭	family
+wedding	0	婚禮,結婚,婚紗,婚宴	wedding
+graduation	0	畢業,畢業典禮,畢業照	graduation
+birthday	-1	生日,慶生,生日派對	birthday
+party	0	派對,聚會,聚餐	party
+concert	-1	演唱會,音樂會,表演,舞台	concert,stage
+cosplay	0	cosplay,角色扮演,扮裝	cosplay
+portrait	0	大頭照,臉,特寫,證件照	portrait,face
+hand	-1	手,手指,手部	hand,hands
+feet	-1	腳,腿	feet,legs
+tattoo	-1	刺青,紋身	tattoo
+makeup	-1	化妝,彩妝,化妝品,保養品	makeup,cosmetics
+nails	-1	指甲,美甲	nails,manicure
+hairstyle	0	髮型,頭髮	hair,hairstyle
+animal	-1	動物	animal,animals
+cat	24	貓,貓咪,小貓,喵	cat,cats,kitten
+dog	24	狗,狗狗,小狗,汪	dog,dogs,puppy
+bird	24	鳥,小鳥,鳥類	bird,birds
+parrot	27	鸚鵡	parrot
+owl	27	貓頭鷹	owl
+penguin	27	企鵝	penguin
+duck	27	鴨,鴨子	duck
+chicken_bird	27	雞,公雞,母雞	chicken,rooster
+fish	24	魚	fish
+goldfish	33	金魚,魚缸	goldfish
+shark	33	鯊魚	shark
+dolphin	24	海豚	dolphin
+whale	24	鯨魚	whale
+jellyfish	24	水母	jellyfish
+turtle	24	烏龜,海龜	turtle
+horse	24	馬	horse
+cow	24	牛	cow
+sheep	24	羊,綿羊	sheep
+goat	24	山羊	goat
+pig	24	豬	pig
+rabbit	24	兔,兔子	rabbit,bunny
+hamster	24	倉鼠,老鼠	hamster,mouse
+squirrel	24	松鼠	squirrel
+monkey	24	猴,猴子	monkey
+elephant	24	大象	elephant
+giraffe	24	長頸鹿	giraffe
+zebra	24	斑馬	zebra
+lion	24	獅子	lion
+tiger	24	老虎	tiger
+bear	24	熊	bear
+panda	24	熊貓,貓熊	panda
+deer	24	鹿	deer
+fox	24	狐狸	fox
+koala	24	無尾熊	koala
+kangaroo	24	袋鼠	kangaroo
+snake	24	蛇	snake
+lizard	24	蜥蜴,壁虎	lizard
+frog	24	青蛙	frog
+butterfly	24	蝴蝶	butterfly
+insect	24	昆蟲,蟲,蟲子	insect,bug
+bee	64	蜜蜂	bee
+spider	24	蜘蛛	spider
+crab	24	螃蟹	crab
+snail	24	蝸牛	snail
+food	-1	食物,美食,吃的,料理,餐點	food,meal
+pizza	69	披薩,比薩	pizza
+hamburger	69	漢堡	hamburger,burger
+fries	69	薯條	fries
+sandwich	69	三明治,吐司	sandwich,toast
+hotdog	69	熱狗	hot dog,hotdog
+noodles	69	麵,麵條,拉麵,牛肉麵,義大利麵	noodles,ramen,pasta
+rice	69	飯,白飯,炒飯	rice
+bento	69	便當,餐盒	bento,lunch box
+sushi	69	壽司,生魚片	sushi,sashimi
+dumplings	69	水餃,餃子,小籠包,煎餃,鍋貼	dumplings
+hotpot	69	火鍋,鍋物	hot pot,hotpot
+steak	69	牛排,排餐	steak
+bbq	69	烤肉,燒烤,燒肉	barbecue,bbq
+fried_chicken	69	炸雞,雞排,鹹酥雞	fried chicken
+seafood	69	海鮮,蝦,蝦子	seafood,shrimp
+soup	69	湯	soup
+salad	69	沙拉	salad
+egg	69	蛋,雞蛋,荷包蛋	egg,eggs
+breakfast	69	早餐	breakfast
+bread	69	麵包,吐司麵包	bread
+cake	91	蛋糕	cake
+dessert	69	甜點,甜食,點心	dessert,sweets
+icecream	91	冰淇淋,冰,霜淇淋,剉冰	ice cream
+donut	91	甜甜圈	donut
+cookies	91	餅乾	cookies,biscuits
+chocolate	91	巧克力	chocolate
+candy	91	糖果	candy
+snacks	69	零食,洋芋片	snacks,chips
+fruit	69	水果	fruit,fruits
+banana	98	香蕉	banana
+apple	98	蘋果	apple
+orange	98	橘子,柳丁,柳橙	orange
+strawberry	98	草莓	strawberry
+watermelon	98	西瓜	watermelon
+grapes	98	葡萄	grapes
+mango	98	芒果	mango
+vegetables	69	蔬菜,青菜,菜	vegetables
+drink	-1	飲料,喝的	drink,drinks,beverage
+coffee	107	咖啡,拿鐵	coffee,latte
+tea	107	茶	tea
+bubble_tea	107	珍珠奶茶,珍奶,手搖飲,奶茶,手搖	bubble tea,boba
+beer	107	啤酒	beer
+wine	107	紅酒,葡萄酒,酒	wine
+cocktail	107	調酒,雞尾酒	cocktail
+juice	107	果汁	juice
+scenery	-1	風景,景色,自然,大自然	scenery,landscape,nature
+beach	115	海邊,海灘,沙灘	beach
+sea	115	海,大海,海洋	sea,ocean
+mountain	115	山,高山,山景	mountain,mountains
+forest	115	森林,樹林	forest,woods
+lake	115	湖,湖泊	lake
+river	115	河,溪,河流,小溪	river,stream
+waterfall	115	瀑布	waterfall
+sky	115	天空,雲,藍天	sky,clouds
+sunset	115	夕陽,日落,晚霞,黃昏	sunset
+sunrise	115	日出,朝陽	sunrise
+stars	115	星空,星星,銀河	stars,starry sky,milky way
+moon	115	月亮,月	moon
+rainbow	115	彩虹	rainbow
+snow	115	雪,雪景,下雪	snow
+rain	115	下雨,雨,雨天	rain,rainy
+fog	115	霧,起霧	fog,mist
+desert	115	沙漠	desert
+grassland	115	草原,草地,草皮	grass,meadow,field
+farm	115	農田,稻田,田,農場	farm,rice field
+island	115	島,小島	island
+cave	115	洞穴,山洞	cave
+fireworks	-1	煙火,煙花	fireworks
+lightning	115	閃電,打雷	lightning
+flower	-1	花,花朵	flower,flowers
+cherry_blossom	139	櫻花	cherry blossom,sakura
+rose	139	玫瑰,玫瑰花	rose
+sunflower	139	向日葵	sunflower
+lotus	139	荷花,蓮花	lotus
+tulip	139	鬱金香	tulip
+bouquet	139	花束	bouquet
+tree	115	樹,樹木	tree,trees
+autumn_leaves	115	楓葉,紅葉,落葉	autumn leaves,maple
+plant	-1	植物,盆栽,多肉	plant,plants
+garden	115	花園,庭園,庭院	garden
+park	-1	公園	park
+city	-1	城市,都市,市區	city,skyline
+street	-1	街道,街景,馬路,巷子,街	street,road
+alley	152	小巷,巷弄	alley
+building	-1	建築,大樓,建築物,房子	building,architecture
+skyscraper	154	摩天大樓,高樓,101	skyscraper
+house	154	房屋,住家,透天	house,home
+night_view	-1	夜景,夜晚	night view,night
+bridge	-1	橋,大橋	bridge
+temple	154	寺廟,廟,廟宇,寺	temple
+shrine	154	神社,鳥居	shrine,torii
+church	154	教堂	church
+castle	154	城堡,城	castle
+tower	154	塔,鐵塔	tower
+statue	-1	雕像,銅像	statue
+fountain	-1	噴水池,噴泉	fountain
+living_room	167	客廳	living room
+room	-1	房間,室內	room,indoor
+bedroom	167	臥室,臥房,床	bedroom,bed
+kitchen	167	廚房	kitchen
+bathroom	167	浴室,廁所,馬桶	bathroom,toilet
+office	167	辦公室	office
+classroom	167	教室	classroom
+restaurant	-1	餐廳	restaurant
+cafe	-1	咖啡廳,咖啡店	cafe,coffee shop
+bar	-1	酒吧	bar,pub
+shop	-1	商店,店,店面	shop,store
+supermarket	176	超市,賣場,超商,便利商店,貨架	supermarket,convenience store
+market	-1	市場,夜市,菜市場,攤販	market,night market
+mall	-1	百貨,百貨公司,商場	mall
+hotel	167	飯店,旅館,民宿	hotel
+hospital	-1	醫院,診所	hospital,clinic
+library	-1	圖書館,書店	library,bookstore
+museum	-1	博物館,展覽,美術館	museum,exhibition
+aquarium	-1	水族館	aquarium
+zoo	-1	動物園	zoo
+amusement_park	-1	遊樂園,樂園,摩天輪,旋轉木馬	amusement park,ferris wheel
+playground	-1	遊樂場,溜滑梯,遊戲場	playground
+pool	-1	游泳池,泳池	swimming pool,pool
+gym	-1	健身房	gym
+stadium	-1	體育場,球場	stadium
+airport	-1	機場	airport
+station	-1	車站,火車站,月台,捷運站	station,train station
+parking	-1	停車場	parking lot
+gas_station	-1	加油站	gas station
+campsite	-1	露營,帳篷,營地	camping,tent
+hot_spring	-1	溫泉	hot spring,onsen
+cemetery	-1	墓園,墓地	cemetery
+construction	-1	工地,施工	construction
+vehicle	-1	交通工具,車輛	vehicle
+car	199	車,汽車,轎車,車子	car,cars
+taxi	200	計程車	taxi
+bus	199	公車,巴士,遊覽車	bus
+truck	199	卡車,貨車	truck
+train	199	火車,列車,高鐵,電車,捷運	train,subway,metro
+airplane	199	飛機	airplane,plane
+helicopter	199	直升機	helicopter
+boat	199	船,小船,渡輪	boat,ship
+bicycle	199	腳踏車,自行車,單車	bicycle,bike
+motorcycle	199	機車,摩托車,重機	motorcycle,scooter
+car_interior	-1	車內,方向盤,儀表板	car interior,dashboard
+phone	-1	手機	phone,smartphone
+computer	-1	電腦,桌機,螢幕	computer,monitor
+laptop	-1	筆電,筆記型電腦	laptop
+keyboard	-1	鍵盤	keyboard
+tablet	-1	平板	tablet,ipad
+television	-1	電視	tv,television
+camera	-1	相機,鏡頭	camera
+headphones	-1	耳機	headphones,earphones
+game_console	-1	遊戲機,手把,主機	game console,controller
+watch	-1	手錶,錶	watch
+clock	-1	時鐘,鬧鐘	clock
+book	-1	書,書本,書籍	book,books
+bag	-1	包包,背包,袋子,行李	bag,backpack,luggage
+shoes	-1	鞋,鞋子,球鞋	shoes,sneakers
+clothes	-1	衣服,服裝,穿搭,上衣	clothes,outfit
+dress	225	洋裝,裙子,禮服	dress,skirt
+kimono	225	和服,浴衣	kimono
+hat	-1	帽子	hat,cap
+glasses	-1	眼鏡,太陽眼鏡,墨鏡	glasses,sunglasses
+jewelry	-1	首飾,項鍊,戒指,耳環,飾品	jewelry,ring,necklace
+umbrella	-1	雨傘,傘	umbrella
+toy	-1	玩具	toy,toys
+plush	232	娃娃,玩偶,布偶,絨毛娃娃	plush,stuffed toy,teddy bear
+figure	232	公仔,模型,手辦,扭蛋	figure,figurine
+lego	232	積木,樂高	lego,blocks
+balloon	-1	氣球	balloon
+gift	-1	禮物,禮盒	gift,present
+furniture	-1	家具	furniture
+sofa	238	沙發	sofa,couch
+table	238	桌子,餐桌	table
+chair	238	椅子	chair
+desk	238	書桌,辦公桌	desk
+lamp	-1	燈,檯燈,吊燈	lamp,light
+cup	-1	杯子,馬克杯	cup,mug
+bottle	-1	瓶子,水瓶,寶特瓶	bottle
+money	-1	錢,鈔票,現金,硬幣	money,cash
+medicine	-1	藥,藥品,藥丸	medicine,pills
+tools	-1	工具	tools
+guitar	251	吉他	guitar
+piano	251	鋼琴	piano
+instrument	-1	樂器	instrument
+ball	-1	球	ball
+cards	-1	撲克牌,紙牌,卡牌,桌遊	cards,board game
+christmas_tree	285	聖誕樹	christmas tree
+candle	-1	蠟燭	candle
+package	-1	包裹,紙箱,箱子	package,box
+appliance	-1	家電,冰箱,洗衣機,冷氣	appliance,refrigerator
+trash	-1	垃圾	trash,garbage
+door	-1	門	door
+window	-1	窗戶,窗	window
+stairs	-1	樓梯	stairs
+elevator	-1	電梯	elevator
+mirror	-1	鏡子	mirror
+sport	-1	運動,比賽	sport,sports
+skiing	264	滑雪	skiing,ski
+surfing	264	衝浪	surfing
+skateboarding	264	滑板	skateboard
+swimming	264	游泳	swimming
+running	264	跑步,慢跑,馬拉松	running,marathon
+hiking	264	爬山,登山,健行,步道	hiking,trail
+cycling	264	騎車,騎腳踏車	cycling
+baseball	264	棒球	baseball
+basketball	264	籃球	basketball
+soccer	264	足球	soccer,football
+tennis	264	網球	tennis
+badminton	264	羽球,羽毛球	badminton
+volleyball	264	排球	volleyball
+golf	264	高爾夫	golf
+fishing	-1	釣魚	fishing
+yoga	264	瑜珈	yoga
+dancing	-1	跳舞,舞蹈	dance,dancing
+diving	264	潛水,浮潛,水下	diving,underwater
+cooking	-1	煮飯,做菜,下廚,烹飪	cooking
+travel	-1	旅行,旅遊	travel
+christmas	-1	聖誕節,聖誕,耶誕	christmas,xmas
+halloween	-1	萬聖節,南瓜	halloween,pumpkin
+new_year	-1	過年,新年,春節,春聯,紅包	new year,lunar new year
+lantern	-1	燈籠,天燈,燈會,元宵	lantern
+screenshot	-1	截圖,螢幕截圖,擷取畫面,手機畫面	screenshot,screenshots
+chat	289	聊天紀錄,對話,對話截圖,聊天,訊息,line	chat,conversation,messages
+website	289	網頁,網站	website,webpage
+game_screen	-1	遊戲,遊戲畫面,遊戲截圖,電玩	game,video game
+code	-1	程式碼,程式,代碼	code,programming
+document	-1	文件,資料,紙本	document,paper
+text	294	文字,文章	text
+handwriting	294	手寫,筆記,手寫字	handwriting,notes
+receipt	294	收據,發票,明細,帳單	receipt,invoice,bill
+ticket	294	票,車票,門票,機票,登機證	ticket,boarding pass
+menu	294	菜單,價目表	menu
+business_card	294	名片	business card
+id_card	294	證件,身分證,駕照,健保卡,學生證	id card,license
+passport	294	護照	passport
+certificate	294	證書,獎狀	certificate,diploma
+form	294	表單,申請表	form
+newspaper	294	報紙	newspaper
+book_page	294	書頁,課本,講義	book page,textbook
+whiteboard	-1	白板	whiteboard
+blackboard	-1	黑板	blackboard
+slide	-1	簡報,投影片	slide,presentation
+map	-1	地圖	map
+chart	-1	圖表,統計圖,折線圖	chart,graph
+spreadsheet	-1	表格,試算表	table,spreadsheet
+qr_code	-1	qr,qrcode,二維碼,行動條碼	qr code
+barcode	-1	條碼	barcode
+calendar	-1	行事曆,月曆,日曆	calendar
+poster	-1	海報,傳單,廣告	poster,flyer
+sign	-1	招牌,告示,路牌,標誌	sign,signboard
+license_plate	-1	車牌	license plate
+logo	-1	標誌圖,商標	logo
+meme	-1	梗圖,迷因,哏圖	meme
+blueprint	-1	平面圖,設計圖,藍圖	floor plan,blueprint
+xray	-1	x光,檢查報告	x-ray,xray
+price_tag	-1	價格,標價,價錢	price tag
+product	-1	商品,商品照,產品	product
+anime	328	動漫,動畫,二次元,動漫圖,插圖	anime
+manga	328	漫畫,漫畫頁,黑白漫畫	manga,comic,comics
+cartoon	328	卡通	cartoon
+drawing	-1	畫,繪圖,插畫,圖畫	drawing,illustration,art
+sketch	328	素描,草稿,線稿	sketch
+painting	328	油畫,畫作,水彩,名畫	painting,watercolor
+calligraphy	328	書法,毛筆字	calligraphy
+pixel_art	328	像素圖,點陣圖	pixel art
+render_3d	328	3d,建模	3d render
+sticker	328	貼圖,貼紙	sticker
+wallpaper	-1	桌布,背景圖,花紋,圖案	wallpaper,pattern
+black_white	-1	黑白,黑白照	black and white,monochrome
+old_photo	-1	老照片,舊照片	old photo,vintage

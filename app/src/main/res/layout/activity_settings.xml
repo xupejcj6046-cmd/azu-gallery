@@ -145,6 +145,30 @@
 
             </RelativeLayout>
 
+            <!-- Azu 相簿：AI 看圖搜尋（實驗功能），下面的小字是目前狀態／掃描進度 -->
+            <RelativeLayout
+                android:id="@+id/azu_settings_ai_search_holder"
+                style="@style/SettingsHolderTextViewStyle"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content">
+
+                <org.fossify.commons.views.MyTextView
+                    android:id="@+id/azu_settings_ai_search_label"
+                    style="@style/SettingsTextLabelStyle"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="@string/azu_ai_search" />
+
+                <org.fossify.commons.views.MyTextView
+                    android:id="@+id/azu_settings_ai_search"
+                    style="@style/SettingsTextValueStyle"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_below="@+id/azu_settings_ai_search_label"
+                    tools:text="關閉" />
+
+            </RelativeLayout>
+
             <!-- Azu 相簿：分享照片時去掉位置資訊 -->
             <RelativeLayout
                 android:id="@+id/azu_settings_share_location_holder"

@@ -111,6 +111,7 @@ class SettingsActivity : SimpleActivity() {
         setupShowRecycleBinLast()
         setupEmptyRecycleBin()
         setupAzuBinDays()
+        setupAzuAiSearch()
         setupAzuClearOriginals()
         updateTextColors(binding.settingsHolder)
         setupClearCache()
@@ -185,6 +186,74 @@ class SettingsActivity : SimpleActivity() {
             binding.azuSettingsShareLocation.toggle()
             org.fossify.gallery.azu.AzuPrefs.setStripLocationOnShare(this, binding.azuSettingsShareLocation.isChecked)
         }
+    }
+
+    // Azu 相簿：AI 看圖搜尋（實驗功能）。這一列下面的小字顯示掃描進度，畫面開著時每秒更新
+    private val azuAiHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private var azuAiIndexed = -1
+
+    private fun azuAiStatusText(): String {
+        val ai = org.fossify.gallery.azu.AzuAi
+        return when {
+            !ai.isEnabled(this) -> getString(R.string.azu_ai_status_off)
+            ai.modelFailed -> getString(R.string.azu_ai_status_failed)
+            ai.isScanning -> getString(R.string.azu_ai_status_scanning, ai.scannedCount, ai.totalCount)
+            else -> {
+                if (azuAiIndexed < 0) azuAiIndexed = ai.indexedCount(this)
+                getString(R.string.azu_ai_status_done, azuAiIndexed)
+            }
+        }
+    }
+
+    private fun setupAzuAiSearch() {
+        val ai = org.fossify.gallery.azu.AzuAi
+        azuAiHandler.removeCallbacksAndMessages(null)
+        binding.azuSettingsAiSearchHolder.beVisibleIf(ai.isAvailable(this))
+        if (!ai.isAvailable(this)) return
+        val tick = object : Runnable {
+            override fun run() {
+                if (isDestroyed || isFinishing) return
+                if (ai.isScanning) azuAiIndexed = -1 // 掃完之後重新數一次
+                binding.azuSettingsAiSearch.text = azuAiStatusText()
+                azuAiHandler.postDelayed(this, 1000)
+            }
+        }
+        tick.run()
+        binding.azuSettingsAiSearchHolder.setOnClickListener {
+            val showWords = {
+                getAlertDialogBuilder()
+                    .setTitle(R.string.azu_ai_words)
+                    .setMessage(ai.wordList(this).joinToString(getString(R.string.azu_ai_words_separator)))
+                    .setPositiveButton(org.fossify.commons.R.string.ok, null)
+                    .show()
+            }
+            val builder = getAlertDialogBuilder().setTitle(R.string.azu_ai_search)
+            if (ai.isEnabled(this)) {
+                builder.setMessage(azuAiStatusText() + "\n\n" + getString(R.string.azu_ai_tips))
+                    .setPositiveButton(org.fossify.commons.R.string.ok, null)
+                    .setNeutralButton(R.string.azu_ai_words) { _, _ -> showWords() }
+                    .setNegativeButton(R.string.azu_ai_turn_off) { _, _ ->
+                        ai.setEnabled(this, false)
+                        binding.azuSettingsAiSearch.text = azuAiStatusText()
+                    }
+            } else {
+                builder.setMessage(R.string.azu_ai_intro)
+                    .setPositiveButton(R.string.azu_ai_turn_on) { _, _ ->
+                        azuAiIndexed = -1
+                        ai.setEnabled(this, true)
+                        binding.azuSettingsAiSearch.text = azuAiStatusText()
+                        toast(R.string.azu_ai_started, android.widget.Toast.LENGTH_LONG)
+                    }
+                    .setNeutralButton(R.string.azu_ai_words) { _, _ -> showWords() }
+                    .setNegativeButton(org.fossify.commons.R.string.cancel, null)
+            }
+            builder.show()
+        }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        azuAiHandler.removeCallbacksAndMessages(null)
     }
 
     // Azu 相簿：回收桶裡的檔案放幾天後自動清除

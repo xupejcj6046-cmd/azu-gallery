@@ -97,6 +97,7 @@ internal fun OtherSection(
     onVersionClick: () -> Unit,
     onCheckUpdateClick: (() -> Unit)? = null, // Azu 相簿
     onWhatsNewClick: (() -> Unit)? = null,    // Azu 相簿
+    onReportProblemClick: (() -> Unit)? = null, // Azu 相簿
 ) {
     SettingsGroup(title = {
         SettingsTitleTextComponent(
@@ -135,6 +136,13 @@ internal fun OtherSection(
                 click = onWhatsNewClick,
                 text = stringResource(id = R.string.azu_about_whats_new),
                 icon = R.drawable.azu_ic_whats_new_outline_vector
+            )
+        }
+        if (onReportProblemClick != null) {
+            TwoLinerTextItem(
+                click = onReportProblemClick,
+                text = stringResource(id = R.string.azu_about_report_problem),
+                icon = R.drawable.ic_bug_report_outline_vector
             )
         }
         SettingsListItem(

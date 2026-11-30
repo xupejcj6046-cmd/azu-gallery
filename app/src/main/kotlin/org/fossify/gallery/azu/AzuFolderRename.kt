@@ -1,7 +1,10 @@
 package org.fossify.gallery.azu
 
 import android.content.Context
+import com.google.gson.Gson
+import org.fossify.gallery.extensions.config
 import org.fossify.gallery.extensions.favoritesDB
+import org.fossify.gallery.models.AlbumCover
 import org.fossify.gallery.extensions.updateDBMediaPath
 
 /**
@@ -24,6 +27,43 @@ fun azuFolderRenamed(context: Context, oldDir: String, newDir: String) {
     }
     try {
         ComicReaderActivity.moveFolderPrefs(context, oldDir, newDir)
+    } catch (ignored: Exception) {
+    }
+    // 這個資料夾自己的設定也接過去。原本改名之後這些全部掉回預設值，
+    // 其中「上鎖」最要緊：上鎖的資料夾一改名就變成沒鎖（實測過釘選會掉，其他幾項是同一種存法）。
+    try {
+        val config = context.config
+        if (config.isFolderProtected(oldDir)) {
+            config.addFolderProtection(newDir, config.getFolderProtectionHash(oldDir), config.getFolderProtectionType(oldDir))
+            config.removeFolderProtection(oldDir)
+        }
+        if (config.pinnedFolders.contains(oldDir)) {
+            config.removePinnedFolders(setOf(oldDir))
+            config.addPinnedFolders(setOf(newDir))
+        }
+        val covers = config.parseAlbumCovers()
+        if (covers.any { it.path == oldDir }) {
+            config.albumCovers = Gson().toJson(covers.map { cover ->
+                if (cover.path != oldDir) {
+                    cover
+                } else {
+                    AlbumCover(newDir, if (cover.tmb.startsWith(prefix)) "$newDir/${cover.tmb.substring(prefix.length)}" else cover.tmb)
+                }
+            })
+        }
+        if (config.hasCustomSorting(oldDir)) {
+            config.saveCustomSorting(newDir, config.getFolderSorting(oldDir))
+            config.removeCustomSorting(oldDir)
+        }
+        if (config.hasCustomGrouping(oldDir)) {
+            config.saveFolderGrouping(newDir, config.getFolderGrouping(oldDir))
+            config.removeFolderGrouping(oldDir)
+        }
+        val viewType = config.getFolderViewType(oldDir)
+        if (viewType != config.viewTypeFiles) {
+            config.saveFolderViewType(newDir, viewType)
+            config.removeFolderViewType(oldDir)
+        }
     } catch (ignored: Exception) {
     }
 }

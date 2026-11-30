@@ -347,8 +347,15 @@ class DirectoryAdapter(
             }
         } else {
             val paths = getSelectedPaths().filter { !activity.isAStorageRootFolder(it) && !config.isFolderProtected(it) } as ArrayList<String>
-            RenameItemsDialog(activity, paths) {
-                listener?.refreshItems()
+            // Azu 相簿：一次改多個資料夾時，也把裡面照片的最愛、標籤、看本進度接到新路徑（跟改一個資料夾一樣）
+            val renamed = java.util.Collections.synchronizedList(ArrayList<Pair<String, String>>())
+            RenameItemsDialog(activity, paths, onRenamed = { oldPath, newPath -> renamed.add(oldPath to newPath) }) {
+                ensureBackgroundThread {
+                    renamed.toList().forEach { (oldPath, newPath) ->
+                        org.fossify.gallery.azu.azuFolderRenamed(activity.applicationContext, oldPath, newPath)
+                    }
+                    listener?.refreshItems()
+                }
             }
         }
     }

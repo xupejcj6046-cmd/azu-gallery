@@ -9,4 +9,5 @@
     <!-- 「關於」頁：App 有設定 AzuAboutHooks 才會顯示 -->
     <string name="azu_about_check_update">Check for updates</string>
     <string name="azu_about_whats_new">What’s new in this version</string>
+    <string name="azu_about_report_problem">Report a problem</string>
 </resources>

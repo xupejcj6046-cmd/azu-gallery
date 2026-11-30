@@ -48,6 +48,7 @@ object AzuUpdates {
     fun installAboutHooks() {
         AzuAboutHooks.checkForUpdates = { activity -> checkNow(activity) }
         AzuAboutHooks.showWhatsNew = { activity -> showWhatsNew(activity, markSeen = false) }
+        AzuAboutHooks.reportProblem = { activity -> AzuReport.show(activity) }
         AzuAboutHooks.easterEgg = { activity -> AzuEasterEggActivity.start(activity) }
     }
 

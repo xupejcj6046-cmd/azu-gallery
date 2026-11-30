@@ -31,6 +31,10 @@ val abiSplits = providers.gradleProperty("ABI_SPLITS").map(String::toBoolean).ge
 // 預設只放手機用的兩種（arm64-v8a、armeabi-v7a）。原本四種都放，其中 x86、x86_64 是電腦模擬器用的，
 // 兩個加起來約 16 MB（安裝檔的四成），真的手機用不到。
 // 要在舊版 Android 的模擬器上測（沒有內建 ARM 轉譯）時，用 -PAZU_ABIS=arm64-v8a,armeabi-v7a,x86_64 編。
+// Azu 相簿：安裝檔要不要帶「AI 看圖搜尋」（模型 + 執行程式庫，安裝檔大約多 12 MB）。
+// 預設帶；用 -PAZU_AI=false 編就不帶，設定裡那一項也會自動不見。
+val azuAi = providers.gradleProperty("AZU_AI").map(String::toBoolean).getOrElse(true)
+
 val azuAbis = providers.gradleProperty("AZU_ABIS").getOrElse("arm64-v8a,armeabi-v7a")
     .split(",").map { it.trim() }.filter { it.isNotEmpty() }
 
@@ -114,6 +118,8 @@ android {
 
     sourceSets {
         getByName("main").java.directories.add("src/main/kotlin")
+        // Azu 相簿：AI 看圖搜尋的模型和詞彙表（約 9 MB）。用 -PAZU_AI=false 編的話不放進安裝檔
+        if (azuAi) getByName("main").assets.directories.add("src/azuAi/assets")
     }
 
     compileOptions {
@@ -130,6 +136,8 @@ android {
     androidResources {
         @Suppress("UnstableApiUsage")
         generateLocaleConfig = true
+        // Azu 相簿：AI 模型檔不要壓縮，才能直接對應到記憶體（本來就壓不太小）
+        noCompress += "tflite"
     }
 
     tasks.withType<KotlinCompile> {
@@ -151,6 +159,12 @@ android {
     packaging {
         resources {
             excludes += "META-INF/library_release.kotlin_module"
+        }
+        jniLibs {
+            // Azu 相簿：AI 的執行程式庫只留 64 位元的。32 位元的手機都是很舊的機型，跑 AI 太慢；
+            // 在那種手機上設定會顯示「這支手機跑不動 AI 模型」，其他功能不受影響。
+            excludes += "lib/armeabi-v7a/libtensorflowlite_jni.so"
+            excludes += "lib/x86/libtensorflowlite_jni.so"
         }
     }
 
@@ -188,6 +202,13 @@ detekt {
 
 dependencies {
     implementation(libs.fossify.commons)
+    // Azu 相簿：AI 看圖搜尋用的執行程式庫（LiteRT，以前叫 TensorFlow Lite；Apache-2.0）。
+    // 用 1.4.x 這一條線：只有 Java 介面和原生程式庫，不帶別的套件；2.x 是用更新的 Kotlin 編的，這個專案目前編不過。
+    if (azuAi) {
+        implementation("com.google.ai.edge.litert:litert:1.4.2")
+    } else {
+        compileOnly("com.google.ai.edge.litert:litert:1.4.2")
+    }
     implementation(libs.androidx.print)
     implementation(libs.android.image.cropper)
     implementation(libs.exif)

@@ -13,6 +13,7 @@ class App : FossifyApp() {
 
     override fun onCreate() {
         super.onCreate()
+        org.fossify.gallery.azu.AzuReport.installCrashRecorder(this) // Azu 相簿：閃退時把錯誤訊息存下來（給「回報問題」用，不連網）
         Reprint.initialize(this)
         org.fossify.gallery.azu.AzuUpdates.installAboutHooks()
         // Azu 相簿：整理編輯時保留的原圖紀錄（背景）

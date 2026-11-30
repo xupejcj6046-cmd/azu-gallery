@@ -68,6 +68,11 @@
         android:icon="@drawable/ic_column_count_vector"
         android:title="@string/column_count"
         app:showAsAction="ifRoom" />
+    <!-- Azu 相簿：打開 zip／cbz 漫畫檔 -->
+    <item
+        android:id="@+id/azu_open_book"
+        android:title="@string/azu_book_open"
+        app:showAsAction="never" />
     <!-- Azu 相簿：所有標籤 -->
     <item
         android:id="@+id/azu_tags"

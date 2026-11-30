@@ -35,6 +35,10 @@ import com.bumptech.glide.load.engine.GlideException
 import com.bumptech.glide.load.resource.bitmap.DownsampleStrategy
 import com.bumptech.glide.request.RequestListener
 import com.bumptech.glide.request.target.Target
+import android.net.Uri
+import android.widget.Toast
+import org.fossify.commons.extensions.beGone
+import org.fossify.commons.extensions.beVisible
 import org.fossify.commons.extensions.beVisibleIf
 import org.fossify.commons.extensions.getFilenameFromPath
 import org.fossify.commons.extensions.getPopupMenuTheme
@@ -66,6 +70,9 @@ class ComicReaderActivity : SimpleActivity() {
 
     companion object {
         const val EXTRA_PATH = "azu_comic_path"
+
+        /** 要看的是一個 zip／cbz 檔（完整路徑）。從別的 App 或選檔畫面來的則是放在 intent.data */
+        const val EXTRA_ARCHIVE = "azu_comic_archive"
         private const val PREFS = "azu_comic"
         private val IMAGE_EXTENSIONS = setOf("jpg", "jpeg", "png", "webp", "gif", "bmp", "avif", "heic", "heif")
         private val STRIP_EXTENSIONS = setOf("jpg", "jpeg", "png", "webp")
@@ -115,6 +122,13 @@ class ComicReaderActivity : SimpleActivity() {
     private val binding by viewBinding(AzuActivityComicReaderBinding::inflate)
     private val prefs by lazy { getSharedPreferences(PREFS, Context.MODE_PRIVATE) }
     private var folder = ""
+
+    // 記「看到哪一頁、翻頁方式」用的名字：資料夾就是資料夾路徑，zip／cbz 是壓縮檔的路徑
+    private var bookKey = ""
+    private var bookTitle = ""
+
+    // 現在看的是 zip／cbz 時，那個檔案的路徑（從別的 App 開、對不回路徑的話是 null）
+    private var archivePath: String? = null
     private var pages: List<File> = emptyList()
     private var scrollMode = false
     private var rightToLeft = true
@@ -154,32 +168,101 @@ class ComicReaderActivity : SimpleActivity() {
         super.onCreate(savedInstanceState)
         setContentView(binding.root)
 
+        binding.comicBack.setOnClickListener { finish() }
+        setupEdgeToEdge(padTopSystem = listOf(binding.comicTopBar), moveBottomSystem = listOf(binding.comicNextBook))
+
+        // 從別的 App「用 Azu 相簿打開」進來的（走 manifest 裡的別名）：只收它給的檔案網址，
+        // 不收路徑參數——不然別的 App 可以叫這個畫面去開上鎖的資料夾。
+        val fromOutside = intent.component?.className != ComicReaderActivity::class.java.name
+        val archive = if (fromOutside) null else intent.getStringExtra(EXTRA_ARCHIVE)
+        val uri = intent.data
+        if (archive != null || uri != null) {
+            openArchive(archive, uri)
+            return
+        }
+
         folder = intent.getStringExtra(EXTRA_PATH).orEmpty()
+        bookKey = folder
+        bookTitle = folder.getFilenameFromPath()
         pages = listPages(folder)
         if (pages.isEmpty()) {
             toast(R.string.azu_no_images_in_folder)
             finish()
             return
         }
+        startReading()
+    }
 
-        scrollMode = prefs.getBoolean("mode:$folder", prefs.getBoolean("mode_default", false))
-        rightToLeft = prefs.getBoolean("rtl:$folder", prefs.getBoolean("rtl_default", true))
-        currentPage = prefs.getInt("page:$folder", 0).coerceIn(0, pages.lastIndex)
-        restoreFraction = prefs.getFloat("pos:$folder", -1f)
+    /** zip／cbz：背景把裡面的圖解到暫存區，解好再開始看 */
+    private fun openArchive(path: String?, uri: Uri?) {
+        binding.comicBottomBar.beGone()
+        binding.comicMode.beGone()
+        binding.comicDirection.beGone()
+        binding.comicLoading.beVisible()
+        binding.comicLoading.text = getString(R.string.azu_book_opening)
+        val appContext = applicationContext
+        Thread {
+            val source = if (path != null) AzuBookArchive.fromFile(File(path)) else AzuBookArchive.fromUri(appContext, uri!!)
+            runOnUiThread { if (!isDestroyed) binding.comicTitle.text = source.title }
+            var lastShown = 0L
+            val result = AzuBookArchive.prepare(appContext, source, isCancelled = { isDestroyed }) { done, total ->
+                val now = System.currentTimeMillis()
+                if (now - lastShown > 120 || done == total) {
+                    lastShown = now
+                    runOnUiThread { if (!isDestroyed) binding.comicLoading.text = getString(R.string.azu_book_opening_progress, done, total) }
+                }
+            }
+            runOnUiThread {
+                if (isDestroyed || isFinishing) return@runOnUiThread
+                when (result) {
+                    is AzuBookArchive.Result.Ok -> {
+                        folder = result.dir.path
+                        bookKey = source.key
+                        bookTitle = source.title
+                        archivePath = source.file?.path
+                        pages = listPages(folder)
+                        if (pages.isEmpty()) {
+                            toast(R.string.azu_book_no_images)
+                            finish()
+                            return@runOnUiThread
+                        }
+                        binding.comicLoading.beGone()
+                        binding.comicBottomBar.beVisible()
+                        binding.comicMode.beVisible()
+                        binding.comicDirection.beVisible()
+                        startReading()
+                    }
+
+                    is AzuBookArchive.Result.Failed -> {
+                        toast(result.message, Toast.LENGTH_LONG)
+                        finish()
+                    }
+
+                    AzuBookArchive.Result.Cancelled -> finish()
+                }
+            }
+        }.start()
+    }
+
+    /** 頁面清單準備好之後才做的事 */
+    private fun startReading() {
+        scrollMode = prefs.getBoolean("mode:$bookKey", prefs.getBoolean("mode_default", false))
+        rightToLeft = prefs.getBoolean("rtl:$bookKey", prefs.getBoolean("rtl_default", true))
+        currentPage = prefs.getInt("page:$bookKey", 0).coerceIn(0, pages.lastIndex)
+        restoreFraction = prefs.getFloat("pos:$bookKey", -1f)
         measurePagesInBackground()
 
-        binding.comicTitle.text = folder.getFilenameFromPath()
-        binding.comicBack.setOnClickListener { finish() }
+        binding.comicTitle.text = bookTitle
         binding.comicMode.setOnClickListener {
             scrollMode = !scrollMode
             restoreFraction = -1f
-            prefs.edit().putBoolean("mode:$folder", scrollMode).putBoolean("mode_default", scrollMode).apply()
+            prefs.edit().putBoolean("mode:$bookKey", scrollMode).putBoolean("mode_default", scrollMode).apply()
             setupList()
         }
         binding.comicDirection.setOnClickListener {
             rightToLeft = !rightToLeft
             restoreFraction = -1f
-            prefs.edit().putBoolean("rtl:$folder", rightToLeft).putBoolean("rtl_default", rightToLeft).apply()
+            prefs.edit().putBoolean("rtl:$bookKey", rightToLeft).putBoolean("rtl_default", rightToLeft).apply()
             setupList()
         }
 
@@ -191,7 +274,6 @@ class ComicReaderActivity : SimpleActivity() {
         setupSeekBar()
         findSiblingBooks()
 
-        setupEdgeToEdge(padTopSystem = listOf(binding.comicTopBar), moveBottomSystem = listOf(binding.comicNextBook))
         // 下方工具列要讓開系統的手勢區：螢幕最底下那一條是「上滑回主畫面／左右滑切換 App」，
         // 拖曳條放在裡面的話，拖到一半會被系統搶走（實測過）。
         // 有些手機不回報手勢區的大小，所以最少也墊高 16dp。
@@ -212,9 +294,9 @@ class ComicReaderActivity : SimpleActivity() {
     override fun onPause() {
         super.onPause()
         if (pages.isNotEmpty()) {
-            val editor = prefs.edit().putInt("page:$folder", currentPage)
+            val editor = prefs.edit().putInt("page:$bookKey", currentPage)
             val fraction = if (scrollMode) currentScrollFraction() else null
-            if (fraction != null) editor.putFloat("pos:$folder", fraction) else editor.remove("pos:$folder")
+            if (fraction != null) editor.putFloat("pos:$bookKey", fraction) else editor.remove("pos:$bookKey")
             editor.apply()
         }
     }
@@ -507,8 +589,8 @@ class ComicReaderActivity : SimpleActivity() {
         PopupMenu(ContextThemeWrapper(this, getPopupMenuTheme()), binding.comicMore, Gravity.START).apply {
             menu.add(0, MENU_VOLUME_KEYS, 0, R.string.azu_comic_volume_keys).setCheckable(true).isChecked = volumeKeys
             menu.add(0, MENU_KEEP_SCREEN_ON, 1, R.string.azu_comic_keep_screen_on).setCheckable(true).isChecked = keepScreenOn
-            prevBook?.let { menu.add(0, MENU_PREV_BOOK, 2, getString(R.string.azu_comic_prev_book, it.getFilenameFromPath())) }
-            nextBook?.let { menu.add(0, MENU_NEXT_BOOK, 3, getString(R.string.azu_comic_next_book, it.getFilenameFromPath())) }
+            prevBook?.let { menu.add(0, MENU_PREV_BOOK, 2, getString(R.string.azu_comic_prev_book, bookName(it))) }
+            nextBook?.let { menu.add(0, MENU_NEXT_BOOK, 3, getString(R.string.azu_comic_next_book, bookName(it))) }
             setOnMenuItemClickListener { item ->
                 when (item.itemId) {
                     MENU_VOLUME_KEYS -> {
@@ -534,7 +616,7 @@ class ComicReaderActivity : SimpleActivity() {
     /** 音量鍵翻頁（有打開才攔；沒打開就照常調音量）。下 = 往後，上 = 往前。 */
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val code = event.keyCode
-        if (volumeKeys && (code == KeyEvent.KEYCODE_VOLUME_DOWN || code == KeyEvent.KEYCODE_VOLUME_UP)) {
+        if (volumeKeys && pages.isNotEmpty() && (code == KeyEvent.KEYCODE_VOLUME_DOWN || code == KeyEvent.KEYCODE_VOLUME_UP)) {
             if (event.action == KeyEvent.ACTION_DOWN) turnPage(forward = code == KeyEvent.KEYCODE_VOLUME_DOWN)
             return true
         }
@@ -546,6 +628,30 @@ class ComicReaderActivity : SimpleActivity() {
      * 隱藏的（名稱開頭是點、裡面有 .nomedia）和「排除的資料夾」不算，除非相簿現在有開「顯示隱藏的項目」。
      */
     private fun findSiblingBooks() {
+        val archive = archivePath
+        if (archive != null) {
+            // zip／cbz：上一本／下一本是同一個資料夾裡的其他 zip／cbz
+            Thread {
+                try {
+                    val current = File(archive)
+                    val siblings = current.parentFile
+                        ?.listFiles { file -> AzuBookArchive.isArchive(file) }
+                        ?.sortedWith { a, b -> NaturalOrder.compare(a.name, b.name) }
+                        ?: return@Thread
+                    val index = siblings.indexOfFirst { it.name == current.name }
+                    if (index < 0) return@Thread
+                    runOnUiThread {
+                        if (isDestroyed) return@runOnUiThread
+                        nextBook = siblings.getOrNull(index + 1)?.path
+                        prevBook = siblings.getOrNull(index - 1)?.path
+                        updateNextBook()
+                    }
+                } catch (ignored: Exception) {
+                }
+            }.start()
+            return
+        }
+        if (bookKey != folder) return // 從別的 App 開、對不回路徑的壓縮檔：不知道旁邊有什麼
         val current = File(folder)
         val showHidden = config.shouldShowHidden
         val excluded = config.excludedFolders.toList()
@@ -599,12 +705,25 @@ class ComicReaderActivity : SimpleActivity() {
         val atEnd = currentPage == pages.lastIndex
         if (!atEnd) endReached = false
         val barsVisible = binding.comicTopBar.visibility == View.VISIBLE
-        if (next != null) binding.comicNextBook.text = getString(R.string.azu_comic_next_book, next.getFilenameFromPath())
+        if (next != null) binding.comicNextBook.text = getString(R.string.azu_comic_next_book, bookName(next))
         binding.comicNextBook.beVisibleIf(next != null && atEnd && (barsVisible || endReached))
+    }
+
+    /** 上一本／下一本顯示的名字：資料夾名，或去掉 .zip／.cbz 的檔名 */
+    private fun bookName(path: String): String {
+        val name = path.getFilenameFromPath()
+        return if (archivePath != null) name.substringBeforeLast('.', name) else name
     }
 
     /** 換成另一本（上鎖的資料夾要先解鎖）；這一本關掉，按返回會直接回相簿 */
     private fun openBook(path: String) {
+        if (archivePath != null) {
+            if (!isFinishing) {
+                startActivity(Intent(this, ComicReaderActivity::class.java).putExtra(EXTRA_ARCHIVE, path))
+                finish()
+            }
+            return
+        }
         handleLockedFolderOpening(path) { success ->
             if (success && !isFinishing) {
                 startActivity(Intent(this, ComicReaderActivity::class.java).putExtra(EXTRA_PATH, path))
@@ -757,6 +876,15 @@ private class AzuSizeDrawable(private val w: Int, private val h: Int) : Drawable
     override fun getOpacity() = PixelFormat.TRANSPARENT
     override fun getIntrinsicWidth() = w
     override fun getIntrinsicHeight() = h
+}
+
+/** 打開系統的選檔畫面選好 zip／cbz 之後，或別的畫面要直接開一個壓縮檔時用 */
+fun Activity.openComicArchive(uri: Uri) {
+    startActivity(
+        Intent(this, ComicReaderActivity::class.java)
+            .setData(uri)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    )
 }
 
 /** 從資料夾選單或資料夾內選單打開看本模式（上鎖的資料夾要先解鎖）。 */

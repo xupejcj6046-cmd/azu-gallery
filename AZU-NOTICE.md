@@ -74,6 +74,11 @@ Azu 相簿是 [Fossify Gallery](https://github.com/FossifyOrg/Gallery) 的修改
 | `app/build.gradle.kts`、`azu-build.ps1` | 安裝檔預設只放 arm64-v8a、armeabi-v7a 的原生程式庫（原本還有 x86、x86_64）；`azu-build.ps1 -Emulator` 另外編一份多放 x86_64 的給舊版模擬器測試 |
 | `azu/AzuTempFiles.kt`（新增）、`App.kt` | 開 App 時清掉殘留的暫存檔（編輯步驟、分享用的複本等） |
 | `azu/ComicReaderActivity.kt` | 看本模式捲出畫面的頁只多留一頁在記憶體 |
+| `commons/…/dialogs/RenameItemsDialog.kt`、`adapters/DirectoryAdapter.kt`、`azu/AzuFolderRename.kt` | 一次改多個資料夾名稱：最愛、標籤、看本進度接到新路徑；修掉新名字已存在時對話框卡住、資料夾名有「.」時字加錯位置；資料夾改名後保留釘選、上鎖、封面、排序等設定 |
+| `azu/AzuBookArchive.kt`（新增）、`azu/ComicReaderActivity.kt`、`layout/azu_activity_comic_reader.xml`、`foss/AndroidManifest.xml`（別名 `com.azucat.gallery.OpenBook`）、`menu/menu_main.xml`、`activities/MainActivity.kt`、`azu/AzuTempFiles.kt` | 直接看 zip／cbz 漫畫檔（解到 App 的暫存區再用看本模式開） |
+| `azu/AzuReport.kt`（新增）、`App.kt`、`azu/AzuUpdates.kt`、`commons/…/helpers/AzuAboutHooks.kt`、`commons/…/compose/screens/AboutScreen.kt`、`commons/…/activities/AboutActivity.kt` | 「關於」頁的「回報問題」；閃退時把錯誤訊息存在 App 自己的資料夾（不連網） |
+| `azu/AzuAi.kt`（新增）、`azu/AzuSearch.kt`、`activities/SettingsActivity.kt`、`layout/activity_settings.xml`、`activities/MainActivity.kt`、`app/build.gradle.kts`、`app/proguard-rules.pro`、`azu-build.ps1` | AI 看圖搜尋（實驗功能，預設關閉）：手機上跑的看圖模型 + 詞彙表；`-PAZU_AI=false`（`azu-build.ps1 -NoAi`）可以編不帶 AI 的安裝檔 |
+| `app/src/azuAi/assets/azu_ai/`（新增）、`tools/azu-ai/`（新增） | AI 看圖搜尋的模型（TinyCLIP ViT-8M/16 的圖片部分，Microsoft，MIT 授權，轉成 TFLite）和詞彙表，以及它們的原始檔、產生方式。執行程式庫是 LiteRT 1.4.2（Google，Apache-2.0）。授權聲明在 `azu_ai/NOTICE.txt` |
 | `.github/dependabot.yml`（刪除） | 避免自動開一堆更新請求 |
 
 ## 怎麼編譯
