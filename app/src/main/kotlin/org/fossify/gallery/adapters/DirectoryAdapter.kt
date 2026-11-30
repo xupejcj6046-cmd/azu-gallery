@@ -716,10 +716,17 @@ class DirectoryAdapter(
                 }
 
                 var foldersToDelete = ArrayList<File>(selectedKeys.size)
+                // Azu 相簿：回收桶跟別的資料夾一起選時，這次不清空回收桶。
+                // 原本清空回收桶和「把資料夾丟進回收桶」同時進行，剛丟進去的可能跟著被清掉（變成永久刪除）。
+                val azuBinWithOthers = selectedDirs.any { it.isRecycleBin() } && selectedDirs.any { !it.isRecycleBin() && !it.areFavorites() }
                 selectedDirs.forEach {
                     if (it.areFavorites() || it.isRecycleBin()) {
                         if (it.isRecycleBin()) {
-                            tryEmptyRecycleBin(false)
+                            if (azuBinWithOthers) {
+                                activity.toast(R.string.azu_bin_not_emptied, android.widget.Toast.LENGTH_LONG)
+                            } else {
+                                tryEmptyRecycleBin(false)
+                            }
                         } else {
                             ensureBackgroundThread {
                                 activity.mediaDB.clearFavorites()

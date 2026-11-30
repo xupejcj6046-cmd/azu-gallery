@@ -2,11 +2,12 @@
 <!-- Azu 相簿：編輯器新工具用的樣式 -->
 <resources>
     <style name="AzuEditorToolButton">
-        <!-- 寬 42dp：8 個工具加分隔線共 353dp，360dp 寬的手機（很常見）才不會把最右邊的「空心／實心」擠出畫面 -->
-        <item name="android:layout_width">42dp</item>
+        <!-- 寬 42dp：8 個工具加分隔線共 353dp，360dp 寬的手機（很常見）才不會把最右邊的「空心／實心」擠出畫面。
+             比 360dp 還窄的畫面（小手機、把「顯示大小」調大的手機）再縮成 36dp，見 values/azu_dimens.xml 和 values-w360dp/azu_dimens.xml -->
+        <item name="android:layout_width">@dimen/azu_tool_button_width</item>
         <item name="android:layout_height">48dp</item>
-        <item name="android:paddingStart">9dp</item>
-        <item name="android:paddingEnd">9dp</item>
+        <item name="android:paddingStart">@dimen/azu_tool_button_pad</item>
+        <item name="android:paddingEnd">@dimen/azu_tool_button_pad</item>
         <item name="android:paddingTop">12dp</item>
         <item name="android:paddingBottom">12dp</item>
         <item name="android:background">?attr/selectableItemBackgroundBorderless</item>

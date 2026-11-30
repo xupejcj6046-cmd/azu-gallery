@@ -1027,7 +1027,7 @@ fun BaseSimpleActivity.renameFile(
                                     callback?.invoke(true, Android30RenameFormat.NONE)
                                 }
                                 if (!oldPath.equals(newPath, true)) {
-                                    deleteFromMediaStore(oldPath)
+                                    azuDeleteStaleFromMediaStore(oldPath)
                                 }
                                 scanPathRecursively(newPath)
                             }
@@ -1077,7 +1077,7 @@ fun BaseSimpleActivity.renameFile(
                         if (!baseConfig.keepLastModified) {
                             updateLastModified(newPath, System.currentTimeMillis())
                         }
-                        deleteFromMediaStore(oldPath)
+                        azuDeleteStaleFromMediaStore(oldPath)
                         runOnUiThread {
                             callback?.invoke(true, Android30RenameFormat.NONE)
                         }
@@ -1156,7 +1156,7 @@ private fun BaseSimpleActivity.renameCasually(
                     callback?.invoke(true, Android30RenameFormat.NONE)
                 }
                 if (!oldPath.equals(newPath, true)) {
-                    deleteFromMediaStore(oldPath)
+                    azuDeleteStaleFromMediaStore(oldPath)
                 }
                 scanPathRecursively(newPath)
             }
@@ -1167,7 +1167,7 @@ private fun BaseSimpleActivity.renameCasually(
             updateInMediaStore(oldPath, newPath)
             scanPathsRecursively(arrayListOf(newPath)) {
                 if (!oldPath.equals(newPath, true)) {
-                    deleteFromMediaStore(oldPath)
+                    azuDeleteStaleFromMediaStore(oldPath)
                 }
                 runOnUiThread {
                     callback?.invoke(true, Android30RenameFormat.NONE)

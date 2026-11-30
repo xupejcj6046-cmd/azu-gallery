@@ -68,6 +68,7 @@ class RenameSimpleTab(context: Context, attrs: AttributeSet) : RelativeLayout(co
 
                 ignoreClicks = true
                 var pathsCnt = validPaths.size
+                val azuBatchOldPaths = validPaths.map { it.lowercase() }.toHashSet() // Azu 相簿
                 for (path in validPaths) {
                     if (stopLooping) {
                         return@checkManageMediaOrHandleSAFDialogSdk30
@@ -90,7 +91,12 @@ class RenameSimpleTab(context: Context, attrs: AttributeSet) : RelativeLayout(co
 
                     val newPath = "${path.getParentPath()}/$newName"
 
-                    if (activity?.getDoesFilePathExist(newPath) == true) {
+                    // Azu 相簿：新名字已經有檔案，或是同一批裡別張原本的名字（剛空出來的不能馬上用，見 azuDeleteStaleFromMediaStore）→ 這張不改
+                    if (activity?.getDoesFilePathExist(newPath) == true || newPath.lowercase() in azuBatchOldPaths) {
+                        pathsCnt--
+                        if (pathsCnt == 0) {
+                            callback(true)
+                        }
                         continue
                     }
 

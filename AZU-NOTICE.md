@@ -62,6 +62,10 @@ Azu 相簿是 [Fossify Gallery](https://github.com/FossifyOrg/Gallery) 的修改
 | `azu/AzuPrefs.kt`、`activities/MainActivity.kt`、`azu/AzuOriginals.kt`、`activities/SettingsActivity.kt`、`layout/activity_settings.xml` | 回收桶保留天數可以改（原本固定 30 天）；編輯時保留的原圖跟著同樣的天數（最少 30 天） |
 | `azu/AzuMotionPhoto.kt`（新增）、`activities/ViewPagerActivity.kt`、`menu/menu_viewpager.xml` | 動態相片：認出 JPG 後面接的影片，看圖頁多一顆播放鍵（影片另存暫存檔用內建播放器開） |
 | `azu/AzuTags.kt`（新增）、`azu/AzuSearch.kt`、`extensions/Context.kt`（`updateDBMediaPath`）、`activities/SearchActivity.kt`、`activities/MainActivity.kt`、`activities/MediaActivity.kt`、`activities/ViewPagerActivity.kt`、`adapters/MediaAdapter.kt`、`menu/*.xml`、`PRIVACY.md` | 標籤：加／拿掉的對話框、所有標籤的清單、搜尋可以用標籤找；改名、搬移時標籤跟著走 |
+| `commons/…/views/RenamePatternTab.kt`、`commons/…/views/RenameSimpleTab.kt`、`commons/…/extensions/Activity.kt`、`commons/…/extensions/Context-storage.kt`（`azuDeleteStaleFromMediaStore`） | 批次重新命名：同一批不重複使用剛空出來的檔名、檔名已經符合格式的不動；改名後清系統媒體庫的舊紀錄前，先確認那個路徑現在沒有檔案（原本連續用同一個格式改名會讓照片被系統刪掉） |
+| `adapters/DirectoryAdapter.kt` | 回收桶跟別的資料夾一起選再刪除時，不清空回收桶（原本剛丟進去的可能跟著被永久刪除） |
+| `res/values/azu_dimens.xml`、`res/values-w360dp/azu_dimens.xml`（新增）、`res/values/azu_styles.xml`、`azu/ComicReaderActivity.kt` | 畫面不到 360dp 寬時畫圖工具縮小；畫面窄或字體調大時，看本模式的「模式：翻頁」縮成「翻頁」 |
+| `app/src/foss/res/values-zh-rTW/azu_zh_tw_fixes.xml` | 手機沒有選擇資料夾用的系統程式時的提示，補上該怎麼做 |
 | `.github/dependabot.yml`（刪除） | 避免自動開一堆更新請求 |
 
 ## 怎麼編譯

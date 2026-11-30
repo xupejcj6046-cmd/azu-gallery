@@ -23,6 +23,22 @@ import java.util.Locale
 class RenamePatternTab(context: Context, attrs: AttributeSet) : RelativeLayout(context, attrs), RenameTab {
     var ignoreClicks = false
     var stopLooping = false     // we should request the permission on Android 30+ for all uris at once, not one by one
+
+    // Azu 相簿：這一批原本的檔名（改名後空出來也不給同一批的別張用）和已經分配出去的新檔名，都用小寫記。
+    // 改名是背景收尾的，剛空出來的檔名馬上給別張用，系統收尾時會把那張刪掉。
+    private val azuBatchOldPaths = HashSet<String>()
+    private val azuReservedPaths = HashSet<String>()
+
+    private fun azuStartBatch(batch: List<String>) {
+        azuBatchOldPaths.clear()
+        azuReservedPaths.clear()
+        batch.forEach { azuBatchOldPaths.add(it.lowercase()) }
+    }
+
+    private fun azuIsTaken(candidate: String): Boolean {
+        val key = candidate.lowercase()
+        return key in azuReservedPaths || key in azuBatchOldPaths || activity?.getDoesFilePathExist(candidate) == true
+    }
     var currentIncrementalNumber = 1
     var numbersCnt = 0
     var activity: BaseSimpleActivity? = null
@@ -81,6 +97,7 @@ class RenamePatternTab(context: Context, attrs: AttributeSet) : RelativeLayout(c
                 ignoreClicks = true
                 var pathsCnt = validPaths.size
                 numbersCnt = pathsCnt.toString().length
+                azuStartBatch(validPaths)
                 for (path in validPaths) {
                     if (stopLooping) {
                         return@checkManageMediaOrHandleSAFDialogSdk30
@@ -88,6 +105,14 @@ class RenamePatternTab(context: Context, attrs: AttributeSet) : RelativeLayout(c
 
                     try {
                         val newPath = getNewPath(path, useMediaFileExtension) ?: continue
+                        // Azu 相簿：檔名已經符合格式就不用動，算完成
+                        if (newPath == path) {
+                            pathsCnt--
+                            if (pathsCnt == 0) {
+                                callback(true)
+                            }
+                            continue
+                        }
                         activity?.renameFile(path, newPath, true) { success, android30Format ->
                             if (success) {
                                 pathsCnt--
@@ -161,8 +186,9 @@ class RenamePatternTab(context: Context, attrs: AttributeSet) : RelativeLayout(c
 
             var newPath = "${path.getParentPath()}/$newName"
 
+            // Azu 相簿：本來就是這個名字 → 不用改；名字被用掉（包含同一批剛空出來、剛分配出去的）→ 往後找
             var currentIndex = 0
-            while (activity?.getDoesFilePathExist(newPath) == true) {
+            while (newPath != path && azuIsTaken(newPath)) {
                 currentIndex++
                 var extension = ""
                 val name = if (newName.contains(".")) {
@@ -175,6 +201,7 @@ class RenamePatternTab(context: Context, attrs: AttributeSet) : RelativeLayout(c
                 newPath = "${path.getParentPath()}/$name~$currentIndex$extension"
             }
 
+            if (newPath != path) azuReservedPaths.add(newPath.lowercase())
             return newPath
         } catch (e: Exception) {
             return null
@@ -192,12 +219,16 @@ class RenamePatternTab(context: Context, attrs: AttributeSet) : RelativeLayout(c
         val validPaths = uriPairs.first
         val uris = uriPairs.second
         val activity = activity
+        azuStartBatch(paths)
         activity?.updateSDK30Uris(uris) { success ->
             if (success) {
                 try {
                     uris.forEachIndexed { index, uri ->
                         val path = validPaths[index]
-                        val newFileName = getNewPath(path, useMediaFileExtension)?.getFilenameFromPath() ?: return@forEachIndexed
+                        val azuNewPath = getNewPath(path, useMediaFileExtension) ?: return@forEachIndexed
+                        // Azu 相簿：檔名已經符合格式就跳過（下面「複製過去再刪原檔」的做法，複製到自己身上會把檔案刪掉）
+                        if (azuNewPath == path) return@forEachIndexed
+                        val newFileName = azuNewPath.getFilenameFromPath()
                         when (android30Format) {
                             Android30RenameFormat.SAF -> {
                                 val sourceFile = File(path).toFileDirItem(context)

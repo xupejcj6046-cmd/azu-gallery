@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Azu 相簿：畫面寬度不到 360dp 時用的尺寸（小手機、把「顯示大小」調大的手機） -->
+<resources>
+    <dimen name="azu_tool_button_width">36dp</dimen>
+    <dimen name="azu_tool_button_pad">6dp</dimen>
+</resources>

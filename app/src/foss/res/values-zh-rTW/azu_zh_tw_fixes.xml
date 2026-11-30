@@ -21,4 +21,6 @@
     <string name="privacy_policy">隱私權政策</string>
     <string name="on_contact_click">點選聯絡人</string>
     <string name="filters_title">Android Photo Filters（圖片濾鏡）</string>
+    <!-- 有些手機（部分中國品牌的系統）沒有選擇資料夾用的系統程式：原本只說「系統服務無法使用」，補上可以怎麼做 -->
+    <string name="system_service_disabled">這支手機沒有選擇資料夾用的系統程式，沒辦法只授權一個資料夾。請到手機的「設定 → 應用程式 → Azu 相簿 → 權限」，允許管理所有檔案後再試一次。</string>
 </resources>

@@ -417,6 +417,20 @@ fun Context.deleteFromMediaStore(path: String, callback: ((needsRescan: Boolean)
     }
 }
 
+/**
+ * Azu 相簿：改名後把舊檔名從系統媒體庫拿掉。
+ * Android 11 以上，刪媒體庫的紀錄會連那個路徑上的檔案一起刪。批次改名時，舊檔名可能已經被同一批的另一張照片拿去用了
+ * （實測：同一個格式連續改名三次，六張變五張，少的那張不在回收桶）。
+ * 所以那個路徑現在有檔案就不刪，改成重新掃描，讓紀錄對上現在的檔案。
+ */
+fun Context.azuDeleteStaleFromMediaStore(path: String) {
+    if (File(path).exists()) {
+        rescanPaths(arrayListOf(path))
+    } else {
+        deleteFromMediaStore(path)
+    }
+}
+
 fun Context.rescanAndDeletePath(path: String, callback: () -> Unit) {
     val SCAN_FILE_MAX_DURATION = 1000L
     val scanFileHandler = Handler(Looper.getMainLooper())

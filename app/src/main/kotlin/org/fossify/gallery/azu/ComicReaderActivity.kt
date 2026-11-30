@@ -316,7 +316,17 @@ class ComicReaderActivity : SimpleActivity() {
         list.scrollToPosition(currentPage)
         restoreScrollFraction()
 
-        binding.comicMode.setText(if (scrollMode) R.string.azu_mode_scroll else R.string.azu_mode_page)
+        // 畫面窄（不到 360dp）或字體調大時，「模式：翻頁」縮成「翻頁」，不然標題會被擠到只剩兩三個字
+        val screen = resources.configuration
+        val tight = screen.screenWidthDp < 360 || screen.fontScale > 1.15f
+        binding.comicMode.setText(
+            when {
+                scrollMode && tight -> R.string.azu_mode_scroll_short
+                scrollMode -> R.string.azu_mode_scroll
+                tight -> R.string.azu_mode_page_short
+                else -> R.string.azu_mode_page
+            }
+        )
         binding.comicDirection.setText(if (rightToLeft) R.string.azu_direction_rtl else R.string.azu_direction_ltr)
         binding.comicDirection.beVisibleIf(!scrollMode)
         // 「右翻左」時拖曳條也反過來（第 1 頁在右邊），跟翻頁方向一致
