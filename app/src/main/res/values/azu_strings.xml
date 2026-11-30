@@ -89,7 +89,7 @@
     <string name="azu_save_to_gallery">Save to gallery (as a new photo)</string>
     <string name="azu_save_to_gallery_and_share">Save to gallery and share</string>
     <string name="azu_whats_new_title">Updated to %s</string>
-    <string name="azu_whats_new_text">• Smoother: on phones with 90/120 Hz screens the app now asks for the highest refresh rate (many phones only gave it 60 Hz). Can be turned off in Settings\n• Book mode (pages) loads the next page ahead of time, so page turns no longer wait for the image\n• Scrolling back and forth a little in an album no longer reloads thumbnails you just saw</string>
+    <string name="azu_whats_new_text">• Smoother: on phones with 90/120 Hz screens the app now asks for the highest refresh rate (many phones only gave it 60 Hz). Can be turned off in Settings\n• Book mode (pages) loads the next page ahead of time, so page turns no longer wait for the image\n• Smaller download: about 23 MB instead of 39 MB (the parts only PC emulators need were removed)\n• Book mode uses less memory; leftover temporary files are cleaned up when the app starts\n• Scrolling back and forth a little in an album no longer reloads thumbnails you just saw</string>
     <string name="azu_got_it">Got it</string>
     <string name="azu_update_title">New version available</string>
     <string name="azu_update_message">Azu Gallery %1$s is available (you have %2$s).\n\nTap "Download" to download the installer in your browser, then open it to update. Your data and settings are kept.</string>

@@ -1,0 +1,34 @@
+package org.fossify.gallery.azu
+
+import android.content.Context
+import org.fossify.gallery.helpers.TEMP_FOLDER_NAME
+import java.io.File
+
+/**
+ * Azu 相簿：開 App 時清掉殘留的暫存檔，免得 App 佔的空間越來越大。
+ * 這些檔案正常用完就會清，但 App 被系統中途關掉時會留下來：
+ * - 編輯器「上一步」用的暫存圖（每一步一整張圖，大照片一步就十幾 MB）：全部清掉。
+ *   App 剛啟動時不會有編輯到一半的畫面；就算系統幫忙還原編輯畫面，它一開始也會自己清一次重來。
+ * - 編輯後「分享」做出來的圖、分享時去掉位置的複本、動態相片抽出來的影片：放超過一天的清掉
+ *   （太早清的話，收檔案的那個 App 可能還沒讀完）。
+ * 縮圖快取不動（那個有上限，而且清掉之後相簿會變慢）。
+ */
+object AzuTempFiles {
+    private const val DAY_MS = 24L * 60 * 60 * 1000
+
+    fun cleanupInBackground(context: Context) {
+        val cache = context.applicationContext.cacheDir ?: return
+        Thread {
+            try {
+                File(cache, "azu_edit_chain").deleteRecursively()
+                val now = System.currentTimeMillis()
+                for (name in listOf(TEMP_FOLDER_NAME, "azu_share", "azu_motion")) {
+                    File(cache, name).listFiles()?.forEach { entry ->
+                        if (now - entry.lastModified() > DAY_MS) entry.deleteRecursively()
+                    }
+                }
+            } catch (ignored: Exception) {
+            }
+        }.start()
+    }
+}

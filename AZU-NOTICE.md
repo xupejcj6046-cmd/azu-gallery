@@ -71,6 +71,9 @@ Azu 相簿是 [Fossify Gallery](https://github.com/FossifyOrg/Gallery) 的修改
 | `azu/AzuRefreshRate.kt`（新增）、`activities/SimpleActivity.kt`、`azu/AzuPrefs.kt`、`activities/SettingsActivity.kt`、`layout/activity_settings.xml` | 每個畫面回到前景時，要求螢幕用同解析度裡最高的更新率（影片播放畫面除外；設定可以關） |
 | `azu/ComicReaderActivity.kt` | 看本翻頁模式預先載入下一頁 |
 | `activities/MediaActivity.kt` | 相簿格狀畫面多留兩排捲出去的格子不回收 |
+| `app/build.gradle.kts`、`azu-build.ps1` | 安裝檔預設只放 arm64-v8a、armeabi-v7a 的原生程式庫（原本還有 x86、x86_64）；`azu-build.ps1 -Emulator` 另外編一份多放 x86_64 的給舊版模擬器測試 |
+| `azu/AzuTempFiles.kt`（新增）、`App.kt` | 開 App 時清掉殘留的暫存檔（編輯步驟、分享用的複本等） |
+| `azu/ComicReaderActivity.kt` | 看本模式捲出畫面的頁只多留一頁在記憶體 |
 | `.github/dependabot.yml`（刪除） | 避免自動開一堆更新請求 |
 
 ## 怎麼編譯

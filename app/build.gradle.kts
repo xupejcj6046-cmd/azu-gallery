@@ -27,6 +27,13 @@ val baseVersionCode = project.property("VERSION_CODE").toString().toInt()
 val abiCodes = mapOf("armeabi-v7a" to 1, "arm64-v8a" to 2, "x86" to 3, "x86_64" to 4)
 val abiSplits = providers.gradleProperty("ABI_SPLITS").map(String::toBoolean).getOrElse(false)
 
+// Azu 相簿：安裝檔裡放哪幾種處理器的原生程式庫。
+// 預設只放手機用的兩種（arm64-v8a、armeabi-v7a）。原本四種都放，其中 x86、x86_64 是電腦模擬器用的，
+// 兩個加起來約 16 MB（安裝檔的四成），真的手機用不到。
+// 要在舊版 Android 的模擬器上測（沒有內建 ARM 轉譯）時，用 -PAZU_ABIS=arm64-v8a,armeabi-v7a,x86_64 編。
+val azuAbis = providers.gradleProperty("AZU_ABIS").getOrElse("arm64-v8a,armeabi-v7a")
+    .split(",").map { it.trim() }.filter { it.isNotEmpty() }
+
 base {
     archivesName = "gallery-$baseVersionCode"
 }
@@ -40,6 +47,12 @@ android {
         targetSdk = project.libs.versions.app.build.targetSDK.get().toInt()
         versionName = project.property("VERSION_NAME").toString()
         versionCode = baseVersionCode
+        if (!abiSplits) {
+            ndk {
+                abiFilters.clear()
+                abiFilters.addAll(azuAbis)
+            }
+        }
     }
 
     signingConfigs {

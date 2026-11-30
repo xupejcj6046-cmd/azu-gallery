@@ -328,6 +328,9 @@ class ComicReaderActivity : SimpleActivity() {
             LinearLayoutManager(this, LinearLayoutManager.HORIZONTAL, rightToLeft)
         }
         list.adapter = PageAdapter()
+        // 捲出畫面的頁只多留一頁在記憶體（清單元件預設留兩頁）。看本的每一頁都是一整張大圖，
+        // 條漫一頁可能幾十 MB；往回翻時多半還在圖片快取裡，不夠再重新讀。
+        list.setItemViewCacheSize(1)
         if (!scrollMode) {
             snapHelper = PagerSnapHelper().also { it.attachToRecyclerView(list) }
         }

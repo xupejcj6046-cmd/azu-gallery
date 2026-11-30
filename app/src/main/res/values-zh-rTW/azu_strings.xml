@@ -87,7 +87,7 @@
     <string name="azu_save_to_gallery">存到相簿（另存一張）</string>
     <string name="azu_save_to_gallery_and_share">存到相簿並分享</string>
     <string name="azu_whats_new_title">已更新到 %s</string>
-    <string name="azu_whats_new_text">• 操作更順：螢幕支援 90／120 Hz 的手機，相簿會要求用最高的更新率（以前很多手機只給 60 Hz）。可以在設定的「畫面用螢幕最高的更新率」關掉\n• 看本翻頁模式會先把下一頁載好，翻頁時不用等圖片跳出來\n• 相簿小幅來回捲動時，不用重新載入剛剛看過的縮圖</string>
+    <string name="azu_whats_new_text">• 操作更順：螢幕支援 90／120 Hz 的手機，相簿會要求用最高的更新率（以前很多手機只給 60 Hz）。可以在設定的「畫面用螢幕最高的更新率」關掉\n• 看本翻頁模式會先把下一頁載好，翻頁時不用等圖片跳出來\n• 安裝檔變小：從約 39 MB 降到約 23 MB（拿掉了只有電腦模擬器才用得到的部分）\n• 看本模式少佔一些記憶體；開 App 時會清掉沒用到的暫存檔\n• 相簿小幅來回捲動時，不用重新載入剛剛看過的縮圖</string>
     <string name="azu_got_it">知道了</string>
     <string name="azu_update_title">有新版可以下載</string>
     <string name="azu_update_message">Azu 相簿有新版 %1$s（你目前是 %2$s）。\n\n按「下載」會用瀏覽器下載安裝檔，下載完在手機上開啟就會更新，資料和設定都會留著。</string>
