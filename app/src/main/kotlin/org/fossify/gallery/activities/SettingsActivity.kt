@@ -59,6 +59,7 @@ class SettingsActivity : SimpleActivity() {
         setupUseEnglish()
         setupLanguage()
         setupAzuUpdateCheck()
+        setupAzuShareLocation()
         setupChangeDateTimeFormat()
         setupFileLoadingPriority()
         setupManageIncludedFolders()
@@ -108,6 +109,7 @@ class SettingsActivity : SimpleActivity() {
         setupShowRecycleBin()
         setupShowRecycleBinLast()
         setupEmptyRecycleBin()
+        setupAzuBinDays()
         setupAzuClearOriginals()
         updateTextColors(binding.settingsHolder)
         setupClearCache()
@@ -162,6 +164,30 @@ class SettingsActivity : SimpleActivity() {
             binding.settingsUseEnglish.toggle()
             config.useEnglish = binding.settingsUseEnglish.isChecked
             exitProcess(0)
+        }
+    }
+
+    // Azu 相簿：分享照片時去掉位置資訊
+    private fun setupAzuShareLocation() {
+        binding.azuSettingsShareLocation.isChecked = org.fossify.gallery.azu.AzuPrefs.stripLocationOnShare(this)
+        binding.azuSettingsShareLocationHolder.setOnClickListener {
+            binding.azuSettingsShareLocation.toggle()
+            org.fossify.gallery.azu.AzuPrefs.setStripLocationOnShare(this, binding.azuSettingsShareLocation.isChecked)
+        }
+    }
+
+    // Azu 相簿：回收桶裡的檔案放幾天後自動清除
+    private fun azuBinDaysText(days: Int) =
+        if (days == 0) getString(R.string.azu_bin_days_never) else getString(R.string.azu_bin_days_value, days)
+
+    private fun setupAzuBinDays() {
+        binding.azuSettingsBinDays.text = azuBinDaysText(org.fossify.gallery.azu.AzuPrefs.binDays(this))
+        binding.azuSettingsBinDaysHolder.setOnClickListener {
+            val items = org.fossify.gallery.azu.AzuPrefs.BIN_DAYS_OPTIONS.map { RadioItem(it, azuBinDaysText(it)) } as ArrayList<RadioItem>
+            RadioGroupDialog(this@SettingsActivity, items, org.fossify.gallery.azu.AzuPrefs.binDays(this)) {
+                org.fossify.gallery.azu.AzuPrefs.setBinDays(this, it as Int)
+                binding.azuSettingsBinDays.text = azuBinDaysText(it)
+            }
         }
     }
 
@@ -767,6 +793,7 @@ class SettingsActivity : SimpleActivity() {
         binding.settingsShowRecycleBinLastHolder.beVisibleIf(config.useRecycleBin && config.showRecycleBinAtFolders)
         binding.settingsEmptyRecycleBinHolder.beVisibleIf(config.useRecycleBin)
         binding.settingsShowRecycleBinHolder.beVisibleIf(config.useRecycleBin)
+        binding.azuSettingsBinDaysHolder.beVisibleIf(config.useRecycleBin) // Azu 相簿
     }
 
     // Azu 相簿：清除編輯時保留的原圖

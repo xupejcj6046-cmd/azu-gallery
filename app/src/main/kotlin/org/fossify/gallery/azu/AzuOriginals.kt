@@ -19,8 +19,16 @@ import kotlin.concurrent.withLock
 object AzuOriginals {
     private const val PREFS = "azu_originals"
 
-    /** 照片不見多久之後，才把留著的原圖清掉 */
-    private const val GONE_KEEP_MS = 30L * 24 * 60 * 60 * 1000
+    private const val DAY_MS = 24L * 60 * 60 * 1000
+
+    /**
+     * 照片不見多久之後，才把留著的原圖清掉：跟回收桶保留的天數一樣，最少 30 天。
+     * 回收桶設成「不自動清除」時留一年。
+     */
+    private fun goneKeepMs(context: Context): Long {
+        val binDays = AzuPrefs.binDays(context)
+        return (if (binDays == 0) 365 else maxOf(30, binDays)) * DAY_MS
+    }
 
     // 整理、備份、接紀錄一次只做一件。背景的整理要寫好幾個檔，
     // 看圖頁（主執行緒）問的時候如果剛好在整理，就先不等（tryLock），下次再接。
@@ -220,6 +228,7 @@ object AzuOriginals {
         val copyEditor = copies.edit()
         val printEditor = prints.edit()
         val goneEditor = gone.edit()
+        val keepMs = goneKeepMs(context)
 
         /** 照片不見超過期限了嗎（順便更新「大小:時間」和「不見多久」的紀錄） */
         fun expired(path: String): Boolean {
@@ -233,7 +242,7 @@ object AzuOriginals {
                 goneEditor.putLong(path, now)
                 return false
             }
-            return now - since > GONE_KEEP_MS
+            return now - since > keepMs
         }
 
         val kept = HashSet<String>()

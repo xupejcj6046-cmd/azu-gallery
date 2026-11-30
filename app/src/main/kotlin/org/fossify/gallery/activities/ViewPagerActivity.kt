@@ -120,6 +120,7 @@ import org.fossify.gallery.extensions.openPath
 import org.fossify.gallery.extensions.restoreRecycleBinPath
 import org.fossify.gallery.extensions.saveRotatedImageToFile
 import org.fossify.gallery.extensions.setAs
+import org.fossify.gallery.extensions.launchGesturePlayer
 import org.fossify.gallery.extensions.shareMediumPath
 import org.fossify.gallery.extensions.showFileOnMap
 import org.fossify.gallery.extensions.showSystemUI
@@ -323,6 +324,15 @@ class ViewPagerActivity : BaseViewerActivity(), ViewPager.OnPageChangeListener, 
                     currentMedium.isFavorite && visibleBottomActions and BOTTOM_ACTION_TOGGLE_FAVORITE == 0 && !currentMedium.getIsInRecycleBin()
 
                 findItem(R.id.menu_restore_file).isVisible = currentMedium.path.startsWith(recycleBinPath)
+                // Azu 相簿：動態相片多一顆「播放」。還沒查過的先不顯示，背景查完再更新一次
+                val motionPath = currentMedium.path
+                val isMotion = org.fossify.gallery.azu.AzuMotionPhoto.known(motionPath)
+                findItem(R.id.menu_azu_motion).isVisible = isMotion == true && !currentMedium.getIsInRecycleBin()
+                if (isMotion == null && org.fossify.gallery.azu.AzuMotionPhoto.mayBe(motionPath)) {
+                    org.fossify.gallery.azu.AzuMotionPhoto.check(motionPath) { found ->
+                        if (found && !isDestroyed && getCurrentPath() == motionPath) refreshMenuItems()
+                    }
+                }
                 // Azu 相簿：編輯「儲存」過的照片可以復原成原圖
                 findItem(R.id.menu_azu_revert).isVisible = currentMedium.isImage() && !currentMedium.getIsInRecycleBin() &&
                         AzuOriginals.has(this@ViewPagerActivity, currentMedium.path)
@@ -387,6 +397,7 @@ class ViewPagerActivity : BaseViewerActivity(), ViewPager.OnPageChangeListener, 
                 R.id.menu_settings -> launchSettings()
                 R.id.menu_copy_to_clipboard -> copyImageToClipboard()
                 R.id.menu_azu_revert -> azuRevertOriginal()
+                R.id.menu_azu_motion -> azuPlayMotionPhoto() // Azu 相簿
                 else -> return@setOnMenuItemClickListener false
             }
             return@setOnMenuItemClickListener true
@@ -1576,6 +1587,22 @@ class ViewPagerActivity : BaseViewerActivity(), ViewPager.OnPageChangeListener, 
     private fun getCurrentMedia() = if (mAreSlideShowMediaVisible || mRandomSlideshowStopped) mSlideshowMedia else mMediaFiles
 
     private fun getCurrentPath() = getCurrentMedium()?.path ?: ""
+
+    /** Azu 相簿：播放動態相片裡附的影片（另外存一份暫存檔，用內建播放器開；原本的照片不動） */
+    private fun azuPlayMotionPhoto() {
+        val path = getCurrentPath()
+        ensureBackgroundThread {
+            val video = org.fossify.gallery.azu.AzuMotionPhoto.extract(applicationContext, path)
+            runOnUiThread {
+                if (isDestroyed) return@runOnUiThread
+                if (video == null) {
+                    toast(R.string.azu_motion_failed)
+                } else {
+                    launchGesturePlayer(video.path)
+                }
+            }
+        }
+    }
 
     override fun onPageScrolled(position: Int, positionOffset: Float, positionOffsetPixels: Int) {}
 

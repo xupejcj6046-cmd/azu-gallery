@@ -125,7 +125,6 @@ import org.fossify.gallery.helpers.GROUP_BY_LAST_MODIFIED_MONTHLY
 import org.fossify.gallery.helpers.GROUP_DESCENDING
 import org.fossify.gallery.helpers.LOCATION_INTERNAL
 import org.fossify.gallery.helpers.MAX_COLUMN_COUNT
-import org.fossify.gallery.helpers.MONTH_MILLISECONDS
 import org.fossify.gallery.helpers.MediaFetcher
 import org.fossify.gallery.helpers.PICKED_PATHS
 import org.fossify.gallery.helpers.RECYCLE_BIN
@@ -1673,8 +1672,11 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
             Handler().postDelayed({
                 ensureBackgroundThread {
                     try {
+                        // Azu 相簿：保留天數可以在設定裡改（原本固定 30 天）；0 = 不自動清除
+                        val keepDays = org.fossify.gallery.azu.AzuPrefs.binDays(applicationContext)
+                        if (keepDays == 0) return@ensureBackgroundThread
                         val filesToDelete = mediaDB.getOldRecycleBinItems(
-                            System.currentTimeMillis() - MONTH_MILLISECONDS
+                            System.currentTimeMillis() - keepDays * DAY_SECONDS * 1000L
                         )
                         filesToDelete.forEach {
                             if (File(it.path.replaceFirst(RECYCLE_BIN, recycleBinPath)).delete()) {

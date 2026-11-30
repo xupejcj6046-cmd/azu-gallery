@@ -55,6 +55,13 @@
         android:icon="@drawable/ic_unhide_vector"
         android:title="@string/unhide"
         app:showAsAction="ifRoom" />
+    <!-- Azu 相簿：動態相片（照片裡附的那一小段影片） -->
+    <item
+        android:id="@+id/menu_azu_motion"
+        android:icon="@drawable/ic_play_vector"
+        android:title="@string/azu_motion_play"
+        android:visible="false"
+        app:showAsAction="always" />
     <item
         android:id="@+id/menu_azu_revert"
         android:title="@string/azu_revert_original"

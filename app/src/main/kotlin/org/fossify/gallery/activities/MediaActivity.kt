@@ -141,6 +141,7 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
     private var mZoomListener: MyRecyclerView.MyZoomListener? = null
     private var azuPinch: AzuPinchColumns? = null // Azu 相簿
     private var azuPendingViewed: String? = null // Azu 相簿：返回時要捲過去的那一張
+    private var azuFavoritesOnly = false // Azu 相簿：只看這個資料夾裡加到最愛的（離開資料夾就恢復）
 
     private var mStoredAnimateGifs = true
     private var mStoredCropThumbnails = true
@@ -357,6 +358,10 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
             findItem(R.id.create_new_folder).isVisible =
                 !mShowAll && mPath != RECYCLE_BIN && mPath != FAVORITES
             findItem(R.id.open_recycle_bin).isVisible = config.useRecycleBin && mPath != RECYCLE_BIN
+            findItem(R.id.azu_favorites_only).apply { // Azu 相簿
+                isVisible = mPath != RECYCLE_BIN && mPath != FAVORITES
+                isChecked = azuFavoritesOnly
+            }
 
             findItem(R.id.temporarily_show_hidden).isVisible = !config.shouldShowHidden
             findItem(R.id.stop_showing_hidden).isVisible =
@@ -397,6 +402,7 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
                 R.id.create_new_folder -> createNewFolder()
                 R.id.open_recycle_bin -> openRecycleBin()
                 R.id.azu_read_as_book -> openComicReader(mPath) // Azu 相簿
+                R.id.azu_favorites_only -> azuToggleFavoritesOnly(menuItem) // Azu 相簿
                 R.id.temporarily_show_hidden -> tryToggleTemporarilyShowHidden()
                 R.id.stop_showing_hidden -> tryToggleTemporarilyShowHidden()
                 R.id.column_count -> changeColumnCount()
@@ -453,8 +459,12 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
             try {
                 // Azu 相簿：多個關鍵字、日期、類型都可以搜（AzuSearch）
                 val query = org.fossify.gallery.azu.AzuSearch.parse(applicationContext, text)
+                val favoritesOnly = azuFavoritesOnly
                 val filtered = mMedia
-                    .filter { it is Medium && org.fossify.gallery.azu.AzuSearch.matches(query, it, includeFolder = false) } as ArrayList
+                    .filter {
+                        it is Medium && (!favoritesOnly || it.isFavorite) &&
+                            org.fossify.gallery.azu.AzuSearch.matches(query, it, includeFolder = false)
+                    } as ArrayList
                 filtered.sortBy { it is Medium && !it.name.startsWith(text, true) }
                 val grouped = MediaFetcher(applicationContext).groupMedia(
                     media = filtered as ArrayList<Medium>, path = mPath
@@ -462,7 +472,9 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
                 runOnUiThread {
                     if (seq != azuSearchSeq.get()) return@runOnUiThread
                     if (grouped.isEmpty()) {
-                        binding.mediaEmptyTextPlaceholder.text = getString(R.string.azu_search_no_results)
+                        binding.mediaEmptyTextPlaceholder.text = getString(
+                            if (favoritesOnly && text.isBlank()) R.string.azu_favorites_only_empty else R.string.azu_search_no_results
+                        )
                         binding.mediaEmptyTextPlaceholder.beVisible()
                         binding.mediaFastscroller.beGone()
                     } else {
@@ -476,6 +488,14 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
             } catch (ignored: Exception) {
             }
         }
+    }
+
+    /** Azu 相簿：切換「只看最愛」。用跟搜尋同一套篩選，所以可以跟搜尋一起用。 */
+    private fun azuToggleFavoritesOnly(item: android.view.MenuItem) {
+        azuFavoritesOnly = !azuFavoritesOnly
+        item.isChecked = azuFavoritesOnly
+        toast(if (azuFavoritesOnly) R.string.azu_favorites_only_on else R.string.azu_favorites_only_off)
+        searchQueryChanged(mLastSearchedText)
     }
 
     private fun tryLoadGallery() {
@@ -545,7 +565,7 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
 
             setupLayoutManager()
             handleGridSpacing()
-        } else if (mLastSearchedText.isEmpty()) {
+        } else if (mLastSearchedText.isEmpty() && !azuFavoritesOnly) { // Azu 相簿：只看最愛時走下面的篩選
             (currAdapter as MediaAdapter).updateMedia(mMedia)
             handleGridSpacing()
         } else {

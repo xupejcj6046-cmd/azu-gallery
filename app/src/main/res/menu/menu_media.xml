@@ -48,6 +48,12 @@
         android:showAsAction="never"
         android:title="@string/empty_and_disable_recycle_bin"
         app:showAsAction="never" />
+    <!-- Azu 相簿：只看這個資料夾裡加到最愛的 -->
+    <item
+        android:id="@+id/azu_favorites_only"
+        android:checkable="true"
+        android:title="@string/azu_favorites_only"
+        app:showAsAction="never" />
     <!-- Azu 相簿：看本模式 -->
     <item
         android:id="@+id/azu_read_as_book"

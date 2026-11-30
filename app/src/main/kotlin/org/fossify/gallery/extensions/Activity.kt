@@ -62,11 +62,12 @@ fun Activity.sharePaths(paths: ArrayList<String>) {
 }
 
 fun Activity.shareMediumPath(path: String) {
-    sharePath(path)
+    // Azu 相簿：分享照片時去掉位置資訊（設定可以關）
+    org.fossify.gallery.azu.AzuShareClean.prepare(this, arrayListOf(path)) { sharePath(it.first()) }
 }
 
 fun Activity.shareMediaPaths(paths: ArrayList<String>) {
-    sharePaths(paths)
+    org.fossify.gallery.azu.AzuShareClean.prepare(this, paths) { sharePaths(it) } // Azu 相簿
 }
 
 fun Activity.setAs(path: String) {

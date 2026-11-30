@@ -1,0 +1,158 @@
+package org.fossify.gallery.azu
+
+import android.app.Activity
+import androidx.exifinterface.media.ExifInterface
+import org.fossify.commons.extensions.toast
+import org.fossify.commons.helpers.ensureBackgroundThread
+import org.fossify.gallery.R
+import java.io.File
+
+/**
+ * Azu 相簿：分享照片時去掉位置資訊（拍照地點的經緯度）。
+ * - 不動原本的檔案：有位置資訊的照片先複製一份到 App 的暫存區，把位置拿掉，分享那一份。
+ * - 只拿掉位置（GPS 開頭的欄位），拍攝時間、相機型號、轉向都留著，畫質不變。
+ * - 只處理得了 JPG、PNG、WebP。其他格式（HEIC、RAW…）裡有位置的話去不掉，會照原樣分享並提醒。
+ * - 影片不處理（照原樣分享）。
+ */
+object AzuShareClean {
+    private const val DIR = "azu_share"
+    private const val KEEP_MS = 24L * 60 * 60 * 1000
+    private val WRITABLE = setOf("jpg", "jpeg", "png", "webp")
+    private val READABLE = WRITABLE + setOf("heic", "heif", "avif", "dng")
+
+    private val GPS_TAGS = listOf(
+        ExifInterface.TAG_GPS_VERSION_ID,
+        ExifInterface.TAG_GPS_LATITUDE_REF,
+        ExifInterface.TAG_GPS_LATITUDE,
+        ExifInterface.TAG_GPS_LONGITUDE_REF,
+        ExifInterface.TAG_GPS_LONGITUDE,
+        ExifInterface.TAG_GPS_ALTITUDE_REF,
+        ExifInterface.TAG_GPS_ALTITUDE,
+        ExifInterface.TAG_GPS_TIMESTAMP,
+        ExifInterface.TAG_GPS_SATELLITES,
+        ExifInterface.TAG_GPS_STATUS,
+        ExifInterface.TAG_GPS_MEASURE_MODE,
+        ExifInterface.TAG_GPS_DOP,
+        ExifInterface.TAG_GPS_SPEED_REF,
+        ExifInterface.TAG_GPS_SPEED,
+        ExifInterface.TAG_GPS_TRACK_REF,
+        ExifInterface.TAG_GPS_TRACK,
+        ExifInterface.TAG_GPS_IMG_DIRECTION_REF,
+        ExifInterface.TAG_GPS_IMG_DIRECTION,
+        ExifInterface.TAG_GPS_MAP_DATUM,
+        ExifInterface.TAG_GPS_DEST_LATITUDE_REF,
+        ExifInterface.TAG_GPS_DEST_LATITUDE,
+        ExifInterface.TAG_GPS_DEST_LONGITUDE_REF,
+        ExifInterface.TAG_GPS_DEST_LONGITUDE,
+        ExifInterface.TAG_GPS_DEST_BEARING_REF,
+        ExifInterface.TAG_GPS_DEST_BEARING,
+        ExifInterface.TAG_GPS_DEST_DISTANCE_REF,
+        ExifInterface.TAG_GPS_DEST_DISTANCE,
+        ExifInterface.TAG_GPS_PROCESSING_METHOD,
+        ExifInterface.TAG_GPS_AREA_INFORMATION,
+        ExifInterface.TAG_GPS_DATESTAMP,
+        ExifInterface.TAG_GPS_DIFFERENTIAL,
+        ExifInterface.TAG_GPS_H_POSITIONING_ERROR,
+    )
+
+    fun hasLocation(exif: ExifInterface) = GPS_TAGS.any { exif.hasAttribute(it) } || xmpHasLocation(exif)
+
+    /** 有些修圖軟體會把位置另外寫一份在 XMP 裡 */
+    private fun xmpHasLocation(exif: ExifInterface): Boolean {
+        val xmp = exif.getAttributeBytes(ExifInterface.TAG_XMP) ?: return false
+        val text = String(xmp, Charsets.ISO_8859_1)
+        return text.contains("GPSLatitude") || text.contains("GPSLongitude")
+    }
+
+    /**
+     * 準備要分享的檔案：設定有開的話，把有位置資訊的照片換成去掉位置的複本。
+     * callback 在畫面執行緒呼叫，拿到的清單順序、數量跟 paths 一樣。
+     */
+    fun prepare(activity: Activity, paths: ArrayList<String>, callback: (ArrayList<String>) -> Unit) {
+        if (!AzuPrefs.stripLocationOnShare(activity)) {
+            callback(paths)
+            return
+        }
+        ensureBackgroundThread {
+            val dir = File(activity.cacheDir, DIR)
+            cleanOld(dir)
+            var cleaned = 0
+            var failed = 0
+            val batch = File(dir, System.currentTimeMillis().toString())
+            val result = ArrayList<String>(paths.size)
+            paths.forEachIndexed { index, path ->
+                val copy = try {
+                    strip(path, File(batch, index.toString()))
+                } catch (e: Exception) {
+                    StripResult.Failed
+                }
+                when (copy) {
+                    is StripResult.Clean -> {
+                        cleaned++
+                        result.add(copy.path)
+                    }
+
+                    StripResult.Failed -> {
+                        failed++
+                        result.add(path)
+                    }
+
+                    StripResult.Nothing -> result.add(path)
+                }
+            }
+            activity.runOnUiThread {
+                if (activity.isDestroyed) return@runOnUiThread
+                if (failed > 0) {
+                    activity.toast(activity.getString(R.string.azu_share_location_failed, failed), android.widget.Toast.LENGTH_LONG)
+                } else if (cleaned > 0) {
+                    activity.toast(R.string.azu_share_location_removed)
+                }
+                callback(result)
+            }
+        }
+    }
+
+    private sealed class StripResult {
+        /** 沒有位置資訊，或不是照片：照原樣分享 */
+        object Nothing : StripResult()
+
+        /** 有位置資訊但拿不掉 */
+        object Failed : StripResult()
+
+        /** 已經做好去掉位置的複本 */
+        class Clean(val path: String) : StripResult()
+    }
+
+    private fun strip(path: String, folder: File): StripResult {
+        val source = File(path)
+        val extension = source.extension.lowercase()
+        if (extension !in READABLE || !source.isFile) return StripResult.Nothing
+        if (!hasLocation(ExifInterface(path))) return StripResult.Nothing
+        if (extension !in WRITABLE) return StripResult.Failed
+
+        // 每個檔案放在自己的資料夾裡，檔名才能跟原本一樣（收到的人看到的是原檔名）
+        folder.mkdirs()
+        val copy = File(folder, source.name)
+        source.copyTo(copy, overwrite = true)
+        val exif = ExifInterface(copy.path)
+        GPS_TAGS.forEach { exif.setAttribute(it, null) }
+        // XMP 裡也有位置的話，整段 XMP 拿掉（只影響分享出去的這份複本）
+        if (xmpHasLocation(exif)) exif.setAttribute(ExifInterface.TAG_XMP, null)
+        exif.saveAttributes()
+
+        // 存完再讀一次確認真的沒有了；還在的話這份不能用
+        if (hasLocation(ExifInterface(copy.path))) {
+            copy.delete()
+            return StripResult.Failed
+        }
+        return StripResult.Clean(copy.path)
+    }
+
+    /** 暫存的複本放一天就清掉（太早清的話，對方 App 可能還沒讀完） */
+    private fun cleanOld(dir: File) {
+        val now = System.currentTimeMillis()
+        dir.listFiles()?.forEach { batch ->
+            if (now - batch.lastModified() > KEEP_MS) batch.deleteRecursively()
+        }
+    }
+}
