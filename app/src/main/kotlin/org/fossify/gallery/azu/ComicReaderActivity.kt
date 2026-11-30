@@ -146,6 +146,10 @@ class ComicReaderActivity : SimpleActivity() {
     private var seeking = false
     private var lastPageToastAt = 0L
 
+    // 翻頁模式：預先載入的下一頁（翻過去時不用等解碼）
+    private var preloadTarget: Target<Drawable>? = null
+    private var preloadedPage = -1
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(binding.root)
@@ -357,6 +361,7 @@ class ComicReaderActivity : SimpleActivity() {
         // 「右翻左」時拖曳條也反過來（第 1 頁在右邊），跟翻頁方向一致
         binding.comicSeek.layoutDirection = if (!scrollMode && rightToLeft) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
         endReached = false
+        preloadedPage = -1 // 換模式、換方向後重新預載
         updatePageNumber()
     }
 
@@ -392,6 +397,30 @@ class ComicReaderActivity : SimpleActivity() {
         // 手指正在拖的時候不去動拖曳條（不然會跟手指搶）
         if (!seeking && binding.comicSeek.progress != currentPage) binding.comicSeek.progress = currentPage
         updateNextBook()
+        preloadNextPage()
+    }
+
+    /** 翻頁模式載入一頁的方式：載到螢幕的兩倍大（不超過原圖），放大時才不會糊。顯示和預先載入要用同一套，快取才對得上 */
+    private fun pageRequest(file: File) = resources.displayMetrics.let { metrics ->
+        Glide.with(this)
+            .load(file)
+            .override(metrics.widthPixels * 2, metrics.heightPixels * 2)
+            .downsample(DownsampleStrategy.CENTER_INSIDE)
+            .dontTransform()
+    }
+
+    /**
+     * 翻頁模式：先在背景把下一頁解好放著。原本是翻過去那一下才開始讀檔，大張的頁面會先看到黑畫面再跳出來。
+     * 只預載一頁（往後翻的那一頁）；前一頁剛看過，本來就還留在記憶體裡。拖曳跳頁時不預載。
+     */
+    private fun preloadNextPage() {
+        val next = currentPage + 1
+        if (scrollMode || seeking || isDestroyed || next == preloadedPage) return
+        preloadTarget?.let { Glide.with(this).clear(it) }
+        preloadTarget = null
+        preloadedPage = next
+        val file = pages.getOrNull(next) ?: return
+        preloadTarget = pageRequest(file).preload()
     }
 
     private fun goToPage(page: Int) {
@@ -685,14 +714,7 @@ class ComicReaderActivity : SimpleActivity() {
                 image.adjustViewBounds = false
                 image.minimumHeight = 0
                 image.scaleType = ImageView.ScaleType.FIT_CENTER
-                // 載入到螢幕的兩倍大（不超過原圖），放大時才不會糊
-                val metrics = resources.displayMetrics
-                Glide.with(image)
-                    .load(file)
-                    .override(metrics.widthPixels * 2, metrics.heightPixels * 2)
-                    .downsample(DownsampleStrategy.CENTER_INSIDE)
-                    .dontTransform()
-                    .into(image)
+                pageRequest(file).into(image)
             }
         }
 

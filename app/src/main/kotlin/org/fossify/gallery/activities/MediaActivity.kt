@@ -847,6 +847,8 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
         }
 
         layoutManager.spanCount = config.mediaColumnCnt
+        // Azu 相簿：捲出畫面的格子多留兩排不回收（預設只留 2 格），小幅來回捲動時不用重新綁定、重新載入縮圖
+        binding.mediaGrid.setItemViewCacheSize((config.mediaColumnCnt * 2).coerceIn(4, 16))
         val adapter = getMediaAdapter()
         layoutManager.spanSizeLookup = object : GridLayoutManager.SpanSizeLookup() {
             override fun getSpanSize(position: Int): Int {

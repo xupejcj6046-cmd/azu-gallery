@@ -59,6 +59,14 @@ open class SimpleActivity : BaseSimpleActivity() {
 
     override fun getAppLauncherName() = getString(R.string.app_launcher_name)
 
+    // Azu 相簿：要求螢幕最高的更新率（影片播放畫面交給播放器自己跟系統協調）
+    override fun onResume() {
+        super.onResume()
+        if (this !is VideoPlayerActivity && this !is VideoActivity) {
+            org.fossify.gallery.azu.AzuRefreshRate.apply(this)
+        }
+    }
+
     override fun getRepositoryName() = "Gallery"
 
     protected fun checkNotchSupport() {

@@ -60,6 +60,7 @@ class SettingsActivity : SimpleActivity() {
         setupLanguage()
         setupAzuUpdateCheck()
         setupAzuShareLocation()
+        setupAzuRefreshRate()
         setupChangeDateTimeFormat()
         setupFileLoadingPriority()
         setupManageIncludedFolders()
@@ -164,6 +165,16 @@ class SettingsActivity : SimpleActivity() {
             binding.settingsUseEnglish.toggle()
             config.useEnglish = binding.settingsUseEnglish.isChecked
             exitProcess(0)
+        }
+    }
+
+    // Azu 相簿：畫面用螢幕最高的更新率
+    private fun setupAzuRefreshRate() {
+        binding.azuSettingsRefreshRate.isChecked = org.fossify.gallery.azu.AzuPrefs.highRefreshRate(this)
+        binding.azuSettingsRefreshRateHolder.setOnClickListener {
+            binding.azuSettingsRefreshRate.toggle()
+            org.fossify.gallery.azu.AzuPrefs.setHighRefreshRate(this, binding.azuSettingsRefreshRate.isChecked)
+            org.fossify.gallery.azu.AzuRefreshRate.apply(this)
         }
     }
 
