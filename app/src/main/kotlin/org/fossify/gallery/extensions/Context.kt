@@ -1038,6 +1038,11 @@ fun Context.updateDBMediaPath(oldPath: String, newPath: String) {
         favoritesDB.updateFavorite(newFilename, newPath, newParentPath, oldPath)
     } catch (ignored: Exception) {
     }
+    // Azu 相簿：標籤也跟著新路徑走
+    try {
+        org.fossify.gallery.azu.AzuTags.move(this, oldPath, newPath)
+    } catch (ignored: Exception) {
+    }
 }
 
 fun Context.updateDBDirectory(directory: Directory) {

@@ -324,6 +324,7 @@ class ViewPagerActivity : BaseViewerActivity(), ViewPager.OnPageChangeListener, 
                     currentMedium.isFavorite && visibleBottomActions and BOTTOM_ACTION_TOGGLE_FAVORITE == 0 && !currentMedium.getIsInRecycleBin()
 
                 findItem(R.id.menu_restore_file).isVisible = currentMedium.path.startsWith(recycleBinPath)
+                findItem(R.id.menu_azu_tags).isVisible = !currentMedium.getIsInRecycleBin() // Azu 相簿
                 // Azu 相簿：動態相片多一顆「播放」。還沒查過的先不顯示，背景查完再更新一次
                 val motionPath = currentMedium.path
                 val isMotion = org.fossify.gallery.azu.AzuMotionPhoto.known(motionPath)
@@ -398,6 +399,7 @@ class ViewPagerActivity : BaseViewerActivity(), ViewPager.OnPageChangeListener, 
                 R.id.menu_copy_to_clipboard -> copyImageToClipboard()
                 R.id.menu_azu_revert -> azuRevertOriginal()
                 R.id.menu_azu_motion -> azuPlayMotionPhoto() // Azu 相簿
+                R.id.menu_azu_tags -> org.fossify.gallery.azu.AzuTags.showEditDialog(this, listOf(getCurrentPath())) // Azu 相簿
                 else -> return@setOnMenuItemClickListener false
             }
             return@setOnMenuItemClickListener true

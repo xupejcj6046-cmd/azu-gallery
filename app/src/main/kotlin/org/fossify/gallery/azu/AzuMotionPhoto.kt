@@ -132,10 +132,13 @@ object AzuMotionPhoto {
             val dir = File(context.cacheDir, DIR)
             dir.mkdirs()
             val now = System.currentTimeMillis()
-            dir.listFiles()?.forEach { if (now - it.lastModified() > KEEP_MS) it.delete() }
+            dir.listFiles()?.forEach { if (now - it.lastModified() > KEEP_MS) it.deleteRecursively() }
 
+            // 每張照片一個資料夾，檔名才能跟照片一樣（播放器標題顯示的是檔名）
             val length = source.length() - offset
-            val target = File(dir, "${source.nameWithoutExtension}_${source.length()}_${source.lastModified()}.mp4")
+            val folder = File(dir, "${source.length()}_${source.lastModified()}_${source.path.hashCode()}")
+            folder.mkdirs()
+            val target = File(folder, "${source.nameWithoutExtension}.mp4")
             if (target.length() != length) {
                 RandomAccessFile(source, "r").use { raf ->
                     raf.seek(offset)
@@ -152,6 +155,7 @@ object AzuMotionPhoto {
                 }
             }
             target.setLastModified(now)
+            folder.setLastModified(now)
             if (target.length() == length) target else null
         } catch (e: Exception) {
             null

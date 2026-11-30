@@ -358,6 +358,7 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
             findItem(R.id.create_new_folder).isVisible =
                 !mShowAll && mPath != RECYCLE_BIN && mPath != FAVORITES
             findItem(R.id.open_recycle_bin).isVisible = config.useRecycleBin && mPath != RECYCLE_BIN
+            findItem(R.id.azu_tags).isVisible = mShowAll // Azu 相簿
             findItem(R.id.azu_favorites_only).apply { // Azu 相簿
                 isVisible = mPath != RECYCLE_BIN && mPath != FAVORITES
                 isChecked = azuFavoritesOnly
@@ -403,6 +404,7 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
                 R.id.open_recycle_bin -> openRecycleBin()
                 R.id.azu_read_as_book -> openComicReader(mPath) // Azu 相簿
                 R.id.azu_favorites_only -> azuToggleFavoritesOnly(menuItem) // Azu 相簿
+                R.id.azu_tags -> org.fossify.gallery.azu.AzuTags.showBrowseDialog(this) // Azu 相簿
                 R.id.temporarily_show_hidden -> tryToggleTemporarilyShowHidden()
                 R.id.stop_showing_hidden -> tryToggleTemporarilyShowHidden()
                 R.id.column_count -> changeColumnCount()

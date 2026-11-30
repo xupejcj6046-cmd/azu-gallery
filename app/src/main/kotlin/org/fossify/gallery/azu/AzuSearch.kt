@@ -56,6 +56,11 @@ object AzuSearch {
     }
 
     private fun special(context: Context, word: String, now: Long): ((Medium) -> Boolean)? {
+        // 「#標籤」：有這個標籤的（要整個一樣）
+        if (word.length > 1 && (word[0] == '#' || word[0] == '＃')) {
+            val tag = word.substring(1)
+            return { m -> AzuTags.hasTag(context, m.path, tag) }
+        }
         when (word) {
             in VIDEO -> return { it.isVideo() }
             in IMAGE -> return { it.isImage() || it.isPortrait() || it.isRaw() }
@@ -81,6 +86,8 @@ object AzuSearch {
                 c.get(Calendar.MONTH) + 1 == monthDay.first && (monthDay.second == 0 || c.get(Calendar.DAY_OF_MONTH) == monthDay.second)
             }
         }
+        // 其他的詞：標籤名稱裡有這個詞也算（完全沒用過標籤就不用查）
+        if (!AzuTags.isEmpty(context)) return { m -> AzuTags.anyTagContains(context, m.path, word) }
         return null
     }
 

@@ -85,7 +85,7 @@
     <string name="azu_save_to_gallery">存到相簿（另存一張）</string>
     <string name="azu_save_to_gallery_and_share">存到相簿並分享</string>
     <string name="azu_whats_new_title">已更新到 %s</string>
-    <string name="azu_whats_new_text">• 看本模式下面多了拖曳條：可以直接拖到想看的那一頁\n• 看本模式左下角「⋮」：可以打開「用音量鍵翻頁」、關掉「螢幕保持恆亮」（看本時螢幕現在預設不會自己變暗）\n• 看到最後一頁會出現「下一本」：點一下接著看同一層的下一個資料夾；「⋮」裡也可以選上一本、下一本\n• 從相簿點進照片、左右滑了很多張再返回，相簿會捲到剛剛看的那一張</string>
+    <string name="azu_whats_new_text">• 看本模式：下面多了拖曳條可以直接跳頁；左下角「⋮」可以開「用音量鍵翻頁」、關「螢幕保持恆亮」；看到最後一頁可以接著看下一本\n• 從相簿點進照片、滑了很多張再返回，相簿會停在剛看的那張\n• 分享照片時自動去掉位置資訊（原本的照片不動；可以在設定關掉）\n• 標籤：照片選單裡的「標籤」可以加，長按多選可以一次加；搜尋時打標籤名稱或「#標籤」就找得到；主畫面選單的「標籤」可以看全部\n• 資料夾選單多了「只看最愛」\n• 動態相片（照片裡附一小段影片的那種）上面會多一顆播放鍵\n• 回收桶保留天數可以在設定裡改（7～90 天，或不自動清除）</string>
     <string name="azu_got_it">知道了</string>
     <string name="azu_update_title">有新版可以下載</string>
     <string name="azu_update_message">Azu 相簿有新版 %1$s（你目前是 %2$s）。\n\n按「下載」會用瀏覽器下載安裝檔，下載完在手機上開啟就會更新，資料和設定都會留著。</string>
@@ -100,6 +100,14 @@
     <string name="azu_bin_days">回收桶保留天數</string>
     <string name="azu_bin_days_value">%d 天後自動清除</string>
     <string name="azu_bin_days_never">不自動清除</string>
+    <string name="azu_tags">標籤</string>
+    <string name="azu_tags_title_many">標籤（%d 個檔案）</string>
+    <string name="azu_tags_new_hint">新增標籤（可用空白隔開）</string>
+    <string name="azu_tags_none_yet">還沒有標籤。在上面打字新增。</string>
+    <string name="azu_tags_item">%1$s（%2$d）</string>
+    <string name="azu_tags_item_partial">%1$s（%2$d）－選到的有 %3$d／%4$d 個</string>
+    <string name="azu_tags_saved">標籤已更新</string>
+    <string name="azu_tags_browse_empty">還沒有標籤。打開一張照片，在選單裡選「標籤」就可以加；也可以長按多選後一次加。</string>
     <string name="azu_motion_play">播放動態相片</string>
     <string name="azu_motion_failed">這張動態相片的影片讀不出來</string>
     <string name="azu_favorites_only">只看最愛</string>

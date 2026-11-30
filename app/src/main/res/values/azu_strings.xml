@@ -87,7 +87,7 @@
     <string name="azu_save_to_gallery">Save to gallery (as a new photo)</string>
     <string name="azu_save_to_gallery_and_share">Save to gallery and share</string>
     <string name="azu_whats_new_title">Updated to %s</string>
-    <string name="azu_whats_new_text">• Book mode has a slider at the bottom: drag to jump straight to a page\n• Book mode “⋮” (bottom left): turn pages with the volume keys, keep the screen on (now on by default)\n• On the last page a “Next” button opens the next folder at the same level; “⋮” also offers previous / next\n• After swiping through many photos, going back scrolls the album to the photo you were viewing</string>
+    <string name="azu_whats_new_text">• Book mode: a slider at the bottom to jump to any page; “⋮” (bottom left) for volume-key page turning and keep-screen-on; a “Next” button on the last page\n• After swiping through many photos, going back scrolls the album to the photo you were viewing\n• Location is removed from photos when you share them (the original is untouched; can be turned off in Settings)\n• Tags: add them from a photo’s menu or to several selected items at once; search by tag name or “#tag”; “Tags” in the main menu lists them all\n• “Favorites only” in the folder menu\n• Motion photos get a play button\n• Recycle bin retention can be changed in Settings (7–90 days, or never)</string>
     <string name="azu_got_it">Got it</string>
     <string name="azu_update_title">New version available</string>
     <string name="azu_update_message">Azu Gallery %1$s is available (you have %2$s).\n\nTap "Download" to download the installer in your browser, then open it to update. Your data and settings are kept.</string>
@@ -102,6 +102,14 @@
     <string name="azu_bin_days">Keep items in the recycle bin for</string>
     <string name="azu_bin_days_value">%d days, then delete</string>
     <string name="azu_bin_days_never">Never delete automatically</string>
+    <string name="azu_tags">Tags</string>
+    <string name="azu_tags_title_many">Tags (%d files)</string>
+    <string name="azu_tags_new_hint">New tags (space-separated)</string>
+    <string name="azu_tags_none_yet">No tags yet. Type above to add one.</string>
+    <string name="azu_tags_item">%1$s (%2$d)</string>
+    <string name="azu_tags_item_partial">%1$s (%2$d) – on %3$d of %4$d selected</string>
+    <string name="azu_tags_saved">Tags updated</string>
+    <string name="azu_tags_browse_empty">No tags yet. Open a photo and choose “Tags” in the menu, or long-press to select several and tag them together.</string>
     <string name="azu_motion_play">Play motion photo</string>
     <string name="azu_motion_failed">Could not read the video in this motion photo</string>
     <string name="azu_favorites_only">Favorites only</string>

@@ -55,6 +55,11 @@
         android:icon="@drawable/ic_unhide_vector"
         android:title="@string/unhide"
         app:showAsAction="ifRoom" />
+    <!-- Azu 相簿：標籤 -->
+    <item
+        android:id="@+id/menu_azu_tags"
+        android:title="@string/azu_tags"
+        app:showAsAction="never" />
     <!-- Azu 相簿：動態相片（照片裡附的那一小段影片） -->
     <item
         android:id="@+id/menu_azu_motion"

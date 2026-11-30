@@ -88,6 +88,12 @@
         android:showAsAction="never"
         android:title="@string/azu_collage"
         app:showAsAction="never" />
+    <!-- Azu 相簿：標籤 -->
+    <item
+        android:id="@+id/cab_azu_tags"
+        android:showAsAction="never"
+        android:title="@string/azu_tags"
+        app:showAsAction="never" />
     <item
         android:id="@+id/cab_resize"
         android:showAsAction="never"

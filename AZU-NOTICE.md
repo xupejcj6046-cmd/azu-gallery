@@ -57,6 +57,11 @@ Azu 相簿是 [Fossify Gallery](https://github.com/FossifyOrg/Gallery) 的修改
 | `commons/…/activities/BaseSimpleActivity.kt` | 不允許通知也能複製、搬移（原本會被擋下來） |
 | `azu/ComicReaderActivity.kt`、`layout/azu_activity_comic_reader.xml`、`drawable/azu_comic_pill.xml`（新增） | 看本模式下方工具列：拖曳跳頁（「右翻左」時方向相反）、「⋮」選單（音量鍵翻頁、螢幕保持恆亮、上一本／下一本）；看到最後一頁顯示「下一本」；工具列讓開系統手勢區 |
 | `azu/AzuLastViewed.kt`（新增）、`activities/ViewPagerActivity.kt`、`activities/MediaActivity.kt` | 從看圖頁返回相簿時，捲到最後看的那一張（還在畫面上就不動） |
+| `azu/AzuShareClean.kt`、`azu/AzuPrefs.kt`（新增）、`extensions/Activity.kt`、`activities/SettingsActivity.kt`、`layout/activity_settings.xml`、`PRIVACY.md` | 分享照片時先去掉位置資訊（分享的是暫存的複本，原檔不動；設定可以關） |
+| `activities/MediaActivity.kt`、`menu/menu_media.xml` | 資料夾選單「只看最愛」 |
+| `azu/AzuPrefs.kt`、`activities/MainActivity.kt`、`azu/AzuOriginals.kt`、`activities/SettingsActivity.kt`、`layout/activity_settings.xml` | 回收桶保留天數可以改（原本固定 30 天）；編輯時保留的原圖跟著同樣的天數（最少 30 天） |
+| `azu/AzuMotionPhoto.kt`（新增）、`activities/ViewPagerActivity.kt`、`menu/menu_viewpager.xml` | 動態相片：認出 JPG 後面接的影片，看圖頁多一顆播放鍵（影片另存暫存檔用內建播放器開） |
+| `azu/AzuTags.kt`（新增）、`azu/AzuSearch.kt`、`extensions/Context.kt`（`updateDBMediaPath`）、`activities/SearchActivity.kt`、`activities/MainActivity.kt`、`activities/MediaActivity.kt`、`activities/ViewPagerActivity.kt`、`adapters/MediaAdapter.kt`、`menu/*.xml`、`PRIVACY.md` | 標籤：加／拿掉的對話框、所有標籤的清單、搜尋可以用標籤找；改名、搬移時標籤跟著走 |
 | `.github/dependabot.yml`（刪除） | 避免自動開一堆更新請求 |
 
 ## 怎麼編譯

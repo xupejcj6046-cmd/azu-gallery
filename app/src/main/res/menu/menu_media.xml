@@ -48,6 +48,11 @@
         android:showAsAction="never"
         android:title="@string/empty_and_disable_recycle_bin"
         app:showAsAction="never" />
+    <!-- Azu 相簿：所有標籤（只在「顯示全部」當主畫面時出現） -->
+    <item
+        android:id="@+id/azu_tags"
+        android:title="@string/azu_tags"
+        app:showAsAction="never" />
     <!-- Azu 相簿：只看這個資料夾裡加到最愛的 -->
     <item
         android:id="@+id/azu_favorites_only"

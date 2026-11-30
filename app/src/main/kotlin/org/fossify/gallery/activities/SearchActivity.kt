@@ -42,7 +42,16 @@ class SearchActivity : SimpleActivity(), MediaOperationsListener {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(binding.root)
+        // Azu 相簿：從標籤清單點進來時，直接搜尋那個標籤，不跳鍵盤
+        val azuQuery = intent.getStringExtra(org.fossify.gallery.azu.AzuTags.EXTRA_QUERY).orEmpty()
+        if (azuQuery.isNotEmpty()) {
+            window.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN)
+        }
         setupOptionsMenu()
+        if (azuQuery.isNotEmpty()) {
+            binding.searchMenu.binding.topToolbarSearch.setText(azuQuery)
+            binding.searchMenu.binding.topToolbarSearch.setSelection(azuQuery.length)
+        }
         setupEdgeToEdge(
             padTopSystem = listOf(binding.searchMenu),
             padBottomImeAndSystem = listOf(binding.searchGrid)
@@ -137,6 +146,8 @@ class SearchActivity : SimpleActivity(), MediaOperationsListener {
             }
             setupLayoutManager()
             handleGridSpacing(mAllMedia)
+            // Azu 相簿：清單載入前就已經有搜尋字（帶著標籤打開）的話，載入後套用一次
+            if (mLastSearchedText.isNotEmpty()) textChanged(mLastSearchedText)
         } else if (mLastSearchedText.isEmpty()) {
             (currAdapter as MediaAdapter).updateMedia(mAllMedia)
             handleGridSpacing(mAllMedia)

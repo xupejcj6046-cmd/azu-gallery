@@ -68,6 +68,11 @@
         android:icon="@drawable/ic_column_count_vector"
         android:title="@string/column_count"
         app:showAsAction="ifRoom" />
+    <!-- Azu 相簿：所有標籤 -->
+    <item
+        android:id="@+id/azu_tags"
+        android:title="@string/azu_tags"
+        app:showAsAction="never" />
     <item
         android:id="@+id/settings"
         android:icon="@drawable/ic_settings_cog_vector"
