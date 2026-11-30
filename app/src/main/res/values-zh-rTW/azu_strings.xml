@@ -87,7 +87,7 @@
     <string name="azu_save_to_gallery">存到相簿（另存一張）</string>
     <string name="azu_save_to_gallery_and_share">存到相簿並分享</string>
     <string name="azu_whats_new_title">已更新到 %s</string>
-    <string name="azu_whats_new_text">• 修正會弄丟照片的問題：用同一個格式連續「批次重新命名」時，有的照片會直接不見。現在不會了，檔名已經符合格式的也不會再被改\n• 修正：回收桶和別的資料夾一起選再按刪除時，剛丟進回收桶的照片可能跟著被永久刪除。現在一起選時不會清空回收桶（要清空請單獨選回收桶）\n• 比較窄的螢幕、或把手機的顯示大小／字體調大時：畫圖工具一排放得下，看本模式的標題不會被擠到看不見\n• 手機沒有選擇資料夾用的系統程式時，會說明要怎麼處理</string>
+    <string name="azu_whats_new_text">• 修正會弄丟照片的問題：用同一個格式連續「批次重新命名」時，有的照片會直接不見。現在不會了，檔名已經符合格式的也不會再被改\n• 修正：回收桶和別的資料夾一起選再按刪除時，剛丟進回收桶的照片可能跟著被永久刪除。現在一起選時不會清空回收桶（要清空請單獨選回收桶）\n• 修正：資料夾改名後，裡面照片的「我的最愛」會全部掉。現在最愛、標籤、看本看到第幾頁都會跟著\n• 比較窄的螢幕、或把手機的顯示大小／字體調大時：畫圖工具一排放得下，看本模式的標題不會被擠到看不見\n• 手機沒有選擇資料夾用的系統程式時，會說明要怎麼處理</string>
     <string name="azu_got_it">知道了</string>
     <string name="azu_update_title">有新版可以下載</string>
     <string name="azu_update_message">Azu 相簿有新版 %1$s（你目前是 %2$s）。\n\n按「下載」會用瀏覽器下載安裝檔，下載完在手機上開啟就會更新，資料和設定都會留著。</string>
@@ -97,6 +97,7 @@
     <string name="azu_update_disabled_toast">之後不會再提示新版，可以在「設定」重新打開</string>
     <string name="azu_update_check_setting">有新版時提示我</string>
     <string name="azu_share_location_setting">分享照片時去掉位置資訊</string>
+    <string name="azu_share_preparing">正在準備要分享的檔案…</string>
     <string name="azu_share_location_removed">已去掉位置資訊（原本的照片沒有動）</string>
     <string name="azu_share_location_failed">有 %d 張的位置資訊去不掉（格式不支援），會照原樣分享</string>
     <string name="azu_bin_days">回收桶保留天數</string>

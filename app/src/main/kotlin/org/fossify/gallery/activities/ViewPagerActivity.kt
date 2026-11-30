@@ -1599,6 +1599,7 @@ class ViewPagerActivity : BaseViewerActivity(), ViewPager.OnPageChangeListener, 
                 if (isDestroyed) return@runOnUiThread
                 if (video == null) {
                     toast(R.string.azu_motion_failed)
+                    refreshMenuItems() // 例如照片被編輯過、影片已經不在了：把播放鍵收起來
                 } else {
                     launchGesturePlayer(video.path)
                 }

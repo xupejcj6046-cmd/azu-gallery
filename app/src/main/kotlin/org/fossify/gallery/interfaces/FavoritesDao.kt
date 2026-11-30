@@ -28,4 +28,8 @@ interface FavoritesDao {
 
     @Query("DELETE FROM favorites")
     fun clearFavorites()
+
+    // Azu 相簿：某個資料夾底下（prefix 是「資料夾路徑/」）的最愛，資料夾改名時用
+    @Query("SELECT full_path FROM favorites WHERE substr(full_path, 1, length(:prefix)) = :prefix")
+    fun getFavoritePathsUnder(prefix: String): List<String>
 }

@@ -17,6 +17,8 @@ import java.io.File
 object AzuShareClean {
     private const val DIR = "azu_share"
     private const val KEEP_MS = 24L * 60 * 60 * 1000
+    private const val MAX_CACHE_BYTES = 300L * 1024 * 1024
+    private const val NOTICE_FROM = 8
     private val WRITABLE = setOf("jpg", "jpeg", "png", "webp")
     private val READABLE = WRITABLE + setOf("heic", "heif", "avif", "dng")
 
@@ -73,6 +75,8 @@ object AzuShareClean {
             callback(paths)
             return
         }
+        // 一次分享很多張時要花一點時間（每張有位置的都要複製一份），先說一聲，不然看起來像沒反應
+        if (paths.size >= NOTICE_FROM) activity.toast(R.string.azu_share_preparing)
         ensureBackgroundThread {
             val dir = File(activity.cacheDir, DIR)
             cleanOld(dir)
@@ -148,11 +152,23 @@ object AzuShareClean {
         return StripResult.Clean(copy.path)
     }
 
-    /** 暫存的複本放一天就清掉（太早清的話，對方 App 可能還沒讀完） */
+    /**
+     * 暫存的複本放一天就清掉（太早清的話，對方 App 可能還沒讀完）。
+     * 另外總量超過 300 MB 時，從最舊的那一批開始清，免得一天內分享很多次把空間佔滿。
+     */
     private fun cleanOld(dir: File) {
         val now = System.currentTimeMillis()
-        dir.listFiles()?.forEach { batch ->
-            if (now - batch.lastModified() > KEEP_MS) batch.deleteRecursively()
+        val batches = dir.listFiles()?.toMutableList() ?: return
+        batches.filter { now - it.lastModified() > KEEP_MS }.forEach {
+            it.deleteRecursively()
+            batches.remove(it)
+        }
+        val sizes = batches.associateWith { batch -> batch.walkTopDown().filter { it.isFile }.sumOf { it.length() } }
+        var total = sizes.values.sum()
+        for (batch in batches.sortedBy { it.lastModified() }) {
+            if (total <= MAX_CACHE_BYTES) break
+            batch.deleteRecursively()
+            total -= sizes[batch] ?: 0L
         }
     }
 }

@@ -334,6 +334,8 @@ class DirectoryAdapter(
                             ensureBackgroundThread {
                                 try {
                                     activity.directoryDB.updateDirectoryAfterRename(firstDir.tmb, firstDir.name, firstDir.path, sourcePath)
+                                    // Azu 相簿：裡面照片的最愛、標籤、看本進度接到新路徑（要在重新掃描之前）
+                                    org.fossify.gallery.azu.azuFolderRenamed(activity.applicationContext, sourcePath, firstDir.path)
                                     listener?.refreshItems()
                                 } catch (e: Exception) {
                                     activity.showErrorToast(e)

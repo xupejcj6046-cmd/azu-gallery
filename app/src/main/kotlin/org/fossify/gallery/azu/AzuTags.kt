@@ -112,6 +112,22 @@ object AzuTags {
         prefs(context).edit().remove(oldPath).putString(newPath, tags.joinToString(SEPARATOR)).apply()
     }
 
+    /** 資料夾改名：底下所有檔案的標籤跟著走 */
+    fun moveFolder(context: Context, oldDir: String, newDir: String) = synchronized(lock) {
+        val prefix = "$oldDir/"
+        val map = map(context)
+        val moved = map.keys.filter { it.startsWith(prefix) }
+        if (moved.isEmpty()) return@synchronized
+        val editor = prefs(context).edit()
+        moved.forEach { oldPath ->
+            val tags = map.remove(oldPath) ?: return@forEach
+            val newPath = "$newDir/${oldPath.substring(prefix.length)}"
+            map[newPath] = tags
+            editor.remove(oldPath).putString(newPath, tags.joinToString(SEPARATOR))
+        }
+        editor.apply()
+    }
+
     // ---- 畫面 ----
 
     private fun dp(context: Context, value: Int) = (value * context.resources.displayMetrics.density).roundToInt()

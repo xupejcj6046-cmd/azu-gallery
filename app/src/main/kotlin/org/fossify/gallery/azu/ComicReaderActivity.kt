@@ -80,6 +80,31 @@ class ComicReaderActivity : SimpleActivity() {
         private fun isPage(file: File) =
             file.isFile && !file.name.startsWith('.') && file.extension.lowercase() in IMAGE_EXTENSIONS
 
+        /** 資料夾改名：這個資料夾（和底下的資料夾）記的頁數、模式、方向跟著走 */
+        fun moveFolderPrefs(context: Context, oldDir: String, newDir: String) {
+            val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            val editor = prefs.edit()
+            var changed = false
+            for ((key, value) in prefs.all) {
+                for (kind in listOf("page:", "pos:", "mode:", "rtl:")) {
+                    val head = kind + oldDir
+                    if (!key.startsWith(head)) continue
+                    val rest = key.substring(head.length)
+                    if (rest.isNotEmpty() && !rest.startsWith("/")) continue
+                    val newKey = kind + newDir + rest
+                    when (value) {
+                        is Int -> editor.putInt(newKey, value)
+                        is Float -> editor.putFloat(newKey, value)
+                        is Boolean -> editor.putBoolean(newKey, value)
+                        else -> continue
+                    }
+                    editor.remove(key)
+                    changed = true
+                }
+            }
+            if (changed) editor.apply()
+        }
+
         fun listPages(folder: String): List<File> =
             File(folder).listFiles()
                 ?.filter { isPage(it) }

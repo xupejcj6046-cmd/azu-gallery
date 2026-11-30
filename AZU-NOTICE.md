@@ -66,6 +66,8 @@ Azu 相簿是 [Fossify Gallery](https://github.com/FossifyOrg/Gallery) 的修改
 | `adapters/DirectoryAdapter.kt` | 回收桶跟別的資料夾一起選再刪除時，不清空回收桶（原本剛丟進去的可能跟著被永久刪除） |
 | `res/values/azu_dimens.xml`、`res/values-w360dp/azu_dimens.xml`（新增）、`res/values/azu_styles.xml`、`azu/ComicReaderActivity.kt` | 畫面不到 360dp 寬時畫圖工具縮小；畫面窄或字體調大時，看本模式的「模式：翻頁」縮成「翻頁」 |
 | `app/src/foss/res/values-zh-rTW/azu_zh_tw_fixes.xml` | 手機沒有選擇資料夾用的系統程式時的提示，補上該怎麼做 |
+| `azu/AzuFolderRename.kt`（新增）、`adapters/DirectoryAdapter.kt`、`interfaces/FavoritesDao.kt`、`azu/AzuTags.kt`、`azu/ComicReaderActivity.kt` | 資料夾改名後，裡面照片的「我的最愛」、標籤、看本看到第幾頁接到新路徑（原本最愛會全部掉） |
+| `azu/AzuShareClean.kt`、`azu/AzuMotionPhoto.kt`、`activities/ViewPagerActivity.kt` | 一次分享很多張時先提示「正在準備」；分享用的暫存複本總量超過 300 MB 從最舊的清；動態相片讀不出影片時收起播放鍵 |
 | `.github/dependabot.yml`（刪除） | 避免自動開一堆更新請求 |
 
 ## 怎麼編譯

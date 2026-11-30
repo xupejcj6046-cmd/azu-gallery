@@ -18,7 +18,7 @@ import java.util.concurrent.ConcurrentHashMap
 object AzuMotionPhoto {
     private const val DIR = "azu_motion"
     private const val KEEP_MS = 24L * 60 * 60 * 1000
-    private const val MAX_SCAN_BYTES = 80L * 1024 * 1024
+    private const val MAX_SCAN_BYTES = 48L * 1024 * 1024
     private const val SKIP_HEAD = 1024
     private val NEXT_BOXES = setOf("moov", "mdat", "free", "skip", "wide", "uuid", "moof", "meta")
 

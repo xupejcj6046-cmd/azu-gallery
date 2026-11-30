@@ -89,7 +89,7 @@
     <string name="azu_save_to_gallery">Save to gallery (as a new photo)</string>
     <string name="azu_save_to_gallery_and_share">Save to gallery and share</string>
     <string name="azu_whats_new_title">Updated to %s</string>
-    <string name="azu_whats_new_text">• Fixed a bug that could lose photos: batch-renaming with the same pattern several times in a row could make a photo disappear. Files that already match the pattern are now left alone\n• Fixed: deleting the recycle bin together with other folders could permanently delete the items just moved to the bin. The bin is no longer emptied in that case (select it on its own to empty it)\n• Narrow screens, or large display size / font size: the drawing tools fit on one row and the book title is no longer squeezed out\n• A clearer message when the phone has no system folder picker</string>
+    <string name="azu_whats_new_text">• Fixed a bug that could lose photos: batch-renaming with the same pattern several times in a row could make a photo disappear. Files that already match the pattern are now left alone\n• Fixed: deleting the recycle bin together with other folders could permanently delete the items just moved to the bin. The bin is no longer emptied in that case (select it on its own to empty it)\n• Fixed: renaming a folder dropped the favorites inside it. Favorites, tags and book-mode progress now follow the folder\n• Narrow screens, or large display size / font size: the drawing tools fit on one row and the book title is no longer squeezed out\n• A clearer message when the phone has no system folder picker</string>
     <string name="azu_got_it">Got it</string>
     <string name="azu_update_title">New version available</string>
     <string name="azu_update_message">Azu Gallery %1$s is available (you have %2$s).\n\nTap "Download" to download the installer in your browser, then open it to update. Your data and settings are kept.</string>
@@ -99,6 +99,7 @@
     <string name="azu_update_disabled_toast">New version reminders are off. You can turn them on again in Settings.</string>
     <string name="azu_update_check_setting">Tell me about new versions</string>
     <string name="azu_share_location_setting">Remove location when sharing photos</string>
+    <string name="azu_share_preparing">Preparing files to share…</string>
     <string name="azu_share_location_removed">Location removed (the original photo is untouched)</string>
     <string name="azu_share_location_failed">Could not remove the location from %d item(s) (unsupported format); sharing as is</string>
     <string name="azu_bin_days">Keep items in the recycle bin for</string>
