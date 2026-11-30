@@ -263,6 +263,10 @@ class ViewPagerActivity : BaseViewerActivity(), ViewPager.OnPageChangeListener, 
 
     override fun onPause() {
         super.onPause()
+        // Azu 相簿：記下最後看的那一張，返回相簿時捲到它
+        if (intent.getBooleanExtra(IS_FROM_GALLERY, false)) {
+            org.fossify.gallery.azu.AzuLastViewed.set(getCurrentPath())
+        }
         stopSlideshow(showHint = !isFinishing)
     }
 

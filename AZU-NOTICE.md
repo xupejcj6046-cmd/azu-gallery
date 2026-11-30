@@ -55,6 +55,8 @@ Azu 相簿是 [Fossify Gallery](https://github.com/FossifyOrg/Gallery) 的修改
 | `res/values/azu_styles.xml`、`res/layout/azu_editor_adjust_actions.xml` | 畫圖工具和「調整」選項縮窄，360dp 寬的手機一排放得下 |
 | `commons/…/asynctasks/CopyMoveTask.kt`、`commons/…/extensions/Activity-sdk30.kt`、`commons/…/extensions/Context-storage.kt`（`azuNewFileOutputStreamSync`）、`extensions/Activity.kt` | 複製、搬移、從回收桶還原：先關檔再把日期改回原本的；Android 11 以上只給「僅媒體」權限時，新檔先直接建立（這樣才有權改日期），不行再走原本的方式 |
 | `commons/…/activities/BaseSimpleActivity.kt` | 不允許通知也能複製、搬移（原本會被擋下來） |
+| `azu/ComicReaderActivity.kt`、`layout/azu_activity_comic_reader.xml`、`drawable/azu_comic_pill.xml`（新增） | 看本模式下方工具列：拖曳跳頁（「右翻左」時方向相反）、「⋮」選單（音量鍵翻頁、螢幕保持恆亮、上一本／下一本）；看到最後一頁顯示「下一本」；工具列讓開系統手勢區 |
+| `azu/AzuLastViewed.kt`（新增）、`activities/ViewPagerActivity.kt`、`activities/MediaActivity.kt` | 從看圖頁返回相簿時，捲到最後看的那一張（還在畫面上就不動） |
 | `.github/dependabot.yml`（刪除） | 避免自動開一堆更新請求 |
 
 ## 怎麼編譯

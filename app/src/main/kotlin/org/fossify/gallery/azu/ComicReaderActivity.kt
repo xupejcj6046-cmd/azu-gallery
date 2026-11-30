@@ -11,12 +11,20 @@ import android.graphics.ColorFilter
 import android.graphics.PixelFormat
 import android.graphics.drawable.Drawable
 import android.os.Bundle
+import android.view.ContextThemeWrapper
 import android.view.GestureDetector
+import android.view.Gravity
+import android.view.KeyEvent
 import android.view.LayoutInflater
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.widget.ImageView
+import android.widget.SeekBar
+import androidx.appcompat.widget.PopupMenu
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.exifinterface.media.ExifInterface
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.PagerSnapHelper
@@ -29,12 +37,15 @@ import com.bumptech.glide.request.RequestListener
 import com.bumptech.glide.request.target.Target
 import org.fossify.commons.extensions.beVisibleIf
 import org.fossify.commons.extensions.getFilenameFromPath
+import org.fossify.commons.extensions.getPopupMenuTheme
 import org.fossify.commons.extensions.handleLockedFolderOpening
 import org.fossify.commons.extensions.toast
+import org.fossify.commons.extensions.updatePaddingWithBase
 import org.fossify.commons.extensions.viewBinding
 import org.fossify.gallery.R
 import org.fossify.gallery.activities.SimpleActivity
 import org.fossify.gallery.databinding.AzuActivityComicReaderBinding
+import org.fossify.gallery.extensions.config
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.min
@@ -48,6 +59,8 @@ import kotlin.math.sqrt
  * - 每個資料夾各自記住：看到第幾頁（捲動模式連那一頁看到哪裡也記）、用哪個模式、翻頁方向。
  * - 翻頁模式可以雙指放大、點兩下放大（AzuPageZoom）；捲動模式也可以（AzuScrollZoom）。
  * - 捲動模式裡單張超長的圖用 AzuStripView 分段載入（整張載入會超過系統上限）。
+ * - 下方工具列：拖曳跳到指定頁；「更多選項」裡有音量鍵翻頁、螢幕恆亮、上一本／下一本。
+ * - 看到最後一頁會出現「下一本」：同一層資料夾裡，照名稱排在後面、裡面有圖片的那一個。
  */
 class ComicReaderActivity : SimpleActivity() {
 
@@ -58,10 +71,18 @@ class ComicReaderActivity : SimpleActivity() {
         private val STRIP_EXTENSIONS = setOf("jpg", "jpeg", "png", "webp")
         private const val TYPE_IMAGE = 0
         private const val TYPE_STRIP = 1
+        private const val MENU_VOLUME_KEYS = 1
+        private const val MENU_KEEP_SCREEN_ON = 2
+        private const val MENU_PREV_BOOK = 3
+        private const val MENU_NEXT_BOOK = 4
+        private const val MAX_SIBLINGS_CHECKED = 200
+
+        private fun isPage(file: File) =
+            file.isFile && !file.name.startsWith('.') && file.extension.lowercase() in IMAGE_EXTENSIONS
 
         fun listPages(folder: String): List<File> =
             File(folder).listFiles()
-                ?.filter { it.isFile && !it.name.startsWith('.') && it.extension.lowercase() in IMAGE_EXTENSIONS }
+                ?.filter { isPage(it) }
                 ?.sortedWith { a, b -> NaturalOrder.compare(a.name, b.name) }
                 .orEmpty()
     }
@@ -86,6 +107,19 @@ class ComicReaderActivity : SimpleActivity() {
 
     // 捲動模式：上次離開時，畫面正中間是那一頁的幾分之幾（0～1）；-1 = 沒有記
     private var restoreFraction = -1f
+
+    // 更多選項（所有的書共用）
+    private var volumeKeys = false
+    private var keepScreenOn = true
+
+    // 同一層資料夾裡的上一本／下一本（背景找，找到才有值）
+    private var prevBook: String? = null
+    private var nextBook: String? = null
+
+    // 已經翻到底還想往後翻（這時就算工具列收起來也顯示「下一本」）
+    private var endReached = false
+    private var seeking = false
+    private var lastPageToastAt = 0L
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -120,7 +154,26 @@ class ComicReaderActivity : SimpleActivity() {
             setupList()
         }
 
-        setupEdgeToEdge(padTopSystem = listOf(binding.comicTopBar), moveBottomSystem = listOf(binding.comicPageNumber))
+        volumeKeys = prefs.getBoolean("volume_keys", false)
+        keepScreenOn = prefs.getBoolean("keep_screen_on", true)
+        applyKeepScreenOn()
+        binding.comicMore.setOnClickListener { showMoreMenu() }
+        binding.comicNextBook.setOnClickListener { nextBook?.let { openBook(it) } }
+        setupSeekBar()
+        findSiblingBooks()
+
+        setupEdgeToEdge(padTopSystem = listOf(binding.comicTopBar), moveBottomSystem = listOf(binding.comicNextBook))
+        // 下方工具列要讓開系統的手勢區：螢幕最底下那一條是「上滑回主畫面／左右滑切換 App」，
+        // 拖曳條放在裡面的話，拖到一半會被系統搶走（實測過）。
+        // 有些手機不回報手勢區的大小，所以最少也墊高 16dp。
+        val minBottom = (16 * resources.displayMetrics.density).roundToInt()
+        binding.comicBottomBar.updatePaddingWithBase(bottom = minBottom) // 舊系統不一定會通知下面那一段，先墊好
+        ViewCompat.setOnApplyWindowInsetsListener(binding.comicBottomBar) { view, insets ->
+            val bars = insets.getInsetsIgnoringVisibility(WindowInsetsCompat.Type.systemBars()).bottom
+            val gestures = insets.getInsets(WindowInsetsCompat.Type.mandatorySystemGestures()).bottom
+            view.updatePaddingWithBase(bottom = maxOf(bars, gestures, minBottom))
+            insets
+        }
         setupTapHandling()
         pageZoom = AzuPageZoom(binding.comicList, isEnabled = { !scrollMode }, onZoomEnd = ::snapToCurrentPage)
         scrollZoom = AzuScrollZoom(binding.comicList, isEnabled = { scrollMode })
@@ -252,7 +305,13 @@ class ComicReaderActivity : SimpleActivity() {
         list.clearOnScrollListeners()
         list.addOnScrollListener(object : RecyclerView.OnScrollListener() {
             override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) = updateCurrentPage()
-            override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) = updateCurrentPage()
+            override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
+                updateCurrentPage()
+                // 捲動模式捲到最底：顯示「下一本」
+                if (scrollMode && newState == RecyclerView.SCROLL_STATE_IDLE && !recyclerView.canScrollVertically(1)) {
+                    onEndReached(showToast = false)
+                }
+            }
         })
         list.scrollToPosition(currentPage)
         restoreScrollFraction()
@@ -260,6 +319,9 @@ class ComicReaderActivity : SimpleActivity() {
         binding.comicMode.setText(if (scrollMode) R.string.azu_mode_scroll else R.string.azu_mode_page)
         binding.comicDirection.setText(if (rightToLeft) R.string.azu_direction_rtl else R.string.azu_direction_ltr)
         binding.comicDirection.beVisibleIf(!scrollMode)
+        // 「右翻左」時拖曳條也反過來（第 1 頁在右邊），跟翻頁方向一致
+        binding.comicSeek.layoutDirection = if (!scrollMode && rightToLeft) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
+        endReached = false
         updatePageNumber()
     }
 
@@ -292,6 +354,9 @@ class ComicReaderActivity : SimpleActivity() {
 
     private fun updatePageNumber() {
         binding.comicPageNumber.text = getString(R.string.azu_page_number, currentPage + 1, pages.size)
+        // 手指正在拖的時候不去動拖曳條（不然會跟手指搶）
+        if (!seeking && binding.comicSeek.progress != currentPage) binding.comicSeek.progress = currentPage
+        updateNextBook()
     }
 
     private fun goToPage(page: Int) {
@@ -300,6 +365,185 @@ class ComicReaderActivity : SimpleActivity() {
         currentPage = page
         binding.comicList.smoothScrollToPosition(page)
         updatePageNumber()
+    }
+
+    /** 往後／往前翻一頁（點畫面兩側、音量鍵）。捲動模式是捲大約一個畫面。 */
+    private fun turnPage(forward: Boolean) {
+        val list = binding.comicList
+        if (scrollMode) {
+            if (forward && !list.canScrollVertically(1)) {
+                onEndReached(showToast = true)
+                return
+            }
+            list.smoothScrollBy(0, ((if (forward) 0.8f else -0.8f) * list.height).roundToInt())
+        } else {
+            if (forward && currentPage >= pages.lastIndex) {
+                onEndReached(showToast = true)
+                return
+            }
+            goToPage(if (forward) currentPage + 1 else currentPage - 1)
+        }
+    }
+
+    /** 拖曳條：直接跳到那一頁（不用動畫，拖的時候才跟得上） */
+    private fun jumpToPage(page: Int) {
+        if (page !in pages.indices || page == currentPage) return
+        val list = binding.comicList
+        val manager = list.layoutManager as? LinearLayoutManager ?: return
+        pageZoom?.reset()
+        scrollZoom?.reset()
+        restoreFraction = -1f
+        currentPage = page
+        list.stopScroll()
+        manager.scrollToPositionWithOffset(page, 0)
+        updatePageNumber()
+    }
+
+    private fun setupSeekBar() {
+        val seek = binding.comicSeek
+        seek.max = pages.lastIndex.coerceAtLeast(0)
+        seek.progress = currentPage
+        // 頁碼的寬度固定成最寬的樣子（例如 120 / 120），拖的時候拖曳條才不會跟著忽長忽短
+        val label = binding.comicPageNumber
+        val widest = label.paint.measureText(getString(R.string.azu_page_number, pages.size, pages.size))
+        label.minWidth = (widest + label.paddingStart + label.paddingEnd).roundToInt() + 1
+        // 只有一頁就不用拖（留著位置，頁碼才不會跑到左邊）
+        seek.visibility = if (pages.size > 1) View.VISIBLE else View.INVISIBLE
+        seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(seekBar: SeekBar, progress: Int, fromUser: Boolean) {
+                if (fromUser) jumpToPage(progress)
+            }
+
+            override fun onStartTrackingTouch(seekBar: SeekBar) {
+                seeking = true
+            }
+
+            override fun onStopTrackingTouch(seekBar: SeekBar) {
+                seeking = false
+                // 放開後對齊實際停在的那一頁（捲動模式遇到很短的頁，實際可能差一頁）
+                seekBar.post { if (!isDestroyed) updatePageNumber() }
+            }
+        })
+    }
+
+    // ---- 更多選項：音量鍵翻頁、螢幕恆亮、上一本／下一本 ----
+
+    private fun applyKeepScreenOn() {
+        if (keepScreenOn) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
+
+    private fun showMoreMenu() {
+        PopupMenu(ContextThemeWrapper(this, getPopupMenuTheme()), binding.comicMore, Gravity.START).apply {
+            menu.add(0, MENU_VOLUME_KEYS, 0, R.string.azu_comic_volume_keys).setCheckable(true).isChecked = volumeKeys
+            menu.add(0, MENU_KEEP_SCREEN_ON, 1, R.string.azu_comic_keep_screen_on).setCheckable(true).isChecked = keepScreenOn
+            prevBook?.let { menu.add(0, MENU_PREV_BOOK, 2, getString(R.string.azu_comic_prev_book, it.getFilenameFromPath())) }
+            nextBook?.let { menu.add(0, MENU_NEXT_BOOK, 3, getString(R.string.azu_comic_next_book, it.getFilenameFromPath())) }
+            setOnMenuItemClickListener { item ->
+                when (item.itemId) {
+                    MENU_VOLUME_KEYS -> {
+                        volumeKeys = !volumeKeys
+                        prefs.edit().putBoolean("volume_keys", volumeKeys).apply()
+                    }
+
+                    MENU_KEEP_SCREEN_ON -> {
+                        keepScreenOn = !keepScreenOn
+                        prefs.edit().putBoolean("keep_screen_on", keepScreenOn).apply()
+                        applyKeepScreenOn()
+                    }
+
+                    MENU_PREV_BOOK -> prevBook?.let { openBook(it) }
+                    MENU_NEXT_BOOK -> nextBook?.let { openBook(it) }
+                }
+                true
+            }
+            show()
+        }
+    }
+
+    /** 音量鍵翻頁（有打開才攔；沒打開就照常調音量）。下 = 往後，上 = 往前。 */
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val code = event.keyCode
+        if (volumeKeys && (code == KeyEvent.KEYCODE_VOLUME_DOWN || code == KeyEvent.KEYCODE_VOLUME_UP)) {
+            if (event.action == KeyEvent.ACTION_DOWN) turnPage(forward = code == KeyEvent.KEYCODE_VOLUME_DOWN)
+            return true
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    /**
+     * 背景找同一層資料夾裡的上一本／下一本：照名稱自然排序，往前後找第一個裡面有圖片的資料夾。
+     * 隱藏的（名稱開頭是點、裡面有 .nomedia）和「排除的資料夾」不算，除非相簿現在有開「顯示隱藏的項目」。
+     */
+    private fun findSiblingBooks() {
+        val current = File(folder)
+        val showHidden = config.shouldShowHidden
+        val excluded = config.excludedFolders.toList()
+        Thread {
+            try {
+                val siblings = current.parentFile
+                    ?.listFiles { file -> file.isDirectory && (showHidden || !file.name.startsWith('.')) }
+                    ?.sortedWith { a, b -> NaturalOrder.compare(a.name, b.name) }
+                    ?: return@Thread
+                val index = siblings.indexOfFirst { it.name == current.name }
+                if (index < 0) return@Thread
+
+                fun isBook(dir: File): Boolean {
+                    if (!showHidden && File(dir, ".nomedia").exists()) return false
+                    if (excluded.any { dir.path == it || dir.path.startsWith("$it/") }) return false
+                    return dir.listFiles()?.any { isPage(it) } == true
+                }
+
+                val next = (index + 1..siblings.lastIndex).asSequence().take(MAX_SIBLINGS_CHECKED)
+                    .map { siblings[it] }.firstOrNull { isBook(it) }
+                val prev = (index - 1 downTo 0).asSequence().take(MAX_SIBLINGS_CHECKED)
+                    .map { siblings[it] }.firstOrNull { isBook(it) }
+                runOnUiThread {
+                    if (isDestroyed) return@runOnUiThread
+                    nextBook = next?.path
+                    prevBook = prev?.path
+                    updateNextBook()
+                }
+            } catch (ignored: Exception) {
+            }
+        }.start()
+    }
+
+    /** 翻到底還想往後翻：有下一本就顯示「下一本」，沒有就說已經是最後一頁 */
+    private fun onEndReached(showToast: Boolean) {
+        if (nextBook != null) {
+            endReached = true
+            updateNextBook()
+        } else if (showToast) {
+            val now = System.currentTimeMillis()
+            if (now - lastPageToastAt > 2500) {
+                lastPageToastAt = now
+                toast(R.string.azu_comic_last_page)
+            }
+        }
+    }
+
+    /** 「下一本」只在最後一頁出現：工具列開著時，或已經翻到底還想往後翻時 */
+    private fun updateNextBook() {
+        val next = nextBook
+        val atEnd = currentPage == pages.lastIndex
+        if (!atEnd) endReached = false
+        val barsVisible = binding.comicTopBar.visibility == View.VISIBLE
+        if (next != null) binding.comicNextBook.text = getString(R.string.azu_comic_next_book, next.getFilenameFromPath())
+        binding.comicNextBook.beVisibleIf(next != null && atEnd && (barsVisible || endReached))
+    }
+
+    /** 換成另一本（上鎖的資料夾要先解鎖）；這一本關掉，按返回會直接回相簿 */
+    private fun openBook(path: String) {
+        handleLockedFolderOpening(path) { success ->
+            if (success && !isFinishing) {
+                startActivity(Intent(this, ComicReaderActivity::class.java).putExtra(EXTRA_PATH, path))
+                finish()
+            }
+        }
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -313,7 +557,7 @@ class ComicReaderActivity : SimpleActivity() {
                     val rightSide = e.x > width * 2 / 3f
                     if (leftSide || rightSide) {
                         val forward = if (rightToLeft) leftSide else rightSide
-                        goToPage(if (forward) currentPage + 1 else currentPage - 1)
+                        turnPage(forward)
                         return true
                     }
                 }
@@ -332,7 +576,9 @@ class ComicReaderActivity : SimpleActivity() {
     private fun toggleBars() {
         val show = binding.comicTopBar.visibility != View.VISIBLE
         binding.comicTopBar.beVisibleIf(show)
-        binding.comicPageNumber.beVisibleIf(show)
+        binding.comicBottomBar.beVisibleIf(show)
+        if (!show) endReached = false
+        updateNextBook()
     }
 
     private inner class PageAdapter : RecyclerView.Adapter<PageAdapter.Holder>() {

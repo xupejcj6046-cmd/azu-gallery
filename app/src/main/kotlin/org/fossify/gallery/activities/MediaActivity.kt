@@ -140,6 +140,7 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
     private var mCurrAsyncTask: GetMediaAsynctask? = null
     private var mZoomListener: MyRecyclerView.MyZoomListener? = null
     private var azuPinch: AzuPinchColumns? = null // Azu 相簿
+    private var azuPendingViewed: String? = null // Azu 相簿：返回時要捲過去的那一張
 
     private var mStoredAnimateGifs = true
     private var mStoredCropThumbnails = true
@@ -257,6 +258,8 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
         binding.mediaEmptyTextPlaceholder.setTextColor(getProperTextColor())
         binding.mediaEmptyTextPlaceholder2.setTextColor(getProperPrimaryColor())
         binding.mediaEmptyTextPlaceholder2.bringToFront()
+
+        azuScrollToLastViewed() // Azu 相簿
 
         // do not refresh Random sorted files after opening a fullscreen image and going Back
         val isRandomSorting = config.getFolderSorting(mPath) and SORT_BY_RANDOM != 0
@@ -550,6 +553,7 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
         }
 
         setupScrollDirection()
+        azuScrollToLastViewed(lastChance = true) // Azu 相簿
     }
 
     private fun setupScrollDirection() {
@@ -1018,6 +1022,31 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
                 VIDEO_PLAYER_APP -> if (config.gestureVideoPlayer) launchGesturePlayer(path) else openInViewPager(path)
                 else -> openInViewPager(path) // unreachable by design
             }
+        }
+    }
+
+    /**
+     * Azu 相簿：從看圖頁返回時，如果最後看的那一張不在畫面上（在看圖頁滑了很多張），就捲到它。
+     * 還看得到就不動，免得畫面無故跳一下。
+     */
+    private fun azuScrollToLastViewed(lastChance: Boolean = false) {
+        org.fossify.gallery.azu.AzuLastViewed.take()?.let { azuPendingViewed = it }
+        val path = azuPendingViewed ?: return
+        // 清單還沒載入時（例如在看圖頁轉過螢幕，相簿畫面被系統重建）先留著，載入完再試一次就不留了
+        if (lastChance) azuPendingViewed = null
+        binding.mediaGrid.post {
+            if (isDestroyed) return@post
+            val index = getMediaAdapter()?.media?.indexOfFirst { it is Medium && it.path == path } ?: -1
+            if (index < 0) return@post
+            azuPendingViewed = null
+            val manager = binding.mediaGrid.layoutManager as? androidx.recyclerview.widget.LinearLayoutManager ?: return@post
+            val first = manager.findFirstCompletelyVisibleItemPosition()
+            val last = manager.findLastCompletelyVisibleItemPosition()
+            if (first != RecyclerView.NO_POSITION && index in first..last) return@post
+            val horizontal = manager.orientation == RecyclerView.HORIZONTAL
+            val extent = if (horizontal) binding.mediaGrid.width else binding.mediaGrid.height
+            binding.mediaGrid.stopScroll()
+            manager.scrollToPositionWithOffset(index, extent / 3)
         }
     }
 

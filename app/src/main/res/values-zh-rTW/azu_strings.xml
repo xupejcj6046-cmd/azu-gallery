@@ -7,6 +7,13 @@
     <string name="azu_mode_page">模式：翻頁</string>
     <string name="azu_direction_rtl">右翻左</string>
     <string name="azu_direction_ltr">左翻右</string>
+    <string name="azu_comic_more">更多選項</string>
+    <string name="azu_comic_seek">拖曳跳到指定頁</string>
+    <string name="azu_comic_volume_keys">用音量鍵翻頁</string>
+    <string name="azu_comic_keep_screen_on">螢幕保持恆亮</string>
+    <string name="azu_comic_next_book">下一本：%s</string>
+    <string name="azu_comic_prev_book">上一本：%s</string>
+    <string name="azu_comic_last_page">已經是最後一頁</string>
     <string name="azu_confirm_move_items">確定要搬移 %d 個項目嗎？</string>
     <string name="azu_confirm_move_folders">確定要搬移 %d 個資料夾裡的所有照片嗎？</string>
     <string name="azu_hide_warning">隱藏後，這些項目不會出現在相簿和其他 App 裡，但檔案還在手機上。\n\n想再看到它們，請用選單裡的「暫時顯示隱藏項目」。\n\n換手機或重新安裝 App 之前，請先解除隱藏，免得以為照片不見了。</string>
@@ -78,7 +85,7 @@
     <string name="azu_save_to_gallery">存到相簿（另存一張）</string>
     <string name="azu_save_to_gallery_and_share">存到相簿並分享</string>
     <string name="azu_whats_new_title">已更新到 %s</string>
-    <string name="azu_whats_new_text">• 搜尋變聰明：可以打多個關鍵字（空白隔開）、資料夾名稱、日期（2026-11、11/29、昨天、上個月）、類型（影片、截圖、編輯過、最愛）\n• 投影片開始和停止時會顯示說明（點一下畫面就會停止）\n• 編輯過的照片改名、搬移，或從回收桶還原之後，還是可以「復原成原始照片」，縮圖的小筆也會跟著；保留的原圖改成照片不見 30 天後才清掉\n• 有透明背景的圖（貼圖、去背圖）編輯後，透明的地方不會再變成白色\n• 看條漫時，單張超長的圖（整話接成一張、長截圖）不會再變糊\n• 很大的照片（超過 4000 萬像素）用畫圖、拉直時會先提示會縮小\n• 相容性修正：Android 8～10 的「儲存」也會保留原圖；搬移、還原後照片日期不再變成今天；淺色主題和窄螢幕的編輯工具列</string>
+    <string name="azu_whats_new_text">• 看本模式下面多了拖曳條：可以直接拖到想看的那一頁\n• 看本模式左下角「⋮」：可以打開「用音量鍵翻頁」、關掉「螢幕保持恆亮」（看本時螢幕現在預設不會自己變暗）\n• 看到最後一頁會出現「下一本」：點一下接著看同一層的下一個資料夾；「⋮」裡也可以選上一本、下一本\n• 從相簿點進照片、左右滑了很多張再返回，相簿會捲到剛剛看的那一張</string>
     <string name="azu_got_it">知道了</string>
     <string name="azu_update_title">有新版可以下載</string>
     <string name="azu_update_message">Azu 相簿有新版 %1$s（你目前是 %2$s）。\n\n按「下載」會用瀏覽器下載安裝檔，下載完在手機上開啟就會更新，資料和設定都會留著。</string>

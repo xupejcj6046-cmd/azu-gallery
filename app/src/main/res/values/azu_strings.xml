@@ -7,6 +7,13 @@
     <string name="azu_mode_page">Mode: Pages</string>
     <string name="azu_direction_rtl">Right → Left</string>
     <string name="azu_direction_ltr">Left → Right</string>
+    <string name="azu_comic_more">More options</string>
+    <string name="azu_comic_seek">Drag to jump to a page</string>
+    <string name="azu_comic_volume_keys">Turn pages with volume keys</string>
+    <string name="azu_comic_keep_screen_on">Keep screen on</string>
+    <string name="azu_comic_next_book">Next: %s</string>
+    <string name="azu_comic_prev_book">Previous: %s</string>
+    <string name="azu_comic_last_page">This is the last page</string>
     <string name="azu_page_number" translatable="false">%1$d / %2$d</string>
     <string name="azu_confirm_move_items">Move %d items?</string>
     <string name="azu_confirm_move_folders">Move all photos in %d folder(s)?</string>
@@ -80,7 +87,7 @@
     <string name="azu_save_to_gallery">Save to gallery (as a new photo)</string>
     <string name="azu_save_to_gallery_and_share">Save to gallery and share</string>
     <string name="azu_whats_new_title">Updated to %s</string>
-    <string name="azu_whats_new_text">• Smarter search: several keywords, folder names, dates (2026-11, 11/29, today, yesterday) and types (video, screenshot, edited, favorite)\n• The slideshow now says when it starts and stops (tap the screen to stop)\n• Edited photos can still be reverted after being renamed, moved or restored from the recycle bin, and keep their badge; kept originals are removed only after the photo has been missing for 30 days\n• Images with a transparent background keep their transparency after editing\n• Very long single images in the comic reader stay sharp\n• A notice is shown when a very large photo (over 40 MP) will be shrunk for drawing or straightening\n• Compatibility fixes: saving on Android 8–10 keeps the original too; moved or restored photos keep their date; editor toolbars in the light theme and on narrow screens</string>
+    <string name="azu_whats_new_text">• Book mode has a slider at the bottom: drag to jump straight to a page\n• Book mode “⋮” (bottom left): turn pages with the volume keys, keep the screen on (now on by default)\n• On the last page a “Next” button opens the next folder at the same level; “⋮” also offers previous / next\n• After swiping through many photos, going back scrolls the album to the photo you were viewing</string>
     <string name="azu_got_it">Got it</string>
     <string name="azu_update_title">New version available</string>
     <string name="azu_update_message">Azu Gallery %1$s is available (you have %2$s).\n\nTap "Download" to download the installer in your browser, then open it to update. Your data and settings are kept.</string>
