@@ -9,8 +9,10 @@ import java.io.RandomAccessFile
  * 檔案大小不變、畫面和聲音的資料一個位元組都不動，所以不會重新壓縮、畫質不變。
  * - HEIC／AVIF：找到 Exif 那一段，把 GPS 那一組欄位清空；XMP 裡有位置的話整段 XMP 換成空白。
  * - DNG：本身就是 TIFF 格式，一樣清 GPS 那一組欄位。
- * - MP4／MOV：手機錄影把位置放在「©xyz」或「loci」這種小區塊，把區塊的種類改成「free」（播放器會跳過）、內容清成 0；
- *   iPhone 那種放在「keys／ilst」裡的，把名字和內容都抹掉。
+ * - MP4／MOV：手機錄影把位置放在「©xyz」或「loci」這種小區塊（也可能在 ilst 底下），把區塊的種類改成「free」
+ *   （播放器會跳過）、內容清成 0；iPhone 那種放在「keys／ilst」裡的，把名字和內容都抹掉；XMP 裡有位置的整段換成空白。
+ *   GoPro、Google 那種「整條 GPS 軌跡」的資料軌（gpmd、camm），和 iPhone 會隨時間記位置的資料軌，
+ *   位置跟其他資料混在一起存、沒辦法只抹位置，當成「看不懂」（AzuShareClean 會提醒去不掉）。
  * 一律在複本上做（AzuShareClean 先複製），做完再讀一次確認找不到位置才拿去分享。
  */
 object AzuLocationStrip {
@@ -20,6 +22,14 @@ object AzuLocationStrip {
     val EXTENSIONS = HEIF + TIFF + VIDEO
 
     private val GPS_WORDS = listOf("GPSLatitude", "GPSLongitude")
+
+    /** 影片的 XMP 放在 uuid 區塊時，前 16 個位元組是這個識別碼 */
+    private val XMP_UUID = intArrayOf(
+        0xBE, 0x7A, 0xCF, 0xCB, 0x97, 0xA9, 0x42, 0xE8, 0x9C, 0x71, 0x99, 0x94, 0x91, 0xE3, 0xAF, 0xAC,
+    ).map { it.toByte() }.toByteArray()
+
+    /** 整條 GPS 軌跡的資料軌：GoPro（gpmd）、Google 的相機動態資料（camm） */
+    private val TELEMETRY = setOf("gpmd", "camm")
 
     class Unsupported : Exception()
 
@@ -303,7 +313,17 @@ object AzuLocationStrip {
                         }
                     }
 
-                    "moov", "trak", "udta" -> walk(box.dataStart, box.end, depth + 1)
+                    "XMP_" -> found += videoXmp(raf, box.dataStart, box.end, patch)
+                    "uuid" -> if (box.end - box.dataStart > 16 && readBytes(raf, box.dataStart, 16).contentEquals(XMP_UUID)) {
+                        found += videoXmp(raf, box.dataStart + 16, box.end, patch)
+                    }
+
+                    "trak" -> {
+                        if (hasLocationTrack(raf, box)) throw Unsupported()
+                        walk(box.dataStart, box.end, depth + 1)
+                    }
+
+                    "moov", "udta", "ilst" -> walk(box.dataStart, box.end, depth + 1)
                     "meta" -> {
                         // MP4 的 meta 前面多 4 個位元組（版本），QuickTime 的沒有
                         raf.seek(box.dataStart)
@@ -317,6 +337,30 @@ object AzuLocationStrip {
         }
         walk(0, raf.length(), 0)
         return found
+    }
+
+    /** 影片裡的 XMP：有位置就整段換成空白（跟照片一樣） */
+    private fun videoXmp(raf: RandomAccessFile, from: Long, to: Long, patch: Boolean): Int {
+        if (!hasGpsText(readBytes(raf, from, to - from))) return 0
+        if (patch) fill(raf, from, to - from, ' '.code)
+        return 1
+    }
+
+    /** 這條資料軌是不是一直在記位置（GPS 軌跡、iPhone 隨時間記的位置） */
+    private fun hasLocationTrack(raf: RandomAccessFile, trak: Box): Boolean {
+        fun child(parent: Box, type: String) = boxes(raf, parent.dataStart, parent.end).firstOrNull { it.type == type }
+        val mdia = child(trak, "mdia") ?: return false
+        val minf = child(mdia, "minf") ?: return false
+        val stbl = child(minf, "stbl") ?: return false
+        val stsd = child(stbl, "stsd") ?: return false
+        // stsd：版本 4 個位元組、數量 4 個位元組，後面是每一種資料的說明
+        for (entry in boxes(raf, stsd.dataStart + 8, stsd.end)) {
+            if (entry.type in TELEMETRY) return true
+            if (entry.type == "mebx" && String(readBytes(raf, entry.start, entry.size), Charsets.ISO_8859_1).contains("location", ignoreCase = true)) {
+                return true
+            }
+        }
+        return false
     }
 
     /** iPhone 那種：keys 裡有「…location…」的名字，ilst 裡同一個編號放值 */

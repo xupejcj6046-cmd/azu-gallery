@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.provider.DocumentsContract
 import android.view.Gravity
 import android.view.ViewGroup
 import android.widget.LinearLayout
@@ -28,11 +29,15 @@ import java.io.File
  * - 上鎖的資料夾、隱藏的資料夾（相簿沒開「顯示隱藏的項目」時）裡的書不列出來；檔案不見了的也不列。
  * - 從選檔畫面選的檔案如果對不回路徑，會跟系統要「之後還能讀」的權限，清單才點得開；
  *   從清單擠掉、移除的時候把權限還回去；打不開的、或其實對得回路徑（改用路徑記）的，開完就還。
+ *   只還「這裡自己拿的」權限（記在 [TAKEN]）：App 為了 SD 卡、隨身碟拿的資料夾權限絕對不碰，
+ *   不然別的 App 丟一個資料夾網址進來就能讓相簿把它放掉。
  *   從別的 App 直接開、沒拿到這種權限的，不記。
  */
 object AzuRecentBooks {
     private const val PREFS = "azu_recent_books"
     private const val KEY = "list"
+    /** keepAccess 拿到權限的網址（只有這些可以還） */
+    private const val TAKEN = "taken"
     private const val MAX = 30
 
     const val KIND_FOLDER = "folder"
@@ -137,9 +142,15 @@ object AzuRecentBooks {
 
     /** 從選檔畫面選的檔案：跟系統要「之後還能讀」的權限（拿不到也沒關係，只是清單點不開） */
     fun keepAccess(context: Context, uri: Uri) {
+        if (DocumentsContract.isTreeUri(uri)) return
         try {
             context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
         } catch (ignored: Exception) {
+            return
+        }
+        synchronized(lock) {
+            val taken = prefs(context).getStringSet(TAKEN, emptySet()).orEmpty()
+            prefs(context).edit().putStringSet(TAKEN, taken + uri.toString()).apply()
         }
     }
 
@@ -153,7 +164,14 @@ object AzuRecentBooks {
      */
     fun releaseUnlessListed(context: Context, uri: Uri) {
         val target = uri.toString()
-        if (load(context).any { it.kind == KIND_URI && it.target == target }) return
+        synchronized(lock) {
+            // 不是這裡拿的（例如 SD 卡的資料夾權限）一律不碰
+            val taken = prefs(context).getStringSet(TAKEN, emptySet()).orEmpty()
+            if (target !in taken) return
+            if (load(context).any { it.kind == KIND_URI && it.target == target }) return
+            prefs(context).edit().putStringSet(TAKEN, taken - target).apply()
+        }
+        if (DocumentsContract.isTreeUri(uri)) return
         try {
             if (context.contentResolver.persistedUriPermissions.none { it.uri == uri }) return
             context.contentResolver.releasePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)

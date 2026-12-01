@@ -181,7 +181,7 @@ class ComicReaderActivity : SimpleActivity() {
         val archive = if (fromOutside) null else intent.getStringExtra(EXTRA_ARCHIVE)
         val uri = intent.data
         if (archive != null || uri != null) {
-            openArchive(archive, uri)
+            openArchive(archive, uri, fromOutside)
             return
         }
 
@@ -198,7 +198,7 @@ class ComicReaderActivity : SimpleActivity() {
     }
 
     /** 壓縮檔：背景把裡面的圖解到暫存區，解好再開始看 */
-    private fun openArchive(path: String?, uri: Uri?) {
+    private fun openArchive(path: String?, uri: Uri?, fromOutside: Boolean) {
         binding.comicBottomBar.beGone()
         binding.comicMode.beGone()
         binding.comicDirection.beGone()
@@ -218,8 +218,9 @@ class ComicReaderActivity : SimpleActivity() {
                     runOnUiThread { if (!isDestroyed) binding.comicLoading.text = text }
                 }
             }
-            // 選檔時拿的「之後還能讀」權限：只有打開成功、而且只能用網址讀的才用得到（離開時記到「最近看過」），其他的還給系統
-            if (uri != null && !(result is AzuBookArchive.Result.Ok && source.file == null)) {
+            // 選檔時拿的「之後還能讀」權限：只有打開成功、而且只能用網址讀的才用得到（離開時記到「最近看過」），其他的還給系統。
+            // 從別的 App 開的不還任何權限（那種網址是別人給的，不是這裡拿的）
+            if (uri != null && !fromOutside && !(result is AzuBookArchive.Result.Ok && source.file == null)) {
                 AzuRecentBooks.releaseUnlessListed(appContext, uri)
             }
             runOnUiThread {
@@ -234,7 +235,7 @@ class ComicReaderActivity : SimpleActivity() {
                         pages = listPages(folder)
                         if (pages.isEmpty()) {
                             toast(R.string.azu_book_no_images)
-                            uri?.let { ensureBackgroundThread { AzuRecentBooks.releaseUnlessListed(appContext, it) } }
+                            if (!fromOutside) uri?.let { ensureBackgroundThread { AzuRecentBooks.releaseUnlessListed(appContext, it) } }
                             finish()
                             return@runOnUiThread
                         }
