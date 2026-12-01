@@ -27,7 +27,8 @@ import java.io.File
  * - 只存在 App 自己的設定裡，最多 30 本。記的是：位置、名字、看到第幾頁、總共幾頁、最後看的時間。
  * - 上鎖的資料夾、隱藏的資料夾（相簿沒開「顯示隱藏的項目」時）裡的書不列出來；檔案不見了的也不列。
  * - 從選檔畫面選的檔案如果對不回路徑，會跟系統要「之後還能讀」的權限，清單才點得開；
- *   從清單擠掉的時候把權限還回去。從別的 App 直接開、沒拿到這種權限的，不記。
+ *   從清單擠掉、移除的時候把權限還回去；打不開的、或其實對得回路徑（改用路徑記）的，開完就還。
+ *   從別的 App 直接開、沒拿到這種權限的，不記。
  */
 object AzuRecentBooks {
     private const val PREFS = "azu_recent_books"
@@ -143,11 +144,19 @@ object AzuRecentBooks {
     }
 
     private fun releaseIfUnused(context: Context, book: Book) {
-        if (book.kind != KIND_URI) return
-        val stillUsed = load(context).any { it.kind == KIND_URI && it.target == book.target }
-        if (stillUsed) return
+        if (book.kind == KIND_URI) releaseUnlessListed(context, Uri.parse(book.target))
+    }
+
+    /**
+     * 「之後還能讀」的權限用不到了就還給系統（清單裡還有這一本就留著）。
+     * 選檔時先拿了權限，但後來對得回真正路徑（改用路徑記）、或打不開的，都要還。
+     */
+    fun releaseUnlessListed(context: Context, uri: Uri) {
+        val target = uri.toString()
+        if (load(context).any { it.kind == KIND_URI && it.target == target }) return
         try {
-            context.contentResolver.releasePersistableUriPermission(Uri.parse(book.target), Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            if (context.contentResolver.persistedUriPermissions.none { it.uri == uri }) return
+            context.contentResolver.releasePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
         } catch (ignored: Exception) {
         }
     }

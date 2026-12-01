@@ -320,9 +320,11 @@ object AzuBookArchive {
                     Result.Failed(context.getString(R.string.azu_book_password))
                 } catch (e: Throwable) {
                     // 讀檔出錯，或這支手機載入不了 libarchive（例如 Intel 處理器的裝置）
-                    Log.w("AzuBook", "libarchive failed: ${archive.name}", e)
-                    // 連檔名都加密的 rar：libarchive 在讀目錄時就丟「Encryption is not supported」
-                    if (e.message?.contains("ncrypt") == true) {
+                    Log.w("AzuBook", "libarchive failed", e)
+                    // 加密的檔：libarchive 只丟一般的錯誤，要看訊息（「Encryption is not supported」
+                    // 「The archive header is encrypted」「Passphrase required」「Incorrect passphrase」…）
+                    val message = e.message.orEmpty()
+                    if (message.contains("encrypt", ignoreCase = true) || message.contains("passphrase", ignoreCase = true)) {
                         Result.Failed(context.getString(R.string.azu_book_password))
                     } else {
                         Result.Failed(context.getString(R.string.azu_book_open_failed))

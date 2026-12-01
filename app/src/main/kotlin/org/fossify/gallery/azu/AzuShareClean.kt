@@ -96,7 +96,8 @@ object AzuShareClean {
                             activity.runOnUiThread { activity.toast(R.string.azu_share_preparing) }
                         }
                     }
-                } catch (e: Exception) {
+                } catch (e: Throwable) {
+                    // 包括記憶體不夠：這一個照原樣分享並提醒，不要讓整個 App 閃退
                     StripResult.Failed
                 }
                 when (copy) {
@@ -162,15 +163,19 @@ object AzuShareClean {
         return StripResult.Clean(copy.path)
     }
 
-    /** HEIC、AVIF、DNG、MP4、MOV：先在原檔上找（只讀），有位置才複製一份、在複本上抹掉 */
+    /**
+     * HEIC、AVIF、DNG、MP4、MOV：先在原檔上找（只讀），有位置才複製一份、在複本上抹掉。
+     * 照片另外用系統的 ExifInterface 再查一次：自己的讀法看不懂、漏掉的，寧可提醒「去不掉」也不要悄悄分享出去。
+     * 影片看不懂結構的也提醒（不知道裡面有沒有位置）。
+     */
     private fun stripOwn(source: File, folder: File, onBigCopy: () -> Unit): StripResult {
+        val isPhoto = source.extension.lowercase() !in AzuLocationStrip.VIDEO
         val found = try {
             AzuLocationStrip.scan(source, patch = false)
         } catch (e: Exception) {
-            // 看不懂的檔案：影片多半是別的 App 存的、本來就沒有位置，照原樣分享；照片的話提醒一下
-            return if (source.extension.lowercase() in AzuLocationStrip.VIDEO) StripResult.Nothing else StripResult.Failed
+            return StripResult.Failed
         }
-        if (found == 0) return StripResult.Nothing
+        if (found == 0) return if (isPhoto && systemSeesLocation(source)) StripResult.Failed else StripResult.Nothing
 
         folder.mkdirs()
         if (folder.usableSpace < source.length() + SPARE_BYTES) return StripResult.Failed
@@ -179,11 +184,20 @@ object AzuShareClean {
         source.copyTo(copy, overwrite = true)
         try {
             AzuLocationStrip.scan(copy, patch = true)
-            if (AzuLocationStrip.scan(copy, patch = false) == 0) return StripResult.Clean(copy.path)
+            if (AzuLocationStrip.scan(copy, patch = false) == 0 && !(isPhoto && systemSeesLocation(copy))) {
+                return StripResult.Clean(copy.path)
+            }
         } catch (ignored: Exception) {
         }
         copy.delete()
         return StripResult.Failed
+    }
+
+    /** 系統的 ExifInterface 看得到位置嗎（讀不了這個檔就當作看不到，以自己的讀法為準） */
+    private fun systemSeesLocation(file: File): Boolean = try {
+        hasLocation(ExifInterface(file.path))
+    } catch (e: Exception) {
+        false
     }
 
     /**

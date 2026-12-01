@@ -9,7 +9,7 @@ import java.io.RandomAccessFile
  * 檔案大小不變、畫面和聲音的資料一個位元組都不動，所以不會重新壓縮、畫質不變。
  * - HEIC／AVIF：找到 Exif 那一段，把 GPS 那一組欄位清空；XMP 裡有位置的話整段 XMP 換成空白。
  * - DNG：本身就是 TIFF 格式，一樣清 GPS 那一組欄位。
- * - MP4／MOV：手機錄影把位置放在「©xyz」或「loci」這種小區塊，把區塊的種類改成「free」（播放器會跳過）；
+ * - MP4／MOV：手機錄影把位置放在「©xyz」或「loci」這種小區塊，把區塊的種類改成「free」（播放器會跳過）、內容清成 0；
  *   iPhone 那種放在「keys／ilst」裡的，把名字和內容都抹掉。
  * 一律在複本上做（AzuShareClean 先複製），做完再讀一次確認找不到位置才拿去分享。
  */
@@ -76,11 +76,18 @@ object AzuLocationStrip {
         return bytes
     }
 
+    /** 從 at 開始 length 個位元組全部寫成 value。長度是從檔案讀來的，所以分段寫，不一次配置一大塊記憶體 */
     private fun fill(raf: RandomAccessFile, at: Long, length: Long, value: Int) {
         if (length <= 0) return
-        val bytes = ByteArray(length.toInt()) { value.toByte() }
+        if (at < 0 || at + length > raf.length()) throw Unsupported()
+        val chunk = ByteArray(minOf(length, 64L * 1024).toInt()) { value.toByte() }
         raf.seek(at)
-        raf.write(bytes)
+        var left = length
+        while (left > 0) {
+            val n = minOf(left, chunk.size.toLong()).toInt()
+            raf.write(chunk, 0, n)
+            left -= n
+        }
     }
 
     private fun readSized(raf: RandomAccessFile, bytes: Int): Long = when (bytes) {
@@ -289,8 +296,10 @@ object AzuLocationStrip {
                     "©xyz", "loci" -> {
                         found++
                         if (patch) {
+                            // 改名成「free」播放器就會跳過；內容也清成 0，不然直接看檔案還讀得到座標
                             raf.seek(box.start + 4)
                             raf.write("free".toByteArray(Charsets.ISO_8859_1))
+                            fill(raf, box.dataStart, box.end - box.dataStart, 0)
                         }
                     }
 

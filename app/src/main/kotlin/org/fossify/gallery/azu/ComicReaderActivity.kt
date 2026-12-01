@@ -218,6 +218,10 @@ class ComicReaderActivity : SimpleActivity() {
                     runOnUiThread { if (!isDestroyed) binding.comicLoading.text = text }
                 }
             }
+            // 選檔時拿的「之後還能讀」權限：只有打開成功、而且只能用網址讀的才用得到（離開時記到「最近看過」），其他的還給系統
+            if (uri != null && !(result is AzuBookArchive.Result.Ok && source.file == null)) {
+                AzuRecentBooks.releaseUnlessListed(appContext, uri)
+            }
             runOnUiThread {
                 if (isDestroyed || isFinishing) return@runOnUiThread
                 when (result) {
@@ -230,6 +234,7 @@ class ComicReaderActivity : SimpleActivity() {
                         pages = listPages(folder)
                         if (pages.isEmpty()) {
                             toast(R.string.azu_book_no_images)
+                            uri?.let { ensureBackgroundThread { AzuRecentBooks.releaseUnlessListed(appContext, it) } }
                             finish()
                             return@runOnUiThread
                         }

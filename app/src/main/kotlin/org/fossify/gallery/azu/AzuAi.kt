@@ -60,6 +60,10 @@ object AzuAi {
     // 小模型看不太出「有人」，但看得出「在滑雪、打網球」；用 60 張測試照調的，見 tools/azu-ai/README.md。
     private const val NEAR_IMPLIED = 0.01f
 
+    // 任意描述裡沒有詞彙表的詞時，「接近最高分」那一條另外要比一般照片高 3 個標準差。
+    // 電腦上試過：「draft」原本找到 6 張（多半不到 1 個標準差，是桌布、截圖），改完剩 1 張；代價是比較弱的也會漏掉（「a skateboard trick」3.9 個標準差留著，「waves」2.6 漏掉）。
+    private const val NEAR_TOP_FREE_Z = 3.0f
+
     // 算一句話的座標時套的句型（跟電腦上算詞彙表時一樣），結果取平均
     private val TEMPLATES = listOf("a photo of %s", "a picture of %s", "%s")
 
@@ -557,11 +561,14 @@ object AzuAi {
          */
         fun matchVector(v: Vocab, vector: ByteArray, mean: Float, std: Float, anchors: IntArray): BooleanArray {
             val standOut = mean + STAND_OUT_Z * std
+            // 沒有詞彙表的詞可以對照時（「draft」「purple」這種），「接近最高分」也要比一般照片高出一截：
+            // 桌布、截圖這種沒什麼內容的圖，最高分本來就低，隨便一個字都會「接近最高分」
+            val nearFloor = if (anchors.isEmpty()) mean + NEAR_TOP_FREE_Z * std else Float.NEGATIVE_INFINITY
             val anchorSims = anchors.map { sims(v, it) }
             return BooleanArray(count) { i ->
                 val s = dot(emb, i * DIM, vector, 0) / SCALE
                 val gap = top[i] - s
-                (gap <= NEAR_TOP || (gap <= STAND_OUT_GAP && s >= standOut)) &&
+                ((gap <= NEAR_TOP && s >= nearFloor) || (gap <= STAND_OUT_GAP && s >= standOut)) &&
                     (anchorSims.isEmpty() || anchorSims.any { top[i] - it[i] <= STAND_OUT_GAP })
             }
         }
@@ -654,16 +661,18 @@ object AzuAi {
 
     @Volatile
     private var textModel: TextModel? = null
-    private var textModelFailed = false
+    private var textModelFailedAt = 0L
 
     private fun textModel(context: Context): TextModel? {
         textModel?.let { return it }
         synchronized(this) {
-            if (textModel == null && !textModelFailed) {
+            // 載入失敗（例如當下記憶體不夠）的話，過一分鐘再試，不要整個 App 開著的期間都不能搜描述
+            val now = System.currentTimeMillis()
+            if (textModel == null && now - textModelFailedAt > 60_000) {
                 try {
                     textModel = TextModel(context)
                 } catch (e: Throwable) {
-                    textModelFailed = true
+                    textModelFailedAt = now
                 }
             }
             return textModel
