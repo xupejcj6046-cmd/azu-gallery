@@ -3,6 +3,7 @@ package org.fossify.gallery.activities
 import android.content.ClipData
 import android.content.Intent
 import android.net.Uri
+import org.fossify.gallery.azu.AzuRecentBooks
 import org.fossify.gallery.azu.openComicArchive
 import android.os.Bundle
 import android.os.Handler
@@ -154,18 +155,23 @@ import java.io.OutputStream
 class MainActivity : SimpleActivity(), DirectoryOperationsListener {
     override var isSearchBarEnabled = true
 
-    // Azu 相簿：用系統的選檔畫面選一個 zip／cbz 漫畫檔來看
+    // Azu 相簿：用系統的選檔畫面選一個漫畫壓縮檔（zip／rar／7z）來看
     private val azuBookPicker = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) openComicArchive(uri)
+        if (uri != null) {
+            AzuRecentBooks.keepAccess(this, uri)
+            openComicArchive(uri)
+        }
     }
 
     private fun azuPickBook() {
         try {
-            // .cbz 在很多手機上會被當成「不明的檔案」，所以也要讓不明的檔案可以選；選錯會有提示
+            // .cbz／.cbr／.cb7 在很多手機上會被當成「不明的檔案」，所以也要讓不明的檔案可以選；選錯會有提示
             azuBookPicker.launch(
                 arrayOf(
                     "application/zip", "application/x-zip", "application/x-zip-compressed",
-                    "application/vnd.comicbook+zip", "application/x-cbz", "application/octet-stream"
+                    "application/vnd.comicbook+zip", "application/x-cbz", "application/octet-stream",
+                    "application/vnd.rar", "application/x-rar", "application/x-rar-compressed", "application/vnd.comicbook-rar",
+                    "application/x-cbr", "application/x-7z-compressed", "application/x-cb7"
                 )
             )
         } catch (e: Exception) {
@@ -537,7 +543,7 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
                 R.id.set_as_default_folder -> setAsDefaultFolder()
                 R.id.more_apps_from_us -> launchMoreAppsFromUsIntent()
                 R.id.azu_tags -> org.fossify.gallery.azu.AzuTags.showBrowseDialog(this) // Azu 相簿
-                R.id.azu_open_book -> azuPickBook() // Azu 相簿
+                R.id.azu_open_book -> AzuRecentBooks.show(this) { azuPickBook() } // Azu 相簿：先列最近看過的
                 R.id.settings -> launchSettings()
                 R.id.about -> launchAbout()
                 else -> return@setOnMenuItemClickListener false

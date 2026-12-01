@@ -38,6 +38,7 @@ import com.bumptech.glide.request.target.Target
 import android.net.Uri
 import android.widget.Toast
 import org.fossify.commons.extensions.beGone
+import org.fossify.commons.helpers.ensureBackgroundThread
 import org.fossify.commons.extensions.beVisible
 import org.fossify.commons.extensions.beVisibleIf
 import org.fossify.commons.extensions.getFilenameFromPath
@@ -71,7 +72,7 @@ class ComicReaderActivity : SimpleActivity() {
     companion object {
         const val EXTRA_PATH = "azu_comic_path"
 
-        /** 要看的是一個 zip／cbz 檔（完整路徑）。從別的 App 或選檔畫面來的則是放在 intent.data */
+        /** 要看的是一個漫畫壓縮檔（zip／rar／7z，完整路徑）。從別的 App 或選檔畫面來的則是放在 intent.data */
         const val EXTRA_ARCHIVE = "azu_comic_archive"
         private const val PREFS = "azu_comic"
         private val IMAGE_EXTENSIONS = setOf("jpg", "jpeg", "png", "webp", "gif", "bmp", "avif", "heic", "heif")
@@ -123,12 +124,15 @@ class ComicReaderActivity : SimpleActivity() {
     private val prefs by lazy { getSharedPreferences(PREFS, Context.MODE_PRIVATE) }
     private var folder = ""
 
-    // 記「看到哪一頁、翻頁方式」用的名字：資料夾就是資料夾路徑，zip／cbz 是壓縮檔的路徑
+    // 記「看到哪一頁、翻頁方式」用的名字：資料夾就是資料夾路徑，壓縮檔是壓縮檔的路徑
     private var bookKey = ""
     private var bookTitle = ""
 
-    // 現在看的是 zip／cbz 時，那個檔案的路徑（從別的 App 開、對不回路徑的話是 null）
+    // 現在看的是漫畫壓縮檔時，那個檔案的路徑（從別的 App 開、對不回路徑的話是 null）
     private var archivePath: String? = null
+
+    // 對不回路徑、只能透過網址讀的壓縮檔：那個網址（記到「最近看過」用）
+    private var sourceUri: Uri? = null
     private var pages: List<File> = emptyList()
     private var scrollMode = false
     private var rightToLeft = true
@@ -193,7 +197,7 @@ class ComicReaderActivity : SimpleActivity() {
         startReading()
     }
 
-    /** zip／cbz：背景把裡面的圖解到暫存區，解好再開始看 */
+    /** 壓縮檔：背景把裡面的圖解到暫存區，解好再開始看 */
     private fun openArchive(path: String?, uri: Uri?) {
         binding.comicBottomBar.beGone()
         binding.comicMode.beGone()
@@ -209,7 +213,9 @@ class ComicReaderActivity : SimpleActivity() {
                 val now = System.currentTimeMillis()
                 if (now - lastShown > 120 || done == total) {
                     lastShown = now
-                    runOnUiThread { if (!isDestroyed) binding.comicLoading.text = getString(R.string.azu_book_opening_progress, done, total) }
+                    // rar／7z 要從頭讀到尾才知道總共幾頁，這時 total 是 0，只顯示解好幾頁
+                    val text = if (total > 0) getString(R.string.azu_book_opening_progress, done, total) else getString(R.string.azu_book_opening_count, done)
+                    runOnUiThread { if (!isDestroyed) binding.comicLoading.text = text }
                 }
             }
             runOnUiThread {
@@ -220,6 +226,7 @@ class ComicReaderActivity : SimpleActivity() {
                         bookKey = source.key
                         bookTitle = source.title
                         archivePath = source.file?.path
+                        sourceUri = if (source.file == null) source.uri else null
                         pages = listPages(folder)
                         if (pages.isEmpty()) {
                             toast(R.string.azu_book_no_images)
@@ -298,6 +305,26 @@ class ComicReaderActivity : SimpleActivity() {
             val fraction = if (scrollMode) currentScrollFraction() else null
             if (fraction != null) editor.putFloat("pos:$bookKey", fraction) else editor.remove("pos:$bookKey")
             editor.apply()
+            recordRecent()
+        }
+    }
+
+    /** 記到「最近看過的漫畫」（主畫面選單「打開漫畫檔」會列出來） */
+    private fun recordRecent() {
+        val archive = archivePath
+        val uri = sourceUri
+        val (kind, target) = when {
+            archive != null -> AzuRecentBooks.KIND_FILE to archive
+            bookKey == folder -> AzuRecentBooks.KIND_FOLDER to folder
+            uri != null -> AzuRecentBooks.KIND_URI to uri.toString()
+            else -> return
+        }
+        val book = AzuRecentBooks.Book(kind, target, bookTitle, currentPage, pages.size, System.currentTimeMillis())
+        val appContext = applicationContext
+        ensureBackgroundThread {
+            // 只能透過網址讀的：要有「之後還能讀」的權限才記，不然清單裡點了也打不開
+            if (kind == AzuRecentBooks.KIND_URI && !AzuRecentBooks.hasPersistedRead(appContext, uri!!)) return@ensureBackgroundThread
+            AzuRecentBooks.record(appContext, book)
         }
     }
 
@@ -630,7 +657,7 @@ class ComicReaderActivity : SimpleActivity() {
     private fun findSiblingBooks() {
         val archive = archivePath
         if (archive != null) {
-            // zip／cbz：上一本／下一本是同一個資料夾裡的其他 zip／cbz
+            // 壓縮檔：上一本／下一本是同一個資料夾裡的其他漫畫壓縮檔
             Thread {
                 try {
                     val current = File(archive)
@@ -709,7 +736,7 @@ class ComicReaderActivity : SimpleActivity() {
         binding.comicNextBook.beVisibleIf(next != null && atEnd && (barsVisible || endReached))
     }
 
-    /** 上一本／下一本顯示的名字：資料夾名，或去掉 .zip／.cbz 的檔名 */
+    /** 上一本／下一本顯示的名字：資料夾名，或去掉副檔名（.zip、.cbr…）的檔名 */
     private fun bookName(path: String): String {
         val name = path.getFilenameFromPath()
         return if (archivePath != null) name.substringBeforeLast('.', name) else name
@@ -878,7 +905,7 @@ private class AzuSizeDrawable(private val w: Int, private val h: Int) : Drawable
     override fun getIntrinsicHeight() = h
 }
 
-/** 打開系統的選檔畫面選好 zip／cbz 之後，或別的畫面要直接開一個壓縮檔時用 */
+/** 打開系統的選檔畫面選好漫畫壓縮檔之後，或別的畫面要直接開一個壓縮檔時用 */
 fun Activity.openComicArchive(uri: Uri) {
     startActivity(
         Intent(this, ComicReaderActivity::class.java)

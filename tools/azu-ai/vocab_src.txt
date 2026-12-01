@@ -1,12 +1,16 @@
 # Azu 相簿 AI 看圖搜尋的詞彙表（原始檔）。
-# 每行：代號 | 給模型看的英文描述 | 上層代號（可空白） | 中文說法（逗號分隔，第一個是顯示用的名字） | 英文說法（逗號分隔）
-# 搜上層的詞（例如「動物」）會連同下層（貓、狗…）一起找。改了這個檔要重跑 build_vocab.py。
+# 每行：代號 | 給模型看的英文描述 | 上層代號（可空白） | 中文說法（逗號分隔，第一個是顯示用的名字） | 英文說法（逗號分隔） | 也算（可省略） | 門檻（可省略）
+# 搜上層的詞（例如「動物」）會連同下層（貓、狗…）一起找。改了這個檔要重跑 build_vocab.py、refstats.py、pack_vocab.py。
+# - 英文描述可以寫好幾個，用分號隔開（會取平均）。
+# - 「也算」：這個詞也算是哪些詞（逗號分隔），例如「滑雪」也算「人」。小模型看不太出「有人」，
+#   但看得出「在滑雪、打網球」，所以搜「人」時這些也算——只是要求比較嚴：這個詞要幾乎是這張圖最像的詞（App 的 NEAR_IMPLIED）。
+# - 「門檻」：比一般照片高出幾個標準差才算（預設 4）。只有少數詞另外調（見 決策紀錄.md）。
 
 # ---- 人 ----
 person | a person | | 人,人物,人像,有人 | person,people
 man | a man | person | 男人,男生,男性,男子 | man,men
 woman | a woman | person | 女人,女生,女性,女子 | woman,women
-child | a child | person | 小孩,孩子,兒童,小朋友,小孩子 | child,children,kid,kids
+child | a group of children; children | person | 小孩,孩子,兒童,小朋友,小孩子 | child,children,kid,kids | | 3.0
 baby | a baby | person | 嬰兒,寶寶,小嬰兒,小寶寶 | baby,babies
 elderly | an elderly person | person | 老人,長輩,爺爺,奶奶,阿公,阿嬤 | elderly,old people
 selfie | a selfie | person | 自拍,自拍照 | selfie,selfies
@@ -18,7 +22,7 @@ wedding | a wedding | person | 婚禮,結婚,婚紗,婚宴 | wedding
 graduation | a graduation ceremony | person | 畢業,畢業典禮,畢業照 | graduation
 birthday | a birthday party with a cake and candles | | 生日,慶生,生日派對 | birthday
 party | a party | person | 派對,聚會,聚餐 | party
-concert | a concert with stage lights | | 演唱會,音樂會,表演,舞台 | concert,stage
+concert | a concert with stage lights | | 演唱會,音樂會,表演,舞台 | concert,stage | person
 cosplay | a cosplay costume | person | cosplay,角色扮演,扮裝 | cosplay
 portrait | a close-up portrait of a face | person | 大頭照,臉,特寫,證件照 | portrait,face
 hand | a hand | | 手,手指,手部 | hand,hands
@@ -282,24 +286,24 @@ mirror | a mirror | | 鏡子 | mirror
 
 # ---- 活動、運動 ----
 sport | a sport | | 運動,比賽 | sport,sports
-skiing | skiing | sport | 滑雪 | skiing,ski
-surfing | surfing | sport | 衝浪 | surfing
-skateboarding | skateboarding | sport | 滑板 | skateboard
+skiing | skiing | sport | 滑雪 | skiing,ski | person
+surfing | surfing | sport | 衝浪 | surfing | person
+skateboarding | skateboarding | sport | 滑板 | skateboard | person
 swimming | swimming | sport | 游泳 | swimming
-running | running | sport | 跑步,慢跑,馬拉松 | running,marathon
+running | running | sport | 跑步,慢跑,馬拉松 | running,marathon | person
 hiking | hiking on a trail | sport | 爬山,登山,健行,步道 | hiking,trail
-cycling | cycling | sport | 騎車,騎腳踏車 | cycling
-baseball | baseball | sport | 棒球 | baseball
-basketball | basketball | sport | 籃球 | basketball
-soccer | soccer | sport | 足球 | soccer,football
-tennis | tennis | sport | 網球 | tennis
-badminton | badminton | sport | 羽球,羽毛球 | badminton
-volleyball | volleyball | sport | 排球 | volleyball
-golf | golf | sport | 高爾夫 | golf
+cycling | cycling | sport | 騎車,騎腳踏車 | cycling | person
+baseball | baseball | sport | 棒球 | baseball | person
+basketball | basketball | sport | 籃球 | basketball | person
+soccer | soccer | sport | 足球 | soccer,football | person
+tennis | tennis | sport | 網球 | tennis | person
+badminton | badminton | sport | 羽球,羽毛球 | badminton | person
+volleyball | volleyball | sport | 排球 | volleyball | person
+golf | golf | sport | 高爾夫 | golf | person
 fishing | fishing | | 釣魚 | fishing
-yoga | yoga | sport | 瑜珈 | yoga
-dancing | dancing | | 跳舞,舞蹈 | dance,dancing
-diving | scuba diving underwater | sport | 潛水,浮潛,水下 | diving,underwater
+yoga | yoga | sport | 瑜珈 | yoga | person
+dancing | dancing | | 跳舞,舞蹈 | dance,dancing | person
+diving | scuba diving underwater | sport | 潛水,浮潛,水下 | diving,underwater | person
 cooking | cooking | | 煮飯,做菜,下廚,烹飪 | cooking
 travel | travel | | 旅行,旅遊 | travel
 

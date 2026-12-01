@@ -1,6 +1,6 @@
 Azu Gallery - AI image search: third-party notices
 
-vision.tflite, azu_ai_vocab.bin
+vision.tflite, text.tflite, azu_ai_text.bin, azu_ai_vocab.bin
   Derived from TinyCLIP-ViT-8M-16-Text-3M-YFCC15M
   https://github.com/wkcn/TinyCLIP  /  https://huggingface.co/wkcn/TinyCLIP-ViT-8M-16-Text-3M-YFCC15M
   Copyright (c) Microsoft Corporation.
@@ -24,6 +24,11 @@ vision.tflite, azu_ai_vocab.bin
   LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
   OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
   SOFTWARE.
+
+azu_ai_merges.txt
+  The CLIP byte-pair-encoding merge list (the same list TinyCLIP uses), from OpenAI CLIP
+  https://github.com/openai/CLIP
+  Copyright (c) 2021 OpenAI. Licensed under the MIT License (same terms as above).
 
 Runtime library
   LiteRT (formerly TensorFlow Lite) 1.4.2, com.google.ai.edge.litert:litert

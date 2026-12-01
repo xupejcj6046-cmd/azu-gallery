@@ -16,6 +16,9 @@ import java.util.Calendar
  *
  * - 設定裡有打開「AI 看圖搜尋」時：這個詞是 AI 認得的東西（貓、海邊、收據…），而且圖片內容符合（見 AzuAi）
  *
+ * 有打開 AI 看圖搜尋時，日期、類型、#標籤以外的詞會再合成一句描述交給 AI 看（「a red bus」「海邊的狗」），
+ * 圖片內容符合這句描述的也算——跟上面「每個詞都要符合」是「或」的關係。
+ *
  * 因為「檔名裡有這個詞」一直都算，所以以前搜得到的，現在照樣搜得到。
  */
 object AzuSearch {
@@ -23,11 +26,14 @@ object AzuSearch {
     class Query internal constructor(
         val text: String,
         internal val tokens: List<Token>,
+        // 日期、類型、#標籤以外的詞合成的一句描述，AI 看得懂的話：圖片內容符合這句的，那些詞就不用各自符合
+        internal val phrase: ((Medium) -> Boolean)? = null,
     ) {
         val isEmpty get() = tokens.isEmpty()
     }
 
-    internal class Token(val word: String, val special: ((Medium) -> Boolean)?)
+    /** hard：日期、類型、#標籤這種「篩選條件」（不會合進描述裡，一定要符合） */
+    internal class Token(val word: String, val special: ((Medium) -> Boolean)?, val hard: Boolean = false)
 
     private val VIDEO = setOf("影片", "視訊", "錄影", "video", "videos")
     private val IMAGE = setOf("圖片", "照片", "相片", "photo", "photos", "image", "images")
@@ -37,17 +43,29 @@ object AzuSearch {
     private val SCREENSHOT = setOf("截圖", "螢幕截圖", "擷取畫面", "screenshot", "screenshots")
     private val EDITED = setOf("編輯過", "已編輯", "修過", "edited")
     private val FAVORITE = setOf("最愛", "我的最愛", "收藏", "favorite", "favorites")
+    private val FILE_NAME_LIKE = Regex("[_./\\\\]|\\d{3,}")
 
     fun parse(context: Context, text: String, now: Long = System.currentTimeMillis()): Query {
         val app = context.applicationContext
         val tokens = text.trim().split(Regex("[\\s\\u3000]+")).filter { it.isNotEmpty() }.map { raw ->
             val word = raw.lowercase()
-            val rule = special(app, word, now)
+            val hard = hardRule(app, word, now)
+            val rule = hard ?: tagRule(app, word)
             // AI 看圖搜尋有打開、這個詞又在詞彙表裡：圖片內容符合的也算
             val ai = AzuAi.matcher(app, word)
-            Token(word, if (rule == null) ai else if (ai == null) rule else { m -> rule(m) || ai(m) })
+            Token(word, if (rule == null) ai else if (ai == null) rule else { m -> rule(m) || ai(m) }, hard = hard != null)
         }
-        return Query(text, tokens)
+        // 其他的詞合成一句給 AI 看（只有一個詞、而且是詞彙表裡的詞時，上面已經處理過了）
+        val free = tokens.filter { !it.hard }
+        val freeText = free.joinToString(" ") { it.word }
+        val phrase = when {
+            free.isEmpty() -> null
+            free.size == 1 && AzuAi.isVocabWord(app, free[0].word) -> null
+            // 看起來是在找檔名（IMG_1234、DSC01234.jpg）：不用 AI
+            FILE_NAME_LIKE.containsMatchIn(freeText) -> null
+            else -> AzuAi.phraseMatcher(app, freeText)
+        }
+        return Query(text, tokens, phrase)
     }
 
     /** includeFolder：資料夾名稱也算（在單一資料夾裡搜尋時不要，不然打資料夾的名字會全部符合） */
@@ -55,12 +73,15 @@ object AzuSearch {
         if (query.tokens.isEmpty()) return true
         val name = medium.name.lowercase()
         val folder = if (includeFolder) medium.parentPath.getFilenameFromPath().lowercase() else ""
-        return query.tokens.all { token ->
+        fun hit(token: Token) =
             name.contains(token.word) || (includeFolder && folder.contains(token.word)) || token.special?.invoke(medium) == true
-        }
+
+        val phrase = query.phrase ?: return query.tokens.all { hit(it) }
+        return query.tokens.all { !it.hard || hit(it) } && (query.tokens.all { it.hard || hit(it) } || phrase(medium))
     }
 
-    private fun special(context: Context, word: String, now: Long): ((Medium) -> Boolean)? {
+    /** 篩選條件：#標籤、類型、日期。不是的話回傳 null */
+    private fun hardRule(context: Context, word: String, now: Long): ((Medium) -> Boolean)? {
         // 「#標籤」：有這個標籤的（要整個一樣）
         if (word.length > 1 && (word[0] == '#' || word[0] == '＃')) {
             val tag = word.substring(1)
@@ -91,7 +112,11 @@ object AzuSearch {
                 c.get(Calendar.MONTH) + 1 == monthDay.first && (monthDay.second == 0 || c.get(Calendar.DAY_OF_MONTH) == monthDay.second)
             }
         }
-        // 其他的詞：標籤名稱裡有這個詞也算（完全沒用過標籤就不用查）
+        return null
+    }
+
+    /** 其他的詞：標籤名稱裡有這個詞也算（完全沒用過標籤就不用查） */
+    private fun tagRule(context: Context, word: String): ((Medium) -> Boolean)? {
         if (!AzuTags.isEmpty(context)) return { m -> AzuTags.anyTagContains(context, m.path, word) }
         return null
     }

@@ -5,24 +5,33 @@ import android.net.Uri
 import android.os.Environment
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
+import android.util.Log
 import org.fossify.gallery.R
+import me.zhanghai.android.libarchive.Archive
+import me.zhanghai.android.libarchive.ArchiveEntry
 import java.io.File
+import java.io.FileOutputStream
+import java.nio.ByteBuffer
+import java.nio.charset.CharacterCodingException
 import java.nio.charset.Charset
+import java.nio.charset.CodingErrorAction
 import java.security.MessageDigest
 import java.util.zip.ZipEntry
 import java.util.zip.ZipException
 import java.util.zip.ZipFile
 
 /**
- * Azu 相簿：直接看 zip／cbz 漫畫檔。
+ * Azu 相簿：直接看漫畫壓縮檔（zip／cbz、rar／cbr、7z／cb7）。
  * 做法是把壓縮檔裡的圖片解到 App 自己的暫存區（cache/azu_books/），再用原本的看本模式打開那個資料夾，
  * 所以翻頁、捲動、長圖分段載入、記住看到哪一頁這些都跟看資料夾一樣。
  * - 原本的壓縮檔只讀不寫，不會被改到。
  * - 解出來的圖放在暫存區：同一本再打開不用重解；太久沒看或佔太多空間時自動清掉（見 [trim]），系統空間不夠時也會自己清。
- * - 只支援 zip 格式（.zip、.cbz）。rar／7z（.cbr、.cb7）要另外的程式庫，沒有做。
+ * - zip 用系統內建的讀法；rar、7z 用 libarchive（BSD 授權，經由 libarchive-android，Apache-2.0）。
+ *   判斷格式看的是檔案開頭，不看副檔名：副檔名寫 .cbr 其實是 zip 的檔案很常見。
+ * - 不支援：有密碼的、分卷的（part1.rar…）、PDF。
  */
 object AzuBookArchive {
-    val ARCHIVE_EXTENSIONS = setOf("cbz", "zip")
+    val ARCHIVE_EXTENSIONS = setOf("cbz", "zip", "cbr", "rar", "cb7", "7z")
     private val IMAGE_EXTENSIONS = setOf("jpg", "jpeg", "png", "webp", "gif", "bmp", "avif", "heic", "heif")
     private const val DIR = "azu_books"
     private const val DONE_MARK = ".azu_done"
@@ -110,18 +119,21 @@ object AzuBookArchive {
     private fun hash(text: String): String =
         MessageDigest.getInstance("SHA-1").digest(text.toByteArray()).take(10).joinToString("") { "%02x".format(it) }
 
-    private fun isPageEntry(entry: ZipEntry): Boolean {
-        if (entry.isDirectory) return false
-        val name = entry.name.replace('\\', '/')
+    private fun isPageEntry(entry: ZipEntry) = !entry.isDirectory && isPageName(entry.name)
+
+    private fun isPageName(rawName: String): Boolean {
+        val name = rawName.replace('\\', '/')
         if (name.startsWith("__MACOSX/") || name.contains("/__MACOSX/")) return false
         val last = name.substringAfterLast('/')
         return !last.startsWith('.') && last.substringAfterLast('.', "").lowercase() in IMAGE_EXTENSIONS
     }
 
     /** 照資料夾一層一層比（每一層用自然排序），章節資料夾裡的頁才不會跟別章混在一起 */
-    private val entryOrder = Comparator<ZipEntry> { a, b ->
-        val pa = a.name.replace('\\', '/').split('/')
-        val pb = b.name.replace('\\', '/').split('/')
+    private val entryOrder = Comparator<ZipEntry> { a, b -> nameOrder.compare(a.name, b.name) }
+
+    private val nameOrder = Comparator<String> { a, b ->
+        val pa = a.replace('\\', '/').split('/')
+        val pb = b.replace('\\', '/').split('/')
         for (i in 0 until minOf(pa.size, pb.size)) {
             // 一邊是檔案、一邊還有下一層：檔案（封面之類）排前面
             val aIsFile = i == pa.lastIndex
@@ -133,17 +145,109 @@ object AzuBookArchive {
         pa.size - pb.size
     }
 
-    private fun magicKind(file: File): String? = try {
+    private enum class Kind { ZIP, RAR, SEVEN_ZIP, PDF, UNKNOWN }
+
+    /** 看檔案開頭幾個位元組判斷格式 */
+    private fun magicKind(file: File): Kind = try {
         val head = ByteArray(8)
         val read = file.inputStream().use { it.read(head) }
+
+        fun starts(vararg bytes: Int) = read >= bytes.size && bytes.indices.all { head[it] == bytes[it].toByte() }
         when {
-            read >= 4 && head[0] == 'R'.code.toByte() && head[1] == 'a'.code.toByte() && head[2] == 'r'.code.toByte() && head[3] == '!'.code.toByte() -> "RAR"
-            read >= 4 && head[0] == '7'.code.toByte() && head[1] == 'z'.code.toByte() && head[2] == 0xBC.toByte() && head[3] == 0xAF.toByte() -> "7z"
-            read >= 4 && head[0] == '%'.code.toByte() && head[1] == 'P'.code.toByte() && head[2] == 'D'.code.toByte() && head[3] == 'F'.code.toByte() -> "PDF"
-            else -> null
+            starts(0x50, 0x4B) -> Kind.ZIP
+            starts('R'.code, 'a'.code, 'r'.code, '!'.code) -> Kind.RAR
+            starts('7'.code, 'z'.code, 0xBC, 0xAF) -> Kind.SEVEN_ZIP
+            starts('%'.code, 'P'.code, 'D'.code, 'F'.code) -> Kind.PDF
+            else -> Kind.UNKNOWN
         }
     } catch (e: Exception) {
-        null
+        Kind.UNKNOWN
+    }
+
+    /** 壓縮檔裡的檔名：照 UTF-8 讀，不是 UTF-8 的（舊版 Windows 壓的中文、日文檔名）改用不會失敗的讀法。檔名只拿來排順序 */
+    private fun entryName(bytes: ByteArray?): String {
+        if (bytes == null) return ""
+        return try {
+            Charsets.UTF_8.newDecoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT)
+                .decode(ByteBuffer.wrap(bytes)).toString()
+        } catch (e: CharacterCodingException) {
+            String(bytes, Charsets.ISO_8859_1)
+        }
+    }
+
+    private class PasswordException : Exception()
+
+    /**
+     * rar／7z：用 libarchive 從頭讀到尾（這兩種格式常常是「固實壓縮」，跳著讀很慢），
+     * 圖片先照讀到的順序存成暫時的名字，全部讀完再照檔名排好、改成 00001、00002…
+     */
+    private fun extractWithLibarchive(
+        context: Context,
+        file: File,
+        work: File,
+        books: File,
+        isCancelled: () -> Boolean,
+        onProgress: (Int, Int) -> Unit,
+    ): Result {
+        val found = ArrayList<Pair<String, File>>()
+        val archive = Archive.readNew()
+        try {
+            // 檔名一律轉成 UTF-8。不設的話 7z（檔名用 UTF-16 存）一遇到中文檔名就整個打不開
+            Archive.setCharset(archive, "UTF-8".toByteArray())
+            Archive.readSupportFilterAll(archive)
+            Archive.readSupportFormatRar(archive)
+            Archive.readSupportFormatRar5(archive)
+            Archive.readSupportFormat7zip(archive)
+            Archive.readOpenFileName(archive, file.path.toByteArray(), 64 * 1024)
+            val buffer = ByteBuffer.allocateDirect(128 * 1024)
+            while (found.size < MAX_PAGES) {
+                if (isCancelled()) return Result.Cancelled
+                val entry = Archive.readNextHeader(archive)
+                if (entry == 0L) break
+                if (ArchiveEntry.filetype(entry) != ArchiveEntry.AE_IFREG) continue
+                val name = ArchiveEntry.pathnameUtf8(entry) ?: entryName(ArchiveEntry.pathname(entry))
+                if (!isPageName(name)) continue
+                if (ArchiveEntry.isEncrypted(entry)) throw PasswordException()
+                if (ArchiveEntry.sizeIsSet(entry) && ArchiveEntry.size(entry) > MAX_PAGE_BYTES) continue
+                if (books.usableSpace < SPARE_BYTES) return Result.Failed(context.getString(R.string.azu_book_no_space))
+
+                val extension = name.substringAfterLast('.', "").lowercase()
+                val out = File(work, "t%05d.%s".format(found.size + 1, extension))
+                var written = 0L
+                FileOutputStream(out).channel.use { channel ->
+                    while (true) {
+                        buffer.clear()
+                        Archive.readData(archive, buffer)
+                        val n = buffer.position()
+                        if (n == 0) break
+                        written += n
+                        if (written > MAX_PAGE_BYTES) break
+                        buffer.flip()
+                        while (buffer.hasRemaining()) channel.write(buffer)
+                    }
+                }
+                if (written > MAX_PAGE_BYTES || written == 0L) {
+                    out.delete()
+                    continue
+                }
+                found.add(name to out)
+                onProgress(found.size, 0)
+            }
+        } finally {
+            try {
+                Archive.free(archive)
+            } catch (ignored: Exception) {
+            }
+        }
+        if (found.isEmpty()) return Result.Failed(context.getString(R.string.azu_book_no_images))
+        found.sortWith { a, b -> nameOrder.compare(a.first, b.first) }
+        found.forEachIndexed { index, (_, temp) ->
+            val target = File(work, "%05d.%s".format(index + 1, temp.extension))
+            if (!temp.renameTo(target)) return Result.Failed(context.getString(R.string.azu_book_open_failed))
+        }
+        return Result.Ok(work)
     }
 
     /** 檔名不是 UTF-8 的壓縮檔（舊版 Windows 壓的中文、日文檔名）用預設方式會打不開，改用不會失敗的編碼再試。檔名只拿來排順序 */
@@ -181,11 +285,11 @@ object AzuBookArchive {
             target.deleteRecursively()
             trim(context, keep = null)
 
-            var zip = source.file
-            if (zip == null) {
+            var archive = source.file
+            if (archive == null) {
                 // 只能透過網址讀的：先整個複製進來（zip 要能跳著讀）
                 val uri = source.uri ?: return Result.Failed(context.getString(R.string.azu_book_open_failed))
-                val copy = File(books, "incoming_${System.nanoTime()}.zip")
+                val copy = File(books, "incoming_${System.nanoTime()}.bin")
                 incoming = copy
                 val input = context.contentResolver.openInputStream(uri) ?: return Result.Failed(context.getString(R.string.azu_book_open_failed))
                 input.use { stream ->
@@ -200,15 +304,31 @@ object AzuBookArchive {
                         }
                     }
                 }
-                zip = copy
+                archive = copy
             }
 
-            magicKind(zip)?.let { return Result.Failed(context.getString(R.string.azu_book_unsupported, it)) }
+            val kind = magicKind(archive)
+            if (kind == Kind.PDF) return Result.Failed(context.getString(R.string.azu_book_unsupported, "PDF"))
 
             val work = File(books, "${target.name}.tmp${System.nanoTime()}")
             temp = work
             work.mkdirs()
-            val result: Result = withZip(zip) { zipFile ->
+            val result: Result = if (kind == Kind.RAR || kind == Kind.SEVEN_ZIP) {
+                try {
+                    extractWithLibarchive(context, archive, work, books, isCancelled, onProgress)
+                } catch (e: PasswordException) {
+                    Result.Failed(context.getString(R.string.azu_book_password))
+                } catch (e: Throwable) {
+                    // 讀檔出錯，或這支手機載入不了 libarchive（例如 Intel 處理器的裝置）
+                    Log.w("AzuBook", "libarchive failed: ${archive.name}", e)
+                    // 連檔名都加密的 rar：libarchive 在讀目錄時就丟「Encryption is not supported」
+                    if (e.message?.contains("ncrypt") == true) {
+                        Result.Failed(context.getString(R.string.azu_book_password))
+                    } else {
+                        Result.Failed(context.getString(R.string.azu_book_open_failed))
+                    }
+                }
+            } else withZip(archive) { zipFile ->
                 val entries = zipFile.entries().asSequence().filter { isPageEntry(it) }.take(MAX_PAGES).toList().sortedWith(entryOrder)
                 if (entries.isEmpty()) return@withZip Result.Failed(context.getString(R.string.azu_book_no_images))
                 val declared = entries.sumOf { it.size.coerceAtLeast(0) }

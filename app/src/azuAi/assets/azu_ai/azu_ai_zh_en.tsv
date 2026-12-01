@@ -1,0 +1,253 @@
+# Azu 相簿 AI 看圖搜尋：把中文的搜尋組成英文句子用的小字典（詞彙表以外的形容詞、數量、動作、位置…）。
+# 每行：中文 <TAB> 英文。詞彙表（vocab_src.txt）裡的中文說法會自動加進來，不用寫在這裡。
+# 搜尋「紅色的車」：「紅色」查這裡得到 red、「車」查詞彙表得到 car，組成「red car」交給文字模型。
+# 「的、和、在、一隻…」這種字直接跳過（寫在 AzuAi.kt 的 SKIP_CHARS）。改了這個檔要複製到 app/src/azuAi/assets/azu_ai/azu_ai_zh_en.tsv。
+# ---- 顏色 ----
+紅色	red
+紅	red
+橘色	orange
+橙色	orange
+黃色	yellow
+黃	yellow
+綠色	green
+綠	green
+藍色	blue
+藍	blue
+紫色	purple
+紫	purple
+粉紅色	pink
+粉紅	pink
+粉色	pink
+白色	white
+白	white
+黑色	black
+黑	black
+灰色	gray
+灰	gray
+咖啡色	brown
+棕色	brown
+褐色	brown
+金色	gold
+銀色	silver
+彩色	colorful
+黑白	black and white
+# ---- 數量 ----
+一	one
+兩	two
+二	two
+三	three
+四	four
+五	five
+很多	many
+許多	many
+一群	a group of
+一堆	a pile of
+滿滿	full of
+單獨	alone
+一個人	a single person
+# ---- 大小、樣子 ----
+大	big
+小	small
+巨大	huge
+迷你	tiny
+長	long
+短	short
+高	tall
+胖	fat
+瘦	thin
+可愛	cute
+漂亮	beautiful
+美麗	beautiful
+帥	handsome
+醜	ugly
+新	new
+舊	old
+老	old
+空	empty
+滿	full
+乾淨	clean
+髒	dirty
+亮	bright
+暗	dark
+模糊	blurry
+清楚	sharp
+溼	wet
+濕	wet
+乾	dry
+熱	hot
+冷	cold
+圓	round
+方	square
+透明	transparent
+毛茸茸	fluffy
+閃亮	shiny
+木頭	wooden
+木	wooden
+玻璃	glass
+金屬	metal
+石頭	stone
+紙	paper
+塑膠	plastic
+# ---- 時間、天氣 ----
+早上	morning
+清晨	early morning
+中午	noon
+下午	afternoon
+傍晚	evening
+黃昏	dusk
+晚上	night
+夜晚	night
+夜裡	night
+半夜	midnight
+白天	daytime
+春天	spring
+夏天	summer
+秋天	autumn
+冬天	winter
+晴天	sunny
+陰天	cloudy
+下雨	raining
+下雪	snowing
+颱風	typhoon
+# ---- 動作 ----
+跑	running
+走路	walking
+走	walking
+散步	walking
+坐	sitting
+坐著	sitting
+站	standing
+站著	standing
+躺	lying
+躺著	lying
+睡	sleeping
+睡覺	sleeping
+吃	eating
+吃飯	eating
+喝	drinking
+玩	playing
+玩耍	playing
+笑	smiling
+微笑	smiling
+哭	crying
+跳	jumping
+飛	flying
+抱	holding
+拿	holding
+拿著	holding
+牽手	holding hands
+騎	riding
+開車	driving
+看	looking at
+讀	reading
+看書	reading a book
+寫	writing
+唱歌	singing
+彈	playing
+拍照	taking a photo
+排隊	waiting in line
+工作	working
+打	playing
+比讚	thumbs up
+比耶	peace sign
+# ---- 位置 ----
+旁邊	next to
+前面	in front of
+後面	behind
+上面	on top of
+下面	under
+裡面	inside
+外面	outside
+中間	in the middle of
+附近	near
+窗邊	by the window
+桌上	on a table
+床上	on a bed
+手上	in a hand
+水裡	in the water
+天上	in the sky
+地上	on the ground
+路上	on the road
+# ---- 人、穿著 ----
+穿	wearing
+戴	wearing
+戴眼鏡	wearing glasses
+眼鏡	glasses
+長髮	long hair
+短髮	short hair
+金髮	blond hair
+鬍子	beard
+制服	uniform
+西裝	suit
+裙子	skirt
+褲子	pants
+外套	jacket
+毛衣	sweater
+口罩	face mask
+學生	student
+老師	teacher
+醫生	doctor
+警察	police officer
+朋友	friends
+媽媽	mother
+爸爸	father
+哥哥	brother
+姊姊	sister
+姐姐	sister
+弟弟	little brother
+妹妹	little sister
+男孩	boy
+女孩	girl
+男孩子	boy
+女孩子	girl
+# ---- 其他常見的東西 ----
+天空	sky
+雲	clouds
+太陽	sun
+草地	grass
+草	grass
+石頭路	stone path
+牆	wall
+地板	floor
+窗戶	window
+門口	entrance
+屋頂	roof
+樓梯	stairs
+車站	station
+港口	harbor
+夜市	night market
+寺廟	temple
+老街	old street
+煙火	fireworks
+燈	lights
+霓虹燈	neon lights
+蠟燭	candles
+影子	shadow
+倒影	reflection
+水	water
+火	fire
+冰	ice
+煙	smoke
+花	flowers
+葉子	leaves
+樹	tree
+玩具	toy
+紙箱	cardboard box
+箱子	box
+籃子	basket
+盤子	plate
+碗	bowl
+筷子	chopsticks
+湯匙	spoon
+叉子	fork
+瓶子	bottle
+杯子	cup
+鍵盤	keyboard
+滑鼠	mouse
+螢幕	screen
+手機	phone
+相機	camera
+字	text
+文字	text
+數字	numbers
+表格	table

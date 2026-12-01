@@ -1,6 +1,7 @@
 """把 vocab_src.txt 做成 App 用的兩個檔：
-  out/azu_ai_vocab.tsv  每行：代號 <TAB> 上層的編號（沒有是 -1） <TAB> 中文說法（逗號分隔） <TAB> 英文說法
+  out/azu_ai_vocab.tsv  每行：代號 <TAB> 上層的編號（沒有是 -1） <TAB> 中文說法（逗號分隔） <TAB> 英文說法 <TAB> 「也算」的詞的編號（逗號分隔，可空白）
   out/azu_ai_vocab.bin  'AZV1' + 版本(int32) + 個數(int32) + 維度(int32) + 個數×維度 個 int8（文字向量 ×127）
+  out/vocab_z.npy       每個詞的門檻（給 pack_vocab.py 用）
 用法：venv/Scripts/python build_vocab.py [版本號]"""
 import os
 import struct
@@ -22,15 +23,18 @@ for line in open(os.path.join(HERE, "vocab_src.txt"), encoding="utf-8"):
     if not line or line.startswith("#"):
         continue
     parts = [p.strip() for p in line.split("|")]
-    assert len(parts) == 5, line
-    key, prompt, parent, zh, en = parts
-    rows.append(dict(key=key, prompt=prompt, parent=parent,
-                     zh=[a.strip() for a in zh.split(",") if a.strip()], en=[a.strip().lower() for a in en.split(",") if a.strip()]))
+    assert 5 <= len(parts) <= 7, line
+    parts += [""] * (7 - len(parts))
+    key, prompt, parent, zh, en, also, z = parts
+    rows.append(dict(key=key, prompts=[x.strip() for x in prompt.split(";") if x.strip()], parent=parent,
+                     zh=[a.strip() for a in zh.split(",") if a.strip()], en=[a.strip().lower() for a in en.split(",") if a.strip()],
+                     also=[a.strip() for a in also.split(",") if a.strip()], z=float(z) if z else 4.0))
 keys = [r["key"] for r in rows]
 assert len(set(keys)) == len(keys), [k for k in keys if keys.count(k) > 1]
 index = {k: i for i, k in enumerate(keys)}
 for r in rows:
     assert not r["parent"] or r["parent"] in index, r
+    assert all(a in index for a in r["also"]), r
     assert r["zh"], r
     for a in r["zh"] + r["en"]:
         assert "\t" not in a and "," not in a
@@ -54,7 +58,7 @@ def embed(text):
 
 emb = []
 for r in rows:
-    e = sum(embed(t.format(r["prompt"])) for t in TEMPLATES)
+    e = sum(embed(t.format(p)) for p in r["prompts"] for t in TEMPLATES)
     emb.append(e / np.linalg.norm(e))
 emb = np.stack(emb).astype(np.float32)
 q = np.clip(np.round(emb * 127), -127, 127).astype(np.int8)
@@ -63,11 +67,13 @@ out = os.path.join(HERE, "out")
 os.makedirs(out, exist_ok=True)
 with open(os.path.join(out, "azu_ai_vocab.tsv"), "w", encoding="utf-8", newline="\n") as f:
     for r in rows:
-        f.write("%s\t%d\t%s\t%s\n" % (r["key"], index[r["parent"]] if r["parent"] else -1, ",".join(r["zh"]), ",".join(r["en"])))
+        f.write("%s\t%d\t%s\t%s\t%s\n" % (r["key"], index[r["parent"]] if r["parent"] else -1, ",".join(r["zh"]), ",".join(r["en"]),
+                                         ",".join(str(index[a]) for a in r["also"])))
 with open(os.path.join(out, "azu_ai_vocab.bin"), "wb") as f:
     f.write(b"AZV1" + struct.pack("<iii", VERSION, len(rows), emb.shape[1]))
     f.write(q.tobytes())
 np.save(os.path.join(out, "vocab_fp32.npy"), emb)
+np.save(os.path.join(out, "vocab_z.npy"), np.array([r["z"] for r in rows], dtype=np.float32))
 print("詞彙 %d 個，向量 %s，量化誤差（相似度）最低 %.4f" % (len(rows), emb.shape, ((q / 127.0) * emb).sum(1).min() / np.linalg.norm(q / 127.0, axis=1).max()))
 aliases = {}
 for r in rows:

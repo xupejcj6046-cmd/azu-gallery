@@ -138,6 +138,7 @@ android {
         generateLocaleConfig = true
         // Azu 相簿：AI 模型檔不要壓縮，才能直接對應到記憶體（本來就壓不太小）
         noCompress += "tflite"
+        noCompress += "bin" // AI 搜尋的查詞表（約 13 MB）：不壓縮才能直接對應到記憶體
     }
 
     tasks.withType<KotlinCompile> {
@@ -209,6 +210,9 @@ dependencies {
     } else {
         compileOnly("com.google.ai.edge.litert:litert:1.4.2")
     }
+    // Azu 相簿：看 rar／7z 漫畫檔用的 libarchive（BSD 授權；Android 版包裝 libarchive-android 是 Apache-2.0）。
+    // 用 1.1.6：64 位元的原生程式庫已經是 16 KB 對齊；1.1.7 要 compileSdk 37 才編得過。
+    implementation("me.zhanghai.android.libarchive:library:1.1.6")
     implementation(libs.androidx.print)
     implementation(libs.android.image.cropper)
     implementation(libs.exif)

@@ -8,11 +8,11 @@ import org.fossify.gallery.R
 import java.io.File
 
 /**
- * Azu 相簿：分享照片時去掉位置資訊（拍照地點的經緯度）。
- * - 不動原本的檔案：有位置資訊的照片先複製一份到 App 的暫存區，把位置拿掉，分享那一份。
+ * Azu 相簿：分享照片和影片時去掉位置資訊（拍攝地點的經緯度）。
+ * - 不動原本的檔案：有位置資訊的先複製一份到 App 的暫存區，把位置拿掉，分享那一份。
  * - 只拿掉位置（GPS 開頭的欄位），拍攝時間、相機型號、轉向都留著，畫質不變。
- * - 只處理得了 JPG、PNG、WebP。其他格式（HEIC、RAW…）裡有位置的話去不掉，會照原樣分享並提醒。
- * - 影片不處理（照原樣分享）。
+ * - JPG、PNG、WebP 用系統內建的 ExifInterface；HEIC、AVIF、DNG 和 MP4、MOV 影片用 AzuLocationStrip 自己抹。
+ * - 其他格式（其他 RAW 檔…）裡有位置的話去不掉，會照原樣分享並提醒。
  */
 object AzuShareClean {
     private const val DIR = "azu_share"
@@ -20,7 +20,9 @@ object AzuShareClean {
     private const val MAX_CACHE_BYTES = 300L * 1024 * 1024
     private const val NOTICE_FROM = 8
     private val WRITABLE = setOf("jpg", "jpeg", "png", "webp")
-    private val READABLE = WRITABLE + setOf("heic", "heif", "avif", "dng")
+    private val READABLE = WRITABLE + setOf("cr2", "nef", "arw", "orf", "rw2", "raf")
+    private const val SPARE_BYTES = 64L * 1024 * 1024
+    private const val BIG_FILE = 50L * 1024 * 1024
 
     private val GPS_TAGS = listOf(
         ExifInterface.TAG_GPS_VERSION_ID,
@@ -77,6 +79,7 @@ object AzuShareClean {
         }
         // 一次分享很多張時要花一點時間（每張有位置的都要複製一份），先說一聲，不然看起來像沒反應
         if (paths.size >= NOTICE_FROM) activity.toast(R.string.azu_share_preparing)
+        var noticeShown = paths.size >= NOTICE_FROM
         ensureBackgroundThread {
             val dir = File(activity.cacheDir, DIR)
             cleanOld(dir)
@@ -86,7 +89,13 @@ object AzuShareClean {
             val result = ArrayList<String>(paths.size)
             paths.forEachIndexed { index, path ->
                 val copy = try {
-                    strip(path, File(batch, index.toString()))
+                    strip(path, File(batch, index.toString())) {
+                        // 大的影片要複製一陣子，先說一聲
+                        if (!noticeShown) {
+                            noticeShown = true
+                            activity.runOnUiThread { activity.toast(R.string.azu_share_preparing) }
+                        }
+                    }
                 } catch (e: Exception) {
                     StripResult.Failed
                 }
@@ -127,9 +136,10 @@ object AzuShareClean {
         class Clean(val path: String) : StripResult()
     }
 
-    private fun strip(path: String, folder: File): StripResult {
+    private fun strip(path: String, folder: File, onBigCopy: () -> Unit): StripResult {
         val source = File(path)
         val extension = source.extension.lowercase()
+        if (extension in AzuLocationStrip.EXTENSIONS && source.isFile) return stripOwn(source, folder, onBigCopy)
         if (extension !in READABLE || !source.isFile) return StripResult.Nothing
         if (!hasLocation(ExifInterface(path))) return StripResult.Nothing
         if (extension !in WRITABLE) return StripResult.Failed
@@ -150,6 +160,30 @@ object AzuShareClean {
             return StripResult.Failed
         }
         return StripResult.Clean(copy.path)
+    }
+
+    /** HEIC、AVIF、DNG、MP4、MOV：先在原檔上找（只讀），有位置才複製一份、在複本上抹掉 */
+    private fun stripOwn(source: File, folder: File, onBigCopy: () -> Unit): StripResult {
+        val found = try {
+            AzuLocationStrip.scan(source, patch = false)
+        } catch (e: Exception) {
+            // 看不懂的檔案：影片多半是別的 App 存的、本來就沒有位置，照原樣分享；照片的話提醒一下
+            return if (source.extension.lowercase() in AzuLocationStrip.VIDEO) StripResult.Nothing else StripResult.Failed
+        }
+        if (found == 0) return StripResult.Nothing
+
+        folder.mkdirs()
+        if (folder.usableSpace < source.length() + SPARE_BYTES) return StripResult.Failed
+        if (source.length() > BIG_FILE) onBigCopy()
+        val copy = File(folder, source.name)
+        source.copyTo(copy, overwrite = true)
+        try {
+            AzuLocationStrip.scan(copy, patch = true)
+            if (AzuLocationStrip.scan(copy, patch = false) == 0) return StripResult.Clean(copy.path)
+        } catch (ignored: Exception) {
+        }
+        copy.delete()
+        return StripResult.Failed
     }
 
     /**

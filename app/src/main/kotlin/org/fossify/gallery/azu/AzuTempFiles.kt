@@ -11,7 +11,7 @@ import java.io.File
  *   App 剛啟動時不會有編輯到一半的畫面；就算系統幫忙還原編輯畫面，它一開始也會自己清一次重來。
  * - 編輯後「分享」做出來的圖、分享時去掉位置的複本、動態相片抽出來的影片：放超過一天的清掉
  *   （太早清的話，收檔案的那個 App 可能還沒讀完）。
- * - 看 zip／cbz 漫畫檔時解出來的圖：超過 7 天沒打開的清掉，總量超過約 1.5 GB 時從最久沒看的開始清。
+ * - 看 zip／rar／7z 漫畫檔時解出來的圖：超過 7 天沒打開的清掉，總量超過約 1.5 GB 時從最久沒看的開始清。
  * 縮圖快取不動（那個有上限，而且清掉之後相簿會變慢）。
  */
 object AzuTempFiles {
@@ -30,7 +30,7 @@ object AzuTempFiles {
                 }
             } catch (ignored: Exception) {
             }
-            // 看 zip／cbz 時解出來的圖：沒解完的殘留、太久沒看的、佔太多的清掉
+            // 看漫畫壓縮檔時解出來的圖：沒解完的殘留、太久沒看的、佔太多的清掉
             AzuBookArchive.trim(context.applicationContext, keep = null, startup = true)
         }.start()
     }

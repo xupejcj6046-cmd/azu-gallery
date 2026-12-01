@@ -79,6 +79,10 @@ Azu 相簿是 [Fossify Gallery](https://github.com/FossifyOrg/Gallery) 的修改
 | `azu/AzuReport.kt`（新增）、`App.kt`、`azu/AzuUpdates.kt`、`commons/…/helpers/AzuAboutHooks.kt`、`commons/…/compose/screens/AboutScreen.kt`、`commons/…/activities/AboutActivity.kt` | 「關於」頁的「回報問題」；閃退時把錯誤訊息存在 App 自己的資料夾（不連網） |
 | `azu/AzuAi.kt`（新增）、`azu/AzuSearch.kt`、`activities/SettingsActivity.kt`、`layout/activity_settings.xml`、`activities/MainActivity.kt`、`app/build.gradle.kts`、`app/proguard-rules.pro`、`azu-build.ps1` | AI 看圖搜尋（實驗功能，預設關閉）：手機上跑的看圖模型 + 詞彙表；`-PAZU_AI=false`（`azu-build.ps1 -NoAi`）可以編不帶 AI 的安裝檔 |
 | `app/src/azuAi/assets/azu_ai/`（新增）、`tools/azu-ai/`（新增） | AI 看圖搜尋的模型（TinyCLIP ViT-8M/16 的圖片部分，Microsoft，MIT 授權，轉成 TFLite）和詞彙表，以及它們的原始檔、產生方式。執行程式庫是 LiteRT 1.4.2（Google，Apache-2.0）。授權聲明在 `azu_ai/NOTICE.txt` |
+| `azu/AzuBookArchive.kt`、`app/build.gradle.kts`、`foss/AndroidManifest.xml`、`activities/MainActivity.kt` | 漫畫檔多支援 rar／cbr、7z／cb7：用 libarchive（`me.zhanghai.android.libarchive:library` 1.1.6，Apache-2.0；裡面的 libarchive 是 BSD 授權）從頭讀到尾解出圖片；看開頭的位元組判斷格式（副檔名寫錯也開得了）；有密碼、分卷壓縮會提示 |
+| `azu/AzuRecentBooks.kt`（新增）、`azu/ComicReaderActivity.kt`、`activities/MainActivity.kt`、`azu/AzuFolderRename.kt` | 「打開漫畫檔」先列出最近看過的 30 本和看到第幾頁；選檔畫面選的檔保留讀取權限，下次可以直接從清單開；上鎖、隱藏的資料夾不列出；資料夾改名時清單跟著改 |
+| `azu/AzuLocationStrip.kt`（新增）、`azu/AzuShareClean.kt` | 分享時去掉位置資訊多支援 HEIC／HEIF／AVIF、DNG 照片和 MP4／MOV／M4V／3GP 影片：在複本上直接把位置欄位抹掉（不重新編碼） |
+| `azu/AzuAi.kt`、`azu/AzuSearch.kt`、`app/src/azuAi/assets/azu_ai/`（`text.tflite`、`azu_ai_text.bin`、`azu_ai_merges.txt`、`azu_ai_zh_en.tsv` 新增）、`tools/azu-ai/` | AI 看圖搜尋可以打任意描述：TinyCLIP 的文字部分（MIT）在手機上算，斷詞用 OpenAI CLIP 的合併表（MIT）；中文描述用小字典拼成英文。詞彙表加「也算」（搜「人」時滑雪、網球也算）和個別門檻（小孩） |
 | `.github/dependabot.yml`（刪除） | 避免自動開一堆更新請求 |
 
 ## 怎麼編譯

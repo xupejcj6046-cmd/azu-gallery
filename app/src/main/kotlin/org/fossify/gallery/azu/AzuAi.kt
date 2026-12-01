@@ -34,9 +34,11 @@ import kotlin.math.sqrt
  * 2. 安裝檔裡另外放一份詞彙表：三百多個常見的東西（貓、海邊、收據、動漫…），每個詞事先在電腦上算好同一種座標。
  *    詞彙表的原始檔和產生方式在專案的 tools/azu-ai/。
  * 3. 搜尋時，輸入的詞如果在詞彙表裡，就比對「圖的座標」和「詞的座標」有多接近。
+ * 4. 不在詞彙表裡的描述（「a red bus」「海邊的狗」）：用模型的「文字」那一半（也在安裝檔裡）當場算出那句話的座標再比對。
+ *    這個模型只懂英文，中文的描述先用詞彙表和一份小字典（azu_ai_zh_en.tsv）拆成詞、組成英文；有不認得的字就不用 AI。
  *
  * 全部在手機裡完成：不連網，照片和算出來的數字都不會離開手機。
- * 模型只認得詞彙表裡的詞，而且看的是「這張圖主要是什麼」，所以不是每張都找得到，也會有認錯的。
+ * 看的是「這張圖主要是什麼」，所以不是每張都找得到，也會有認錯的。
  */
 object AzuAi {
     private const val DIM = 512
@@ -53,6 +55,13 @@ object AzuAi {
     private const val NEAR_TOP = 0.02f
     private const val STAND_OUT_Z = 4.0f
     private const val STAND_OUT_GAP = 0.06f
+
+    // 「也算」的詞（詞彙表第 5 欄，例如「滑雪」也算「人」）：要幾乎是這張圖最像的詞才算。
+    // 小模型看不太出「有人」，但看得出「在滑雪、打網球」；用 60 張測試照調的，見 tools/azu-ai/README.md。
+    private const val NEAR_IMPLIED = 0.01f
+
+    // 算一句話的座標時套的句型（跟電腦上算詞彙表時一樣），結果取平均
+    private val TEMPLATES = listOf("a photo of %s", "a picture of %s", "%s")
 
     private val MEAN = floatArrayOf(0.48145466f, 0.4578275f, 0.40821073f)
     private val STD = floatArrayOf(0.26862954f, 0.26130258f, 0.27577711f)
@@ -79,10 +88,15 @@ object AzuAi {
 
     // ---------------------------------------------------------------- 詞彙表
 
-    /** words：使用者可能打的說法（小寫）→ 這個說法代表的詞，連同它下層的詞（「動物」包含貓、狗…） */
+    /**
+     * words：使用者可能打的說法（小寫）→ 這個說法代表的詞，連同它下層的詞（「動物」包含貓、狗…）
+     * implied：同一個說法「也算」的詞（搜「人」時的滑雪、網球…），比對時要求比較嚴
+     * zhWords：中文說法 → 英文（把中文描述組成英文句子用）
+     */
     class Vocab(
         val version: Int, val count: Int, val zhNames: Array<String>, val enNames: Array<String>, val vectors: ByteArray,
         val refMean: FloatArray, val refStd: FloatArray, val words: Map<String, IntArray>,
+        val implied: Map<String, IntArray>, val zhWords: Map<String, String>,
     )
 
     @Volatile
@@ -120,6 +134,8 @@ object AzuAi {
         val refStd = FloatArray(count).also { stats.get(it) }
 
         val parent = IntArray(count)
+        val also = Array(count) { IntArray(0) }
+        val zhWords = HashMap<String, String>()
         val zh = Array(count) { "" }
         val en = Array(count) { "" }
         val aliases = ArrayList<List<String>>(count)
@@ -131,6 +147,8 @@ object AzuAi {
             zh[i] = zhAliases.firstOrNull() ?: cols[0]
             en[i] = enAliases.firstOrNull() ?: cols[0]
             aliases.add((zhAliases + enAliases).map { it.lowercase() })
+            also[i] = cols.getOrElse(4) { "" }.split(',').mapNotNull { it.trim().toIntOrNull() }.filter { it in 0 until count }.toIntArray()
+            for (alias in zhAliases) if (alias.any { it.code >= 128 }) zhWords.putIfAbsent(alias.lowercase(), en[i])
         }
         // 每個詞連同它下層的所有詞
         val children = Array(count) { ArrayList<Int>() }
@@ -151,7 +169,17 @@ object AzuAi {
             val all = family(i)
             for (alias in aliases[i]) words.getOrPut(alias) { LinkedHashSet() }.addAll(all)
         }
-        return Vocab(version, count, zh, en, vectors, refMean, refStd, words.mapValues { it.value.toIntArray() })
+        // 「也算」：哪些詞（連同下層）也算是這個說法
+        val implied = HashMap<String, IntArray>()
+        for ((alias, own) in words) {
+            val extra = LinkedHashSet<Int>()
+            for (i in 0 until count) if (i !in own && also[i].any { it in own }) extra.addAll(family(i))
+            extra.removeAll(own)
+            if (extra.isNotEmpty()) implied[alias] = extra.toIntArray()
+        }
+        return Vocab(
+            version, count, zh, en, vectors, refMean, refStd, words.mapValues { it.value.toIntArray() }, implied, zhWords,
+        )
     }
 
     /** 可以搜的詞（給設定裡的說明用）；手機語言是中文就給中文 */
@@ -179,6 +207,16 @@ object AzuAi {
 
     // ---------------------------------------------------------------- 模型
 
+    /** 安裝檔裡沒有壓縮的檔案直接對應到記憶體，不用整個讀進來；萬一被壓縮了就整個讀進來 */
+    private fun mapAsset(context: Context, name: String): ByteBuffer = try {
+        context.assets.openFd("$ASSET_DIR/$name").use { fd ->
+            FileInputStream(fd.fileDescriptor).channel.use { it.map(FileChannel.MapMode.READ_ONLY, fd.startOffset, fd.declaredLength) }
+        }
+    } catch (e: Exception) {
+        val bytes = context.assets.open("$ASSET_DIR/$name").use { it.readBytes() }
+        ByteBuffer.allocateDirect(bytes.size).order(ByteOrder.nativeOrder()).apply { put(bytes); rewind() }
+    }
+
     private class Model(context: Context) {
         private val interpreter: Interpreter
         private val input: ByteBuffer = ByteBuffer.allocateDirect(SIZE * SIZE * 3 * 4).order(ByteOrder.nativeOrder())
@@ -186,15 +224,7 @@ object AzuAi {
         private val pixels = IntArray(SIZE * SIZE)
 
         init {
-            val model: ByteBuffer = try {
-                // 模型檔在安裝檔裡沒有壓縮，可以直接對應到記憶體，不用整個讀進來
-                context.assets.openFd("$ASSET_DIR/vision.tflite").use { fd ->
-                    FileInputStream(fd.fileDescriptor).channel.use { it.map(FileChannel.MapMode.READ_ONLY, fd.startOffset, fd.declaredLength) }
-                }
-            } catch (e: Exception) {
-                val bytes = context.assets.open("$ASSET_DIR/vision.tflite").use { it.readBytes() }
-                ByteBuffer.allocateDirect(bytes.size).order(ByteOrder.nativeOrder()).apply { put(bytes); rewind() }
-            }
+            val model: ByteBuffer = mapAsset(context, "vision.tflite")
             // 最多用一半的核心（上限 4），掃描的時候手機還是可以順順地用
             val threads = (Runtime.getRuntime().availableProcessors() / 2).coerceIn(1, 4)
             interpreter = Interpreter(model, Interpreter.Options().setNumThreads(threads))
@@ -502,7 +532,7 @@ object AzuAi {
             FloatArray(count) { i -> dot(emb, i * DIM, v.vectors, offset) / SCALE }
         }
 
-        fun match(v: Vocab, concepts: IntArray): BooleanArray {
+        fun match(v: Vocab, concepts: IntArray, implied: IntArray): BooleanArray {
             val hit = BooleanArray(count)
             for (c in concepts) {
                 val s = sims(v, c)
@@ -513,7 +543,27 @@ object AzuAi {
                     if (gap <= NEAR_TOP || (gap <= STAND_OUT_GAP && s[i] >= standOut)) hit[i] = true
                 }
             }
+            for (c in implied) {
+                val s = sims(v, c)
+                for (i in 0 until count) if (!hit[i] && top[i] - s[i] <= NEAR_IMPLIED) hit[i] = true
+            }
             return hit
+        }
+
+        /**
+         * 一句話的座標（int8）：規則跟詞彙表的詞一樣，「一般照片」的平均和標準差是當場算的。
+         * anchors：句子裡出現的詞彙表的詞。有的話，圖片至少要跟其中一個詞沾得上邊（離最高分 STAND_OUT_GAP 以內），
+         * 不然「紫色的公車」會因為「紫色」找到一堆紫色的桌布、截圖。
+         */
+        fun matchVector(v: Vocab, vector: ByteArray, mean: Float, std: Float, anchors: IntArray): BooleanArray {
+            val standOut = mean + STAND_OUT_Z * std
+            val anchorSims = anchors.map { sims(v, it) }
+            return BooleanArray(count) { i ->
+                val s = dot(emb, i * DIM, vector, 0) / SCALE
+                val gap = top[i] - s
+                (gap <= NEAR_TOP || (gap <= STAND_OUT_GAP && s >= standOut)) &&
+                    (anchorSims.isEmpty() || anchorSims.any { top[i] - it[i] <= STAND_OUT_GAP })
+            }
         }
     }
 
@@ -565,7 +615,296 @@ object AzuAi {
         val concepts = v.words[word] ?: return null
         val snap = snapshot(appContext) ?: return null
         if (snap.count == 0) return null
-        val hit = snap.match(v, concepts)
+        val hit = snap.match(v, concepts, v.implied[word] ?: IntArray(0))
         return { medium -> snap.index[medium.path]?.let { hit[it] } ?: false }
     }
+
+    /** 這個詞在不在詞彙表裡（不用打開 AI 也能問；給搜尋決定要不要把好幾個詞合成一句） */
+    fun isVocabWord(context: Context, word: String): Boolean = vocab(context.applicationContext)?.words?.containsKey(word) == true
+
+    /**
+     * 搜尋用：一整句描述（「a red bus」「海邊的狗」）。看得懂就回傳「這個檔案符不符合」的判斷；看不懂、或 AI 沒打開就回傳 null。
+     * 要在背景執行緒呼叫（第一次會載入文字模型，大約半秒）。
+     */
+    fun phraseMatcher(context: Context, phrase: String): ((Medium) -> Boolean)? {
+        val appContext = context.applicationContext
+        if (!isEnabled(appContext)) return null
+        val v = vocab(appContext) ?: return null
+        val text = textModel(appContext) ?: return null
+        val english = text.toEnglish(v, phrase) ?: return null
+        val query = text.query(english) ?: return null
+        val snap = snapshot(appContext) ?: return null
+        if (snap.count == 0) return null
+        val hit = snap.matchVector(v, query.vector, query.mean, query.std, anchors(v, english))
+        return { medium -> snap.index[medium.path]?.let { hit[it] } ?: false }
+    }
+
+    /** 英文句子裡出現的詞彙表的詞（單字或相連的兩個字，例如 bus、teddy bear），連同下層的詞 */
+    private fun anchors(v: Vocab, english: String): IntArray {
+        val words = english.lowercase().split(' ').filter { it.isNotEmpty() }
+        val out = LinkedHashSet<Int>()
+        for (i in words.indices) {
+            v.words[words[i]]?.let { out.addAll(it.asList()) }
+            if (i + 1 < words.size) v.words[words[i] + " " + words[i + 1]]?.let { out.addAll(it.asList()) }
+        }
+        return out.toIntArray()
+    }
+
+    // ---------------------------------------------------------------- 文字模型（搜任意描述）
+
+    @Volatile
+    private var textModel: TextModel? = null
+    private var textModelFailed = false
+
+    private fun textModel(context: Context): TextModel? {
+        textModel?.let { return it }
+        synchronized(this) {
+            if (textModel == null && !textModelFailed) {
+                try {
+                    textModel = TextModel(context)
+                } catch (e: Throwable) {
+                    textModelFailed = true
+                }
+            }
+            return textModel
+        }
+    }
+
+    private class PhraseQuery(val vector: ByteArray, val mean: Float, val std: Float)
+
+    /**
+     * 模型的「文字」那一半（TinyCLIP 的文字編碼器，3 層，約 2.5 MB），加上：
+     * - azu_ai_text.bin：查詞表（4.9 萬個詞 × 256，8 位元）、投影矩陣、287 張一般照片的圖片座標
+     * - azu_ai_merges.txt：斷詞用的合併表（CLIP 的 BPE）
+     * - azu_ai_zh_en.tsv：中文組英文用的小字典
+     * 查詞表不放在模型裡是為了小：放在模型裡要 4 倍大。產生方式見 tools/azu-ai/。
+     */
+    private class TextModel(context: Context) {
+        private val interpreter: Interpreter
+        private val data: ByteBuffer = mapAsset(context, "azu_ai_text.bin").order(ByteOrder.LITTLE_ENDIAN)
+        private val vocabSize: Int
+        private val dim: Int
+        private val outDim: Int
+        private val seq: Int
+        private val refCount: Int
+        private val scalesAt: Int
+        private val projAt: Int
+        private val refAt: Int
+        private val tableAt: Int
+        private val proj: FloatArray
+        private val ranks = HashMap<String, Int>(64 * 1024)
+        private val ids = HashMap<String, Int>(64 * 1024)
+        private val byteChars = arrayOfNulls<String>(256)
+        private val zhEn = HashMap<String, String>()
+        private val input: ByteBuffer
+        private val output: Array<Array<FloatArray>>
+        private val queries = object : LinkedHashMap<String, PhraseQuery>(16, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, PhraseQuery>?) = size > 32
+        }
+
+        init {
+            require(data.get(0) == 'A'.code.toByte() && data.get(1) == 'Z'.code.toByte() && data.get(2) == 'T'.code.toByte() && data.get(3) == '1'.code.toByte())
+            vocabSize = data.getInt(4)
+            dim = data.getInt(8)
+            outDim = data.getInt(12)
+            seq = data.getInt(16)
+            refCount = data.getInt(20)
+            require(outDim == DIM)
+            scalesAt = 24
+            projAt = scalesAt + vocabSize * 4
+            refAt = projAt + dim * outDim * 4
+            tableAt = refAt + refCount * DIM
+            require(data.capacity() == tableAt + vocabSize * dim)
+            proj = FloatArray(dim * outDim) { data.getFloat(projAt + it * 4) }
+
+            // CLIP 的斷詞：每個位元組先換成一個字（可以印出來的字照舊），詞號 0～255 是單一個字，256～511 是「字＋結尾」，之後照合併表的順序
+            val bs = ArrayList<Int>()
+            bs.addAll('!'.code..'~'.code)
+            bs.addAll(0xA1..0xAC)
+            bs.addAll(0xAE..0xFF)
+            val cs = ArrayList<Int>(bs)
+            var extra = 0
+            for (b in 0..255) if (b !in bs) {
+                bs.add(b)
+                cs.add(256 + extra++)
+            }
+            for (k in 0 until 256) {
+                val ch = cs[k].toChar().toString()
+                byteChars[bs[k]] = ch
+                ids[ch] = k
+                ids["$ch</w>"] = 256 + k
+            }
+            context.assets.open("$ASSET_DIR/azu_ai_merges.txt").bufferedReader().useLines { lines ->
+                var rank = 0
+                for (line in lines) {
+                    if (line.isEmpty()) continue
+                    val space = line.indexOf(' ')
+                    ranks[line] = rank
+                    ids[line.substring(0, space) + line.substring(space + 1)] = 512 + rank
+                    rank++
+                }
+            }
+            require(ids.size == vocabSize - 2)
+            context.assets.open("$ASSET_DIR/azu_ai_zh_en.tsv").bufferedReader().useLines { lines ->
+                for (line in lines) {
+                    if (line.startsWith("#")) continue
+                    val cols = line.split('\t')
+                    if (cols.size >= 2 && cols[0].isNotBlank() && cols[1].isNotBlank()) zhEn[cols[0].trim().lowercase()] = cols[1].trim()
+                }
+            }
+
+            interpreter = Interpreter(mapAsset(context, "text.tflite"), Interpreter.Options().setNumThreads(2))
+            input = ByteBuffer.allocateDirect(seq * dim * 4).order(ByteOrder.nativeOrder())
+            output = Array(1) { Array(seq) { FloatArray(dim) } }
+        }
+
+        private fun bpe(chars: List<String>): List<String> {
+            val parts = ArrayList(chars)
+            parts[parts.lastIndex] = parts.last() + "</w>"
+            while (parts.size > 1) {
+                var best = -1
+                var bestRank = Int.MAX_VALUE
+                for (i in 0 until parts.size - 1) {
+                    val r = ranks[parts[i] + " " + parts[i + 1]] ?: continue
+                    if (r < bestRank) {
+                        bestRank = r
+                        best = i
+                    }
+                }
+                if (best < 0) break
+                parts[best] = parts[best] + parts[best + 1]
+                parts.removeAt(best + 1)
+            }
+            return parts
+        }
+
+        /** 英文句子 → 詞號（開頭、結尾各加一個特別的詞號；太長的截掉） */
+        private fun tokenize(text: String): IntArray {
+            val clean = text.lowercase(Locale.ROOT).replace(SPACES, " ").trim()
+            val out = ArrayList<Int>()
+            out.add(vocabSize - 2)
+            for (m in WORD.findAll(clean)) {
+                val chars = m.value.toByteArray(Charsets.UTF_8).map { byteChars[it.toInt() and 0xFF]!! }
+                for (piece in bpe(chars)) out.add(ids[piece] ?: (vocabSize - 1))
+                if (out.size >= seq - 1) break
+            }
+            while (out.size > seq - 1) out.removeAt(out.lastIndex)
+            out.add(vocabSize - 1)
+            return out.toIntArray()
+        }
+
+        /** 一句英文的座標（長度 1） */
+        private fun encode(text: String): FloatArray {
+            val tokens = tokenize(text)
+            input.rewind()
+            for (p in 0 until seq) {
+                if (p < tokens.size) {
+                    val id = tokens[p]
+                    val scale = data.getFloat(scalesAt + id * 4)
+                    val row = tableAt + id * dim
+                    for (k in 0 until dim) input.putFloat(data.get(row + k) * scale)
+                } else {
+                    for (k in 0 until dim) input.putFloat(0f)
+                }
+            }
+            input.rewind()
+            interpreter.run(input, output)
+            // 結尾那個詞號的位置就是整句的結果，再乘上投影矩陣
+            val h = output[0][tokens.size - 1]
+            val e = FloatArray(outDim)
+            for (k in 0 until dim) {
+                val x = h[k]
+                val base = k * outDim
+                for (j in 0 until outDim) e[j] += x * proj[base + j]
+            }
+            var norm = 0.0
+            for (x in e) norm += x * x
+            val s = if (norm > 0.0) (1.0 / sqrt(norm)).toFloat() else 0f
+            for (j in e.indices) e[j] *= s
+            return e
+        }
+
+        @Synchronized
+        fun query(english: String): PhraseQuery? {
+            queries[english]?.let { return it }
+            val sum = FloatArray(DIM)
+            for (t in TEMPLATES) {
+                val e = encode(t.format(english))
+                for (j in 0 until DIM) sum[j] += e[j]
+            }
+            var norm = 0.0
+            for (x in sum) norm += x * x
+            if (norm <= 0.0) return null
+            val scale = (127.0 / sqrt(norm)).toFloat()
+            val vector = ByteArray(DIM) { (sum[it] * scale).roundToInt().coerceIn(-127, 127).toByte() }
+            // 「一般照片」對這句話的分數：平均、標準差
+            val refs = ByteArray(refCount * DIM)
+            for (k in refs.indices) refs[k] = data.get(refAt + k)
+            var mean = 0.0
+            var square = 0.0
+            for (r in 0 until refCount) {
+                val s = dot(refs, r * DIM, vector, 0) / SCALE
+                mean += s
+                square += s * s
+            }
+            mean /= refCount
+            val std = sqrt((square / refCount - mean * mean).coerceAtLeast(1e-8)).toFloat()
+            return PhraseQuery(vector, mean.toFloat(), std.coerceAtLeast(0.005f)).also { queries[english] = it }
+        }
+
+        /**
+         * 搜尋框打的字 → 英文句子。英文照原樣；中文用詞彙表和小字典從左邊開始找最長的詞換成英文，
+         * 「的、在、一隻」這種跳過。有不認得的中文字就回傳 null（不硬猜）。
+         */
+        fun toEnglish(v: Vocab, text: String): String? {
+            val s = text.lowercase(Locale.ROOT)
+            val words = ArrayList<String>()
+            var i = 0
+            while (i < s.length) {
+                val ch = s[i]
+                if (ch.isWhitespace() || ch in PUNCTUATION) {
+                    i++
+                    continue
+                }
+                if (ch.code < 128) {
+                    var j = i
+                    while (j < s.length && s[j].code < 128 && !s[j].isWhitespace()) j++
+                    words.add(s.substring(i, j))
+                    i = j
+                    continue
+                }
+                var matched = 0
+                for (len in minOf(MAX_WORD, s.length - i) downTo 1) {
+                    val piece = s.substring(i, i + len)
+                    if (piece in SKIP_WORDS) {
+                        matched = len
+                        break
+                    }
+                    val english = zhEn[piece] ?: v.zhWords[piece]
+                    if (english != null) {
+                        words.add(english)
+                        matched = len
+                        break
+                    }
+                }
+                if (matched > 0) {
+                    i += matched
+                    continue
+                }
+                if (ch in SKIP_CHARS) {
+                    i++
+                    continue
+                }
+                return null
+            }
+            return if (words.isEmpty()) null else words.joinToString(" ")
+        }
+    }
+
+    private val SPACES = Regex("\\s+")
+    private val WORD = Regex("[a-z]+|[0-9]|[^\\sa-z0-9]+")
+    private const val MAX_WORD = 8
+    private const val PUNCTUATION = "，,。.、！!？?：:；;「」『』（）()"
+    private val SKIP_WORDS = setOf("照片", "相片", "圖片", "一張", "一個", "一隻", "一位", "一台", "一輛", "一條", "有的", "那些", "這些")
+    private const val SKIP_CHARS = "的地得和跟與及在有是著了個隻張位條輛台些把被從到又也很都還就那這裡上中之其或"
 }

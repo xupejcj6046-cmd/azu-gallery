@@ -23,7 +23,7 @@
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize"
             android:exported="false" />
 
-        <!-- Azu 相簿：在檔案管理員點 zip／cbz 時，「用其他 App 開啟」的清單裡會有 Azu 相簿。
+        <!-- Azu 相簿：在檔案管理員點 zip／cbz／rar／cbr／7z／cb7 時，「用其他 App 開啟」的清單裡會有 Azu 相簿。
              用別名是為了讓看本模式本身維持不對外開放：從這裡進來的只收檔案網址，不收路徑參數。 -->
         <activity-alias
             android:name="com.azucat.gallery.OpenBook"
@@ -40,8 +40,15 @@
                 <data android:mimeType="application/x-zip-compressed" />
                 <data android:mimeType="application/vnd.comicbook+zip" />
                 <data android:mimeType="application/x-cbz" />
+                <data android:mimeType="application/vnd.rar" />
+                <data android:mimeType="application/x-rar" />
+                <data android:mimeType="application/x-rar-compressed" />
+                <data android:mimeType="application/vnd.comicbook-rar" />
+                <data android:mimeType="application/x-cbr" />
+                <data android:mimeType="application/x-7z-compressed" />
+                <data android:mimeType="application/x-cb7" />
             </intent-filter>
-            <!-- 有些檔案管理員不知道 .cbz 是什麼，會當成「不明的檔案」送出來：看檔名結尾 -->
+            <!-- 有些檔案管理員不知道 .cbz／.cbr／.cb7 是什麼，會當成「不明的檔案」送出來：看檔名結尾 -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -54,6 +61,16 @@
                 <data android:pathPattern=".*\\..*\\..*\\.cbz" />
                 <data android:pathPattern=".*\\.CBZ" />
                 <data android:pathPattern=".*\\..*\\.CBZ" />
+                <data android:pathPattern=".*\\.cbr" />
+                <data android:pathPattern=".*\\..*\\.cbr" />
+                <data android:pathPattern=".*\\..*\\..*\\.cbr" />
+                <data android:pathPattern=".*\\.CBR" />
+                <data android:pathPattern=".*\\..*\\.CBR" />
+                <data android:pathPattern=".*\\.cb7" />
+                <data android:pathPattern=".*\\..*\\.cb7" />
+                <data android:pathPattern=".*\\..*\\..*\\.cb7" />
+                <data android:pathPattern=".*\\.CB7" />
+                <data android:pathPattern=".*\\..*\\.CB7" />
             </intent-filter>
         </activity-alias>
 
