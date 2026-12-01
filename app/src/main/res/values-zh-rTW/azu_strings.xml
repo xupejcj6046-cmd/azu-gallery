@@ -152,6 +152,7 @@
     <string name="azu_book_open_failed">打不開這個檔案（可能已損壞、有密碼、是分卷壓縮的其中一個，或不是漫畫壓縮檔）</string>
     <string name="azu_book_no_images">這個壓縮檔裡沒有圖片</string>
     <string name="azu_book_no_space">手機空間不夠，沒辦法打開這一本</string>
+    <string name="azu_book_too_big">這一本解開後超過 4 GB，太大了打不開</string>
     <string name="azu_book_unsupported">這是 %s 檔，目前只能看 zip、cbz、rar、cbr、7z、cb7</string>
     <string name="azu_book_no_picker">這支手機打不開選檔畫面。請在檔案管理員點那個檔案，選「用 Azu 相簿（看漫畫）開啟」</string>
     <string name="azu_report_title">回報問題</string>

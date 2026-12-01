@@ -40,6 +40,29 @@ object AzuBookArchive {
     private const val KEEP_TOTAL_BYTES = 1536L * 1024 * 1024
     private const val KEEP_MS = 7L * 24 * 60 * 60 * 1000
     private const val SPARE_BYTES = 64L * 1024 * 1024
+    /** 一本最多解出多少（一般漫畫遠用不到；擋住異常或惡意的壓縮檔把手機空間塞滿） */
+    private const val MAX_BOOK_BYTES = 4L * 1024 * 1024 * 1024
+    /** 解壓途中每寫多少就看一次剩餘空間 */
+    private const val SPACE_CHECK_EVERY = 8L * 1024 * 1024
+
+    /** 解壓超過上限（整本太大或手機空間不夠）：中止，顯示 [messageId] */
+    private class OverBudget(val messageId: Int) : Exception()
+
+    /** 整本解壓的用量：每次寫入前先記帳，超過總上限、或剩餘空間低於 [SPARE_BYTES] 就中止 */
+    private class Budget(private val books: File) {
+        private var total = 0L
+        private var sinceCheck = 0L
+
+        fun spend(bytes: Int) {
+            total += bytes
+            sinceCheck += bytes
+            if (total > MAX_BOOK_BYTES) throw OverBudget(R.string.azu_book_too_big)
+            if (sinceCheck >= SPACE_CHECK_EVERY) {
+                sinceCheck = 0
+                if (books.usableSpace < SPARE_BYTES) throw OverBudget(R.string.azu_book_no_space)
+            }
+        }
+    }
 
     /** 要打開的一本：file 有值 = 可以直接讀的檔案；不然就是只能透過 uri 讀的（要先整個複製進來） */
     class Source(val file: File?, val uri: Uri?, val key: String, val title: String)
@@ -192,6 +215,7 @@ object AzuBookArchive {
         onProgress: (Int, Int) -> Unit,
     ): Result {
         val found = ArrayList<Pair<String, File>>()
+        val budget = Budget(books)
         val archive = Archive.readNew()
         try {
             // 檔名一律轉成 UTF-8。不設的話 7z（檔名用 UTF-16 存）一遇到中文檔名就整個打不開
@@ -224,6 +248,7 @@ object AzuBookArchive {
                         if (n == 0) break
                         written += n
                         if (written > MAX_PAGE_BYTES) break
+                        budget.spend(n)
                         buffer.flip()
                         while (buffer.hasRemaining()) channel.write(buffer)
                     }
@@ -318,6 +343,8 @@ object AzuBookArchive {
                     extractWithLibarchive(context, archive, work, books, isCancelled, onProgress)
                 } catch (e: PasswordException) {
                     Result.Failed(context.getString(R.string.azu_book_password))
+                } catch (e: OverBudget) {
+                    throw e
                 } catch (e: Throwable) {
                     // 讀檔出錯，或這支手機載入不了 libarchive（例如 Intel 處理器的裝置）
                     Log.w("AzuBook", "libarchive failed", e)
@@ -334,7 +361,10 @@ object AzuBookArchive {
                 val entries = zipFile.entries().asSequence().filter { isPageEntry(it) }.take(MAX_PAGES).toList().sortedWith(entryOrder)
                 if (entries.isEmpty()) return@withZip Result.Failed(context.getString(R.string.azu_book_no_images))
                 val declared = entries.sumOf { it.size.coerceAtLeast(0) }
+                if (declared > MAX_BOOK_BYTES) return@withZip Result.Failed(context.getString(R.string.azu_book_too_big))
                 if (books.usableSpace < declared + SPARE_BYTES) return@withZip Result.Failed(context.getString(R.string.azu_book_no_space))
+                // 寫的時候照實際寫出的量再算一次（壓縮檔裡寫的大小可能不準）
+                val budget = Budget(books)
                 val buffer = ByteArray(128 * 1024)
                 entries.forEachIndexed { index, entry ->
                     if (isCancelled()) return@withZip Result.Cancelled
@@ -348,6 +378,7 @@ object AzuBookArchive {
                                 if (n < 0) break
                                 written += n
                                 if (written > MAX_PAGE_BYTES) break
+                                budget.spend(n)
                                 output.write(buffer, 0, n)
                             }
                         }
@@ -368,6 +399,8 @@ object AzuBookArchive {
                 temp = null
             }
             return Result.Ok(target)
+        } catch (e: OverBudget) {
+            return Result.Failed(context.getString(e.messageId))
         } catch (e: Exception) {
             return Result.Failed(context.getString(R.string.azu_book_open_failed))
         } finally {

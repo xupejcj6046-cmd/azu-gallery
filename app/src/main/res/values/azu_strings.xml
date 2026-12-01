@@ -153,6 +153,7 @@
     <string name="azu_book_open_failed">Could not open this file (damaged, password-protected, part of a multi-volume archive, or not a comic archive)</string>
     <string name="azu_book_no_images">No images in this archive</string>
     <string name="azu_book_no_space">Not enough free space to open this book</string>
+    <string name="azu_book_too_big">This book is larger than 4 GB when unpacked and can\'t be opened</string>
     <string name="azu_book_unsupported">This is a %s file; only zip, cbz, rar, cbr, 7z and cb7 can be opened for now</string>
     <string name="azu_book_no_picker">The file picker is not available on this phone. Tap the file in a file manager and choose “Azu Gallery (read comic)”</string>
     <string name="azu_report_title">Report a problem</string>
