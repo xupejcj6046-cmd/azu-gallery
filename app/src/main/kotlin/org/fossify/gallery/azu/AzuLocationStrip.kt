@@ -11,8 +11,9 @@ import java.io.RandomAccessFile
  * - DNG：本身就是 TIFF 格式，一樣清 GPS 那一組欄位。
  * - MP4／MOV：手機錄影把位置放在「©xyz」或「loci」這種小區塊（也可能在 ilst 底下），把區塊的種類改成「free」
  *   （播放器會跳過）、內容清成 0；iPhone 那種放在「keys／ilst」裡的，把名字和內容都抹掉；XMP 裡有位置的整段換成空白。
- *   GoPro、Google 那種「整條 GPS 軌跡」的資料軌（gpmd、camm），和 iPhone 會隨時間記位置的資料軌，
- *   位置跟其他資料混在一起存、沒辦法只抹位置，當成「看不懂」（AzuShareClean 會提醒去不掉）。
+ *   GoPro、Google、DJI 那種「整條 GPS 軌跡」的資料軌（gpmd、camm、djmd）、iPhone 會隨時間記位置的資料軌，
+ *   和把座標寫在字幕裡的影片（部分 DJI 空拍機），位置跟其他資料混在一起存、沒辦法只抹位置，
+ *   當成「看不懂」（AzuShareClean 會提醒去不掉）。
  * 一律在複本上做（AzuShareClean 先複製），做完再讀一次確認找不到位置才拿去分享。
  */
 object AzuLocationStrip {
@@ -28,8 +29,15 @@ object AzuLocationStrip {
         0xBE, 0x7A, 0xCF, 0xCB, 0x97, 0xA9, 0x42, 0xE8, 0x9C, 0x71, 0x99, 0x94, 0x91, 0xE3, 0xAF, 0xAC,
     ).map { it.toByte() }.toByteArray()
 
-    /** 整條 GPS 軌跡的資料軌：GoPro（gpmd）、Google 的相機動態資料（camm） */
-    private val TELEMETRY = setOf("gpmd", "camm")
+    /** 整條 GPS 軌跡的資料軌：GoPro（gpmd）、Google 的相機動態資料（camm）、DJI 新機種的飛行資料（djmd） */
+    private val TELEMETRY = setOf("gpmd", "camm", "djmd")
+
+    /** 文字字幕軌的種類。部分空拍機（DJI）把每一秒的座標寫在字幕裡 */
+    private val TEXT_TRACK = setOf("tx3g", "text", "wvtt", "sbtt", "stxt")
+    private val TEXT_GPS_WORDS = listOf("gps", "latitude", "longitude")
+
+    /** 字幕軌只看前面這麼多句（空拍機每一句都有座標） */
+    private const val SUBTITLE_SAMPLES = 32
 
     class Unsupported : Exception()
 
@@ -359,8 +367,71 @@ object AzuLocationStrip {
             if (entry.type == "mebx" && String(readBytes(raf, entry.start, entry.size), Charsets.ISO_8859_1).contains("location", ignoreCase = true)) {
                 return true
             }
+            if (entry.type in TEXT_TRACK && subtitleHasLocation(raf, stbl)) return true
         }
         return false
+    }
+
+    /**
+     * 字幕軌的前幾句裡有沒有座標（例如 DJI 的「GPS (121.5654, 25.0330, 18)」「[latitude: 25.0330]」）。
+     * 字幕跟其他設定寫在同一句裡，沒辦法只抹位置，所以只用來提醒；表格看不懂也當成「看不懂」。
+     */
+    private fun subtitleHasLocation(raf: RandomAccessFile, stbl: Box): Boolean {
+        val children = boxes(raf, stbl.dataStart, stbl.end)
+        val stsc = children.firstOrNull { it.type == "stsc" } ?: throw Unsupported()
+        val stsz = children.firstOrNull { it.type == "stsz" } ?: throw Unsupported()
+        val chunks = children.firstOrNull { it.type == "stco" || it.type == "co64" } ?: throw Unsupported()
+        fun count(box: Box): Long {
+            if (box.dataStart + 8 > box.end) throw Unsupported()
+            raf.seek(box.dataStart + 4)
+            return raf.readInt().toLong() and 0xFFFFFFFFL
+        }
+
+        // 每一段（chunk）從檔案哪裡開始
+        val wide = chunks.type == "co64"
+        val chunkCount = count(chunks)
+        if (chunks.dataStart + 8 + chunkCount * (if (wide) 8 else 4) > chunks.end) throw Unsupported()
+        val offsets = LongArray(minOf(chunkCount, SUBTITLE_SAMPLES.toLong()).toInt()) {
+            if (wide) raf.readLong() else raf.readInt().toLong() and 0xFFFFFFFFL
+        }
+
+        // 每一段有幾句：(從第幾段開始, 每段幾句)
+        val runCount = count(stsc)
+        if (stsc.dataStart + 8 + runCount * 12 > stsc.end) throw Unsupported()
+        val runs = ArrayList<Pair<Long, Long>>()
+        for (i in 0 until minOf(runCount, SUBTITLE_SAMPLES.toLong())) {
+            val first = raf.readInt().toLong() and 0xFFFFFFFFL
+            val perChunk = raf.readInt().toLong() and 0xFFFFFFFFL
+            raf.readInt()
+            runs.add(first to perChunk)
+        }
+
+        // 每一句多長：全部一樣長，或一句一個數字
+        if (stsz.dataStart + 12 > stsz.end) throw Unsupported()
+        raf.seek(stsz.dataStart + 4)
+        val fixedSize = raf.readInt().toLong() and 0xFFFFFFFFL
+        val sampleCount = raf.readInt().toLong() and 0xFFFFFFFFL
+        if (fixedSize == 0L && stsz.dataStart + 12 + sampleCount * 4 > stsz.end) throw Unsupported()
+
+        val text = StringBuilder()
+        var sample = 0L
+        for ((index, offset) in offsets.withIndex()) {
+            val chunkNumber = index + 1L
+            val perChunk = runs.lastOrNull { it.first <= chunkNumber }?.second ?: break
+            var pos = offset
+            for (k in 0 until perChunk) {
+                if (sample >= sampleCount || sample >= SUBTITLE_SAMPLES) break
+                val size = if (fixedSize != 0L) fixedSize else {
+                    raf.seek(stsz.dataStart + 12 + sample * 4)
+                    raf.readInt().toLong() and 0xFFFFFFFFL
+                }
+                if (pos < 0 || pos + size > raf.length()) throw Unsupported()
+                text.append(String(readBytes(raf, pos, minOf(size, 4096L)), Charsets.ISO_8859_1).lowercase())
+                pos += size
+                sample++
+            }
+        }
+        return TEXT_GPS_WORDS.any { text.contains(it) }
     }
 
     /** iPhone 那種：keys 裡有「…location…」的名字，ilst 裡同一個編號放值 */

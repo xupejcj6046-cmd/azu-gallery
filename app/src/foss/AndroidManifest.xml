@@ -41,6 +41,7 @@
                 <data android:mimeType="application/vnd.comicbook+zip" />
                 <data android:mimeType="application/x-cbz" />
                 <data android:mimeType="application/vnd.rar" />
+                <data android:mimeType="application/rar" />
                 <data android:mimeType="application/x-rar" />
                 <data android:mimeType="application/x-rar-compressed" />
                 <data android:mimeType="application/vnd.comicbook-rar" />
