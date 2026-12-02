@@ -1,6 +1,7 @@
 package org.fossify.gallery.azu
 
 import android.app.Activity
+import android.widget.Toast
 import androidx.exifinterface.media.ExifInterface
 import org.fossify.commons.extensions.toast
 import org.fossify.commons.helpers.ensureBackgroundThread
@@ -78,7 +79,13 @@ object AzuShareClean {
             return
         }
         // 一次分享很多張時要花一點時間（每張有位置的都要複製一份），先說一聲，不然看起來像沒反應
-        if (paths.size >= NOTICE_FROM) activity.toast(R.string.azu_share_preparing)
+        // 「準備中」的提示要記住，結果出來時先收掉：不然結果的提示會排在它後面，等輪到時分享畫面已經蓋上來、
+        // App 算是在背景，有些手機（例如 realme）就不顯示了，使用者看不到「有幾個去不掉」
+        var preparing: Toast? = null
+        fun showPreparing() {
+            preparing = Toast.makeText(activity, R.string.azu_share_preparing, Toast.LENGTH_SHORT).also { it.show() }
+        }
+        if (paths.size >= NOTICE_FROM) activity.runOnUiThread { showPreparing() }
         var noticeShown = paths.size >= NOTICE_FROM
         ensureBackgroundThread {
             val dir = File(activity.cacheDir, DIR)
@@ -93,7 +100,7 @@ object AzuShareClean {
                         // 大的影片要複製一陣子，先說一聲
                         if (!noticeShown) {
                             noticeShown = true
-                            activity.runOnUiThread { activity.toast(R.string.azu_share_preparing) }
+                            activity.runOnUiThread { if (!activity.isDestroyed) showPreparing() }
                         }
                     }
                 } catch (e: Throwable) {
@@ -115,9 +122,10 @@ object AzuShareClean {
                 }
             }
             activity.runOnUiThread {
+                preparing?.cancel()
                 if (activity.isDestroyed) return@runOnUiThread
                 if (failed > 0) {
-                    activity.toast(activity.getString(R.string.azu_share_location_failed, failed), android.widget.Toast.LENGTH_LONG)
+                    activity.toast(activity.getString(R.string.azu_share_location_failed, failed), Toast.LENGTH_LONG)
                 } else if (cleaned > 0) {
                     activity.toast(R.string.azu_share_location_removed)
                 }
