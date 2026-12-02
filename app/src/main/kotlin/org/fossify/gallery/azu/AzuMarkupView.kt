@@ -5,16 +5,21 @@ import android.graphics.Bitmap
 import android.graphics.BitmapShader
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.DashPathEffect
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
+import android.graphics.drawable.Drawable
+import android.os.SystemClock
 import android.util.AttributeSet
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
+import android.view.ViewConfiguration
+import androidx.core.content.ContextCompat
 import androidx.core.graphics.scale
 import kotlin.math.abs
 import kotlin.math.atan2
@@ -32,11 +37,31 @@ import kotlin.math.sin
  *   不會像原本那樣被縮成螢幕大小。
  * - 工具：手繪、直線、箭頭、方框、圓框（可空心／實心）、馬賽克、文字。
  * - 兩指可以放大、移動畫面；單指畫。
- * - 復原／重做。
+ * - 文字放上去之後還能改：點一下選取（出現外框），拖曳移動、兩指縮放旋轉、
+ *   拉右下角的圓鈕縮放旋轉、點兩下改內容、左上角的叉叉刪除；粗體、斜體、描邊、顏色、底色都能換。
+ * - 復原／重做：新增、刪除、文字的每一次修改都算一步。
  */
 class AzuMarkupView(context: Context, attrs: AttributeSet?) : View(context, attrs) {
 
     enum class Tool { PEN, LINE, ARROW, RECT, OVAL, MOSAIC, TEXT }
+
+    /**
+     * 一段文字的全部樣子（不會變的資料）。改文字時是整份換掉，
+     * 所以復原只要記「改之前那份」，存檔在背景讀到的也一定是完整的一份。
+     * cx／cy 是文字中心（原圖像素），size 是字的大小（原圖像素），rotation 是角度（順時針，度）。
+     */
+    data class TextData(
+        val text: String,
+        val cx: Float,
+        val cy: Float,
+        val size: Float,
+        val rotation: Float,
+        val color: Int,
+        val filled: Boolean,
+        val bold: Boolean,
+        val italic: Boolean,
+        val outline: Boolean,
+    )
 
     /** 一筆標記；座標都是原圖像素 */
     class Mark(
@@ -50,19 +75,45 @@ class AzuMarkupView(context: Context, attrs: AttributeSet?) : View(context, attr
         var y1 = 0f
         var x2 = 0f
         var y2 = 0f
-        var text = ""
-        var textSize = 0f
+
+        /** 文字工具才有 */
+        @Volatile
+        var text: TextData? = null
+    }
+
+    /** 復原／重做的一步 */
+    private sealed class Op {
+        class Add(val mark: Mark) : Op()
+        class Remove(val mark: Mark, val index: Int) : Op()
+        class Change(val mark: Mark, val before: TextData, val after: TextData) : Op()
     }
 
     companion object {
         private const val MAX_ZOOM = 8f
         private const val PREVIEW_MAX_SIDE = 3072
         private const val MOSAIC_BLOCKS = 48
+        private const val ITALIC_SKEW = -0.25f
+        private const val OUTLINE_RATIO = 0.14f
+
+        private const val HANDLE_NONE = 0
+        private const val HANDLE_DELETE = 1
+        private const val HANDLE_EDIT = 2
+        private const val HANDLE_TRANSFORM = 3
     }
 
     var tool = Tool.PEN
+        set(value) {
+            field = value
+            if (value != Tool.TEXT) select(null)
+        }
+
     var color = Color.RED
     var filled = false
+
+    /** 新加的文字要不要粗體／斜體／描邊（選了某段文字再按，會順便改那段） */
+    var textBold = true
+    var textItalic = false
+    var textOutline = false
 
     /** 粗細 0~100（跟原本的滑桿一樣） */
     var sizePercent = 50
@@ -73,6 +124,9 @@ class AzuMarkupView(context: Context, attrs: AttributeSet?) : View(context, attr
     /** 復原／重做的狀態有變時呼叫（給按鈕變色用） */
     var onHistoryChanged: (() -> Unit)? = null
 
+    /** 選取的文字換了、或選取的文字樣子變了時呼叫（給粗體／斜體按鈕變色用） */
+    var onSelectionChanged: (() -> Unit)? = null
+
     private var full: Bitmap? = null
     private var preview: Bitmap? = null
     private var mosaicShader: BitmapShader? = null
@@ -80,8 +134,12 @@ class AzuMarkupView(context: Context, attrs: AttributeSet?) : View(context, attr
     private var imgH = 0
 
     private val marks = ArrayList<Mark>()
-    private val redoStack = ArrayList<Mark>()
+    private val undoStack = ArrayList<Op>()
+    private val redoStack = ArrayList<Op>()
     private var current: Mark? = null
+
+    /** 目前選取的文字 */
+    private var selected: Mark? = null
 
     // 畫面轉換：原圖座標 → 畫面座標 = base（置中縮放）再加上使用者的放大與移動
     private val baseMatrix = Matrix()
@@ -94,9 +152,27 @@ class AzuMarkupView(context: Context, attrs: AttributeSet?) : View(context, attr
     private val density = resources.displayMetrics.density
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val bitmapPaint = Paint(Paint.FILTER_BITMAP_FLAG)
-    private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        typeface = Typeface.DEFAULT_BOLD
+    private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val measurePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+
+    // 選取外框和角落圓鈕
+    private val handleRadius = 14f * density
+    private val handleHitRadius = 26f * density
+    private val boxPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 1.5f * density
+        color = Color.WHITE
+        pathEffect = DashPathEffect(floatArrayOf(6f * density, 4f * density), 0f)
     }
+    private val boxShadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 3.5f * density
+        color = 0x99000000.toInt()
+    }
+    private val handlePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val iconEdit: Drawable? = ContextCompat.getDrawable(context, org.fossify.commons.R.drawable.ic_edit_vector)?.mutate()
+    private val iconRotate: Drawable? = ContextCompat.getDrawable(context, org.fossify.gallery.R.drawable.ic_rotate_right_vector)?.mutate()
+    private val iconDelete: Drawable? = ContextCompat.getDrawable(context, org.fossify.commons.R.drawable.ic_cross_vector)?.mutate()
 
     // 觸控狀態
     private var multiTouch = false
@@ -106,8 +182,22 @@ class AzuMarkupView(context: Context, attrs: AttributeSet?) : View(context, attr
     private var downViewY = 0f
     private var lastImgX = 0f
     private var lastImgY = 0f
-    private var draggingText: Mark? = null
+
+    // 文字工具的觸控狀態
+    private var downHandle = HANDLE_NONE
+    private var downText: Mark? = null
+    private var downWasSelected = false
     private var textMoved = false
+    private var textPinch = false
+    private var gestureBefore: TextData? = null
+    private var gestureStart: TextData? = null
+    private var startDist = 1f
+    private var startAngle = 0f
+    private var startFocusImgX = 0f
+    private var startFocusImgY = 0f
+    private var lastTapTime = 0L
+    private var lastTapMark: Mark? = null
+    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
 
     private val scaleDetector = ScaleGestureDetector(context, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
         override fun onScale(detector: ScaleGestureDetector): Boolean {
@@ -124,9 +214,12 @@ class AzuMarkupView(context: Context, attrs: AttributeSet?) : View(context, attr
     }).apply { isQuickScaleEnabled = false }
 
     val hasImage get() = full != null
-    val canUndo get() = marks.isNotEmpty()
+    val canUndo get() = undoStack.isNotEmpty()
     val canRedo get() = redoStack.isNotEmpty()
     val hasChanges get() = marks.isNotEmpty()
+
+    /** 目前選取的文字（沒選就是 null） */
+    val selectedText: TextData? get() = selected?.text
 
     /** 放入要編輯的圖（建議是原尺寸）。會清掉之前的標記 */
     fun setImage(bitmap: Bitmap) {
@@ -151,8 +244,10 @@ class AzuMarkupView(context: Context, attrs: AttributeSet?) : View(context, attr
         }
 
         synchronized(marks) { marks.clear() }
+        undoStack.clear()
         redoStack.clear()
         current = null
+        select(null)
         zoom = 1f
         panX = 0f
         panY = 0f
@@ -167,23 +262,47 @@ class AzuMarkupView(context: Context, attrs: AttributeSet?) : View(context, attr
         preview = null
         mosaicShader = null
         synchronized(marks) { marks.clear() }
+        undoStack.clear()
         redoStack.clear()
         current = null
+        select(null)
         onHistoryChanged?.invoke()
         invalidate()
     }
 
     fun undo() {
-        if (marks.isEmpty()) return
+        val op = undoStack.removeLastOrNull() ?: return
         // 存檔時背景會複製這份清單，改動時鎖起來
-        redoStack.add(synchronized(marks) { marks.removeAt(marks.lastIndex) })
-        onHistoryChanged?.invoke()
-        invalidate()
+        synchronized(marks) {
+            when (op) {
+                is Op.Add -> marks.remove(op.mark)
+                is Op.Remove -> marks.add(op.index.coerceIn(0, marks.size), op.mark)
+                is Op.Change -> op.mark.text = op.before
+            }
+        }
+        redoStack.add(op)
+        afterHistoryStep(op)
     }
 
     fun redo() {
-        if (redoStack.isEmpty()) return
-        synchronized(marks) { marks.add(redoStack.removeAt(redoStack.lastIndex)) }
+        val op = redoStack.removeLastOrNull() ?: return
+        synchronized(marks) {
+            when (op) {
+                is Op.Add -> marks.add(op.mark)
+                is Op.Remove -> marks.remove(op.mark)
+                is Op.Change -> op.mark.text = op.after
+            }
+        }
+        undoStack.add(op)
+        afterHistoryStep(op)
+    }
+
+    private fun afterHistoryStep(op: Op) {
+        // 選取的文字被復原掉了就取消選取；剛被改回來的文字順便選起來，看得出是哪一段變了
+        val sel = selected
+        if (sel != null && sel !in marks) select(null)
+        if (op is Op.Change && tool == Tool.TEXT && op.mark in marks) select(op.mark)
+        onSelectionChanged?.invoke()
         onHistoryChanged?.invoke()
         invalidate()
     }
@@ -196,6 +315,95 @@ class AzuMarkupView(context: Context, attrs: AttributeSet?) : View(context, attr
         updateMatrix()
     }
 
+    // ----- 文字：給工具列用 -----
+
+    fun toggleTextBold() {
+        val v = !(selectedText?.bold ?: textBold)
+        textBold = v
+        changeSelected { it.copy(bold = v) }
+        onSelectionChanged?.invoke()
+    }
+
+    fun toggleTextItalic() {
+        val v = !(selectedText?.italic ?: textItalic)
+        textItalic = v
+        changeSelected { it.copy(italic = v) }
+        onSelectionChanged?.invoke()
+    }
+
+    fun toggleTextOutline() {
+        val v = !(selectedText?.outline ?: textOutline)
+        textOutline = v
+        changeSelected { it.copy(outline = v) }
+        onSelectionChanged?.invoke()
+    }
+
+    /** 空心／實心：有選文字就改那段文字的底色 */
+    fun toggleFilled() {
+        val v = !(selectedText?.filled ?: filled)
+        filled = v
+        changeSelected { it.copy(filled = v) }
+        onSelectionChanged?.invoke()
+    }
+
+    /** 換顏色時呼叫：有選文字就把那段文字也換成這個顏色 */
+    fun applyColorToSelection(c: Int) {
+        changeSelected { if (it.color == c) it else it.copy(color = c) }
+    }
+
+    /** 跳出對話框改選取文字的內容 */
+    fun editSelectedText() {
+        val m = selected ?: return
+        val request = onTextRequest ?: return
+        val old = m.text ?: return
+        request(old.text) { newText ->
+            if (m !in marks) return@request
+            if (newText.isBlank()) {
+                removeMark(m)
+            } else {
+                changeText(m) { it.copy(text = newText) }
+            }
+        }
+    }
+
+    fun deleteSelectedText() {
+        selected?.let { removeMark(it) }
+    }
+
+    private fun changeSelected(transform: (TextData) -> TextData) {
+        selected?.let { changeText(it, transform) }
+    }
+
+    private fun changeText(m: Mark, transform: (TextData) -> TextData) {
+        val before = m.text ?: return
+        val after = transform(before)
+        if (after == before) return
+        m.text = after
+        pushOp(Op.Change(m, before, after))
+    }
+
+    private fun removeMark(m: Mark) {
+        val index = marks.indexOf(m)
+        if (index < 0) return
+        synchronized(marks) { marks.removeAt(index) }
+        if (selected === m) select(null)
+        pushOp(Op.Remove(m, index))
+    }
+
+    private fun pushOp(op: Op) {
+        undoStack.add(op)
+        redoStack.clear()
+        onHistoryChanged?.invoke()
+        invalidate()
+    }
+
+    private fun select(m: Mark?) {
+        if (selected === m) return
+        selected = m
+        onSelectionChanged?.invoke()
+        invalidate()
+    }
+
     /** 做出原尺寸的成品（在背景執行緒呼叫也可以） */
     fun render(): Bitmap? {
         val src = full ?: return null
@@ -206,7 +414,7 @@ class AzuMarkupView(context: Context, attrs: AttributeSet?) : View(context, attr
         canvas.drawBitmap(src, 0f, 0f, Paint(Paint.FILTER_BITMAP_FLAG))
         val list = synchronized(marks) { ArrayList(marks) }
         val p = Paint(Paint.ANTI_ALIAS_FLAG)
-        val tp = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Typeface.DEFAULT_BOLD }
+        val tp = Paint(Paint.ANTI_ALIAS_FLAG)
         list.forEach { drawMark(canvas, it, p, tp) }
         return out
     }
@@ -280,6 +488,7 @@ class AzuMarkupView(context: Context, attrs: AttributeSet?) : View(context, attr
         marks.forEach { drawMark(canvas, it, paint, textPaint) }
         current?.let { drawMark(canvas, it, paint, textPaint) }
         canvas.restore()
+        selected?.text?.let { drawSelection(canvas, it) }
     }
 
     private fun drawMark(canvas: Canvas, m: Mark, p: Paint, tp: Paint) {
@@ -314,7 +523,7 @@ class AzuMarkupView(context: Context, attrs: AttributeSet?) : View(context, attr
                 p.shader = null
             }
 
-            Tool.TEXT -> drawText(canvas, m, p, tp)
+            Tool.TEXT -> m.text?.let { drawText(canvas, it, p, tp) }
         }
     }
 
@@ -341,41 +550,161 @@ class AzuMarkupView(context: Context, attrs: AttributeSet?) : View(context, attr
         canvas.drawPath(tri, p)
     }
 
-    /** 文字的範圍（原圖座標），x1/y1 是左上角 */
-    private fun textBounds(m: Mark, tp: Paint = textPaint): RectF {
-        tp.textSize = m.textSize
-        val lines = m.text.split('\n')
-        val lineH = tp.fontSpacing
-        val w = lines.maxOf { tp.measureText(it) }
-        val pad = if (m.filled) m.textSize * 0.3f else 0f
-        return RectF(m.x1 - pad, m.y1 - pad, m.x1 + w + pad, m.y1 + lineH * lines.size + pad)
+    /** 依文字樣子設定畫筆。畫面和存檔都走這裡，所以兩邊一定一樣 */
+    private fun setupTextPaint(tp: Paint, d: TextData) {
+        tp.reset()
+        tp.isAntiAlias = true
+        tp.textSize = d.size
+        tp.typeface = if (d.bold) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+        // 斜體用「斜切」做：中文字型大多沒有斜體字，系統的假斜體各手機不一定一樣，自己斜最穩
+        tp.textSkewX = if (d.italic) ITALIC_SKEW else 0f
+        tp.textAlign = Paint.Align.CENTER
     }
 
-    private fun drawText(canvas: Canvas, m: Mark, p: Paint, tp: Paint) {
-        if (m.text.isEmpty()) return
-        tp.textSize = m.textSize
-        tp.style = Paint.Style.FILL
-        val lines = m.text.split('\n')
-        if (m.filled) {
+    /** 文字區塊在「自己的座標」裡的範圍：原點是文字中心、還沒旋轉 */
+    private fun textLocalRect(d: TextData, tp: Paint): RectF {
+        setupTextPaint(tp, d)
+        val lines = d.text.split('\n')
+        val w = lines.maxOf { tp.measureText(it) } + if (d.italic) d.size * abs(ITALIC_SKEW) else 0f
+        val h = tp.fontSpacing * lines.size
+        val pad = when {
+            d.filled -> d.size * 0.3f
+            d.outline -> d.size * OUTLINE_RATIO / 2f
+            else -> 0f
+        }
+        return RectF(-w / 2f - pad, -h / 2f - pad, w / 2f + pad, h / 2f + pad)
+    }
+
+    private fun drawText(canvas: Canvas, d: TextData, p: Paint, tp: Paint) {
+        if (d.text.isEmpty()) return
+        val r = textLocalRect(d, tp)
+        canvas.save()
+        canvas.translate(d.cx, d.cy)
+        canvas.rotate(d.rotation)
+        val fillColor = if (d.filled) {
             // 實心：底色是選的顏色，字用黑或白（看哪個比較清楚）
             p.style = Paint.Style.FILL
-            p.color = m.color
-            val r = textBounds(m, tp)
-            canvas.drawRoundRect(r, m.textSize * 0.25f, m.textSize * 0.25f, p)
-            tp.color = if (isLight(m.color)) Color.BLACK else Color.WHITE
+            p.color = d.color
+            canvas.drawRoundRect(r, d.size * 0.25f, d.size * 0.25f, p)
+            if (isLight(d.color)) Color.BLACK else Color.WHITE
         } else {
-            tp.color = m.color
+            d.color
         }
-        var y = m.y1 - tp.ascent()
+        val lines = d.text.split('\n')
+        val lineH = tp.fontSpacing
+        val firstBaseline = -lineH * lines.size / 2f - tp.ascent()
+        // 斜切是以字的底線為準往右上斜，整段往左挪一半，看起來才會在中間
+        val skewShift = if (d.italic) -d.size * abs(ITALIC_SKEW) * 0.35f else 0f
+        if (d.outline) {
+            // 描邊（白字黑邊那種）：先全部畫粗邊，再把字蓋上去，邊才不會壓到上一行的字
+            tp.style = Paint.Style.STROKE
+            tp.strokeWidth = d.size * OUTLINE_RATIO
+            tp.strokeJoin = Paint.Join.ROUND
+            tp.strokeMiter = 2f
+            tp.color = if (isLight(fillColor)) Color.BLACK else Color.WHITE
+            var y = firstBaseline
+            for (line in lines) {
+                canvas.drawText(line, skewShift, y, tp)
+                y += lineH
+            }
+        }
+        tp.style = Paint.Style.FILL
+        tp.color = fillColor
+        var y = firstBaseline
         for (line in lines) {
-            canvas.drawText(line, m.x1, y, tp)
-            y += tp.fontSpacing
+            canvas.drawText(line, skewShift, y, tp)
+            y += lineH
         }
+        canvas.restore()
     }
 
     private fun isLight(c: Int): Boolean {
         val l = 0.299 * Color.red(c) + 0.587 * Color.green(c) + 0.114 * Color.blue(c)
         return l > 160
+    }
+
+    // ----- 選取外框 -----
+
+    /** 選取外框四個角的畫面座標：左上、右上、右下、左下 */
+    private fun selectionCorners(d: TextData): FloatArray {
+        val r = textLocalRect(d, measurePaint)
+        val margin = 8f * density * imagePerScreenPx()
+        r.inset(-margin, -margin)
+        val a = Math.toRadians(d.rotation.toDouble())
+        val c = cos(a).toFloat()
+        val s = sin(a).toFloat()
+        val local = floatArrayOf(r.left, r.top, r.right, r.top, r.right, r.bottom, r.left, r.bottom)
+        val pts = FloatArray(8)
+        for (i in 0 until 4) {
+            val lx = local[i * 2]
+            val ly = local[i * 2 + 1]
+            pts[i * 2] = d.cx + lx * c - ly * s
+            pts[i * 2 + 1] = d.cy + lx * s + ly * c
+        }
+        viewMatrix.mapPoints(pts)
+        return pts
+    }
+
+    private fun drawSelection(canvas: Canvas, d: TextData) {
+        val p = selectionCorners(d)
+        val box = Path().apply {
+            moveTo(p[0], p[1])
+            lineTo(p[2], p[3])
+            lineTo(p[4], p[5])
+            lineTo(p[6], p[7])
+            close()
+        }
+        canvas.drawPath(box, boxShadowPaint)
+        canvas.drawPath(box, boxPaint)
+        drawHandle(canvas, p[0], p[1], 0xFFE53935.toInt(), iconDelete)
+        drawHandle(canvas, p[2], p[3], 0xFF1E88E5.toInt(), iconEdit)
+        drawHandle(canvas, p[4], p[5], 0xFF43A047.toInt(), iconRotate)
+    }
+
+    private fun drawHandle(canvas: Canvas, x: Float, y: Float, bg: Int, icon: Drawable?) {
+        handlePaint.style = Paint.Style.FILL
+        handlePaint.color = bg
+        canvas.drawCircle(x, y, handleRadius, handlePaint)
+        handlePaint.style = Paint.Style.STROKE
+        handlePaint.strokeWidth = 1.5f * density
+        handlePaint.color = Color.WHITE
+        canvas.drawCircle(x, y, handleRadius, handlePaint)
+        icon ?: return
+        val half = (handleRadius * 0.62f).roundToInt()
+        icon.setTint(Color.WHITE)
+        icon.setBounds(x.roundToInt() - half, y.roundToInt() - half, x.roundToInt() + half, y.roundToInt() + half)
+        icon.draw(canvas)
+    }
+
+    /** 手指按在選取文字的哪個圓鈕上 */
+    private fun handleAt(vx: Float, vy: Float): Int {
+        val d = selected?.text ?: return HANDLE_NONE
+        val p = selectionCorners(d)
+        val hits = listOf(HANDLE_DELETE to 0, HANDLE_EDIT to 2, HANDLE_TRANSFORM to 4)
+            .map { (h, i) -> h to hypot(vx - p[i], vy - p[i + 1]) }
+            .filter { it.second <= handleHitRadius }
+        return hits.minByOrNull { it.second }?.first ?: HANDLE_NONE
+    }
+
+    /** 這一點（原圖座標）有沒有按在這段文字上 */
+    private fun hitText(m: Mark, ix: Float, iy: Float): Boolean {
+        val d = m.text ?: return false
+        val r = textLocalRect(d, measurePaint)
+        // 很小的字也要好按：至少留手指大小的範圍
+        val slop = 12f * density * imagePerScreenPx()
+        r.inset(-slop, -slop)
+        val dx = ix - d.cx
+        val dy = iy - d.cy
+        val a = Math.toRadians(-d.rotation.toDouble())
+        val lx = (dx * cos(a) - dy * sin(a)).toFloat()
+        val ly = (dx * sin(a) + dy * cos(a)).toFloat()
+        return r.contains(lx, ly)
+    }
+
+    private fun textAt(ix: Float, iy: Float): Mark? {
+        // 已經選取的優先（疊在下面的字也能繼續拖），其他從最上面的找起
+        selected?.let { if (hitText(it, ix, iy)) return it }
+        return marks.lastOrNull { it.tool == Tool.TEXT && hitText(it, ix, iy) }
     }
 
     private fun toImage(x: Float, y: Float): FloatArray {
@@ -384,43 +713,65 @@ class AzuMarkupView(context: Context, attrs: AttributeSet?) : View(context, attr
         return pts
     }
 
+    private fun toView(x: Float, y: Float): FloatArray {
+        val pts = floatArrayOf(x, y)
+        viewMatrix.mapPoints(pts)
+        return pts
+    }
+
+    private fun clampTextSize(size: Float): Float {
+        val longSide = max(imgW, imgH).toFloat()
+        val min = max(4f, 8f * density * imagePerScreenPx())
+        return size.coerceIn(min, max(min, longSide * 1.5f))
+    }
+
+    // ----- 觸控 -----
+
     override fun onTouchEvent(e: MotionEvent): Boolean {
         if (full == null) return true
-        scaleDetector.onTouchEvent(e)
+        // 選了文字時，兩指是縮放／旋轉那段文字，不是放大畫面
+        if (e.actionMasked == MotionEvent.ACTION_POINTER_DOWN && tool == Tool.TEXT && selected != null) textPinch = true
+        if (!textPinch) scaleDetector.onTouchEvent(e)
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 multiTouch = false
+                textPinch = false
                 downViewX = e.x
                 downViewY = e.y
                 val (ix, iy) = toImage(e.x, e.y).let { it[0] to it[1] }
                 lastImgX = ix
                 lastImgY = iy
-                if (tool == Tool.TEXT) {
-                    draggingText = marks.lastOrNull { it.tool == Tool.TEXT && textBounds(it).contains(ix, iy) }
-                    textMoved = false
-                } else {
-                    startMark(ix, iy)
-                }
+                if (tool == Tool.TEXT) textDown(e.x, e.y, ix, iy) else startMark(ix, iy)
             }
 
             MotionEvent.ACTION_POINTER_DOWN -> {
-                // 第二根手指放下：取消正在畫的那一筆，改成移動／放大畫面
                 multiTouch = true
-                current = null
-                draggingText = null
-                lastFocusX = focusX(e)
-                lastFocusY = focusY(e)
+                if (textPinch) {
+                    startTextPinch(e, -1)
+                } else {
+                    // 第二根手指放下：取消正在畫的那一筆，改成移動／放大畫面
+                    current = null
+                    lastFocusX = focusX(e)
+                    lastFocusY = focusY(e)
+                }
             }
 
             MotionEvent.ACTION_POINTER_UP -> {
-                // 剩下的手指繼續當平移的基準
                 val skip = e.actionIndex
-                lastFocusX = focusX(e, skip)
-                lastFocusY = focusY(e, skip)
+                if (textPinch) {
+                    // 還剩兩指以上就用剩下的手指重新當起點
+                    if (e.pointerCount - 1 >= 2) startTextPinch(e, skip)
+                } else {
+                    // 剩下的手指繼續當平移的基準
+                    lastFocusX = focusX(e, skip)
+                    lastFocusY = focusY(e, skip)
+                }
             }
 
             MotionEvent.ACTION_MOVE -> {
-                if (multiTouch) {
+                if (textPinch) {
+                    if (e.pointerCount >= 2) moveTextPinch(e)
+                } else if (multiTouch) {
                     val fx = focusX(e)
                     val fy = focusY(e)
                     panX += fx - lastFocusX
@@ -430,42 +781,221 @@ class AzuMarkupView(context: Context, attrs: AttributeSet?) : View(context, attr
                     updateMatrix()
                 } else {
                     val (ix, iy) = toImage(e.x, e.y).let { it[0] to it[1] }
-                    val text = draggingText
-                    if (tool == Tool.TEXT) {
-                        if (text != null && (textMoved || abs(e.x - downViewX) + abs(e.y - downViewY) > 12 * density)) {
-                            textMoved = true
-                            text.x1 += ix - lastImgX
-                            text.y1 += iy - lastImgY
-                            invalidate()
-                        }
-                    } else {
-                        moveMark(ix, iy)
-                    }
+                    if (tool == Tool.TEXT) textMove(e.x, e.y, ix, iy) else moveMark(ix, iy)
                     lastImgX = ix
                     lastImgY = iy
                 }
             }
 
             MotionEvent.ACTION_UP -> {
-                if (!multiTouch) {
-                    if (tool == Tool.TEXT) {
-                        if (!textMoved) handleTextTap(lastImgX, lastImgY)
-                    } else {
-                        finishMark()
-                    }
+                if (tool == Tool.TEXT) {
+                    textUp()
+                } else if (!multiTouch) {
+                    finishMark()
                 }
-                draggingText = null
+                resetTextGesture()
                 current = null
                 invalidate()
             }
 
             MotionEvent.ACTION_CANCEL -> {
+                // 手勢被打斷：把文字改回按下去之前的樣子
+                val m = downText ?: selected
+                val before = gestureBefore
+                if (m != null && before != null) m.text = before
+                resetTextGesture()
                 current = null
-                draggingText = null
                 invalidate()
             }
         }
         return true
+    }
+
+    private fun resetTextGesture() {
+        downHandle = HANDLE_NONE
+        downText = null
+        textMoved = false
+        textPinch = false
+        gestureBefore = null
+        gestureStart = null
+    }
+
+    private fun textDown(vx: Float, vy: Float, ix: Float, iy: Float) {
+        textMoved = false
+        downHandle = handleAt(vx, vy)
+        if (downHandle != HANDLE_NONE) {
+            downText = selected
+            downWasSelected = true
+            gestureBefore = selected?.text
+            if (downHandle == HANDLE_TRANSFORM) startHandleTransform(vx, vy)
+            return
+        }
+        val hit = textAt(ix, iy)
+        downText = hit
+        downWasSelected = hit != null && hit === selected
+        if (hit != null) {
+            select(hit)
+            gestureBefore = hit.text
+        }
+    }
+
+    private fun startHandleTransform(vx: Float, vy: Float) {
+        val d = selected?.text ?: return
+        val c = toView(d.cx, d.cy)
+        startDist = max(1f, hypot(vx - c[0], vy - c[1]))
+        startAngle = atan2(vy - c[1], vx - c[0])
+        gestureStart = d
+    }
+
+    private fun textMove(vx: Float, vy: Float, ix: Float, iy: Float) {
+        val m = downText ?: return
+        if (!textMoved && abs(vx - downViewX) + abs(vy - downViewY) <= touchSlop) return
+        textMoved = true
+        val d = m.text ?: return
+        if (downHandle == HANDLE_TRANSFORM) {
+            // 拉右下角的圓鈕：離中心越遠字越大，繞著中心轉就跟著轉
+            val start = gestureStart ?: return
+            val c = toView(start.cx, start.cy)
+            val dist = max(1f, hypot(vx - c[0], vy - c[1]))
+            val angle = atan2(vy - c[1], vx - c[0])
+            m.text = start.copy(
+                size = clampTextSize(start.size * dist / startDist),
+                rotation = normalizeAngle(start.rotation + Math.toDegrees((angle - startAngle).toDouble()).toFloat()),
+            )
+        } else if (downHandle == HANDLE_NONE) {
+            m.text = d.copy(cx = d.cx + ix - lastImgX, cy = d.cy + iy - lastImgY)
+        }
+        invalidate()
+    }
+
+    private fun textUp() {
+        val m = downText
+        val before = gestureBefore
+        if (textPinch || textMoved) {
+            // 拖曳、縮放、旋轉做完：整個手勢算一步
+            val after = m?.text
+            if (m != null && before != null && after != null && after != before) pushOp(Op.Change(m, before, after))
+            onSelectionChanged?.invoke()
+            return
+        }
+        if (multiTouch) return // 兩指移動畫面，放開時不算點一下
+
+        when (downHandle) {
+            HANDLE_DELETE -> {
+                deleteSelectedText(); return
+            }
+
+            HANDLE_EDIT -> {
+                editSelectedText(); return
+            }
+
+            HANDLE_TRANSFORM -> return
+        }
+
+        val now = SystemClock.uptimeMillis()
+        if (m != null) {
+            // 點兩下同一段文字：改內容
+            val isDoubleTap = m === lastTapMark && now - lastTapTime <= ViewConfiguration.getDoubleTapTimeout()
+            if (isDoubleTap && downWasSelected) {
+                lastTapMark = null
+                editSelectedText()
+            } else {
+                lastTapMark = m
+                lastTapTime = now
+            }
+            return
+        }
+
+        lastTapMark = null
+        if (selected != null) {
+            // 點空白處：先取消選取，再點一次才是加新的字（免得想取消卻多出一段字）
+            select(null)
+        } else {
+            addNewText(lastImgX, lastImgY)
+        }
+    }
+
+    private fun startTextPinch(e: MotionEvent, skip: Int) {
+        val m = selected ?: return
+        val d = m.text ?: return
+        if (downText !== m) {
+            downText = m
+            gestureBefore = d
+        }
+        if (gestureBefore == null) gestureBefore = d
+        downHandle = HANDLE_NONE
+        val idx = (0 until e.pointerCount).filter { it != skip }.take(2)
+        if (idx.size < 2) return
+        val x0 = e.getX(idx[0])
+        val y0 = e.getY(idx[0])
+        val x1 = e.getX(idx[1])
+        val y1 = e.getY(idx[1])
+        startDist = max(1f, hypot(x1 - x0, y1 - y0))
+        startAngle = atan2(y1 - y0, x1 - x0)
+        val f = toImage((x0 + x1) / 2f, (y0 + y1) / 2f)
+        startFocusImgX = f[0]
+        startFocusImgY = f[1]
+        gestureStart = d
+    }
+
+    private fun moveTextPinch(e: MotionEvent) {
+        val m = selected ?: return
+        val start = gestureStart ?: return
+        val x0 = e.getX(0)
+        val y0 = e.getY(0)
+        val x1 = e.getX(1)
+        val y1 = e.getY(1)
+        val dist = max(1f, hypot(x1 - x0, y1 - y0))
+        val angle = atan2(y1 - y0, x1 - x0)
+        val f = toImage((x0 + x1) / 2f, (y0 + y1) / 2f)
+        m.text = start.copy(
+            cx = start.cx + f[0] - startFocusImgX,
+            cy = start.cy + f[1] - startFocusImgY,
+            size = clampTextSize(start.size * dist / startDist),
+            rotation = normalizeAngle(start.rotation + Math.toDegrees((angle - startAngle).toDouble()).toFloat()),
+        )
+        textMoved = true
+        invalidate()
+    }
+
+    /** 角度整理到 -180~180，而且接近水平／垂直時自動吸過去，比較好擺正 */
+    private fun normalizeAngle(deg: Float): Float {
+        var a = deg % 360f
+        if (a > 180f) a -= 360f
+        if (a < -180f) a += 360f
+        for (snap in floatArrayOf(-180f, -90f, 0f, 90f, 180f)) {
+            if (abs(a - snap) < 4f) return if (snap == -180f) 180f else snap
+        }
+        return a
+    }
+
+    private fun addNewText(x: Float, y: Float) {
+        val request = onTextRequest ?: return
+        val size = textSizeForNewMark()
+        val color = color
+        val filled = filled
+        val bold = textBold
+        val italic = textItalic
+        val outline = textOutline
+        request(null) { newText ->
+            if (newText.isBlank()) return@request
+            val m = Mark(Tool.TEXT, color, 0f, filled).apply {
+                text = TextData(
+                    text = newText,
+                    cx = x,
+                    cy = y,
+                    size = size,
+                    rotation = 0f,
+                    color = color,
+                    filled = filled,
+                    bold = bold,
+                    italic = italic,
+                    outline = outline,
+                )
+            }
+            addMark(m)
+            if (tool == Tool.TEXT) select(m)
+        }
     }
 
     private fun focusX(e: MotionEvent, skip: Int = -1): Float {
@@ -531,39 +1061,6 @@ class AzuMarkupView(context: Context, attrs: AttributeSet?) : View(context, attr
 
     private fun addMark(m: Mark) {
         synchronized(marks) { marks.add(m) }
-        redoStack.clear()
-        onHistoryChanged?.invoke()
-        invalidate()
-    }
-
-    private fun handleTextTap(x: Float, y: Float) {
-        val request = onTextRequest ?: return
-        val existing = draggingText
-        if (existing != null) {
-            request(existing.text) { newText ->
-                if (newText.isBlank()) {
-                    synchronized(marks) { marks.remove(existing) }
-                    onHistoryChanged?.invoke()
-                } else {
-                    existing.text = newText
-                }
-                invalidate()
-            }
-            return
-        }
-
-        val size = textSizeForNewMark()
-        val color = color
-        val filled = filled
-        request(null) { newText ->
-            if (newText.isBlank()) return@request
-            val m = Mark(Tool.TEXT, color, 0f, filled).apply {
-                text = newText
-                textSize = size
-                x1 = x
-                y1 = y - size / 2f
-            }
-            addMark(m)
-        }
+        pushOp(Op.Add(m))
     }
 }
