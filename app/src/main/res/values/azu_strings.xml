@@ -89,7 +89,7 @@
     <string name="azu_save_to_gallery">Save to gallery (as a new photo)</string>
     <string name="azu_save_to_gallery_and_share">Save to gallery and share</string>
     <string name="azu_whats_new_title">Updated to %s</string>
-    <string name="azu_whats_new_text">• Comic files can now be rar (.cbr) and 7z (.cb7); password-protected files show a clear message\n• “Open comic file” first lists recently read comics and the page you were on; tap one to continue\n• AI image search understands descriptions, e.g. “red car”, “a dog on the beach”, “a cat sleeping on a laptop”; “person” and “child” are much more accurate\n• Removing location when sharing now also works for HEIC, AVIF and DNG photos and MP4/MOV videos\n• The installer is larger (about 36 → 56 MB): it now includes the rar/7z library and the AI model that understands text</string>
+    <string name="azu_whats_new_text">• The app is now called “阿梓相簿” (formerly Azu 相簿); features, data and settings are unchanged\n• Fixed: on some phones .rar files could not be selected in “Open comic file”\n• Removing location when sharing: drone videos that write coordinates into subtitles (e.g. some DJI models) now show a warning that the location can’t be removed</string>
     <string name="azu_got_it">Got it</string>
     <string name="azu_update_title">New version available</string>
     <string name="azu_update_message">Azu Gallery %1$s is available (you have %2$s).\n\nTap "Download" to download the installer in your browser, then open it to update. Your data and settings are kept.</string>

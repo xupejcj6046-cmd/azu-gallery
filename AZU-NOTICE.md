@@ -1,25 +1,25 @@
-# Azu 相簿：來源與授權
+# 阿梓相簿：來源與授權
 
-Azu 相簿是 [Fossify Gallery](https://github.com/FossifyOrg/Gallery) 的修改版（衍生作品），不是 Fossify 官方版本，也跟 Fossify 團隊沒有關係。
+阿梓相簿是 [Fossify Gallery](https://github.com/FossifyOrg/Gallery) 的修改版（衍生作品），不是 Fossify 官方版本，也跟 Fossify 團隊沒有關係。
 
 - 原始程式：Fossify Gallery，Copyright © Fossify 的所有貢獻者；更早的版本來自 Simple Mobile Tools（Simple Gallery）。
 - 共用程式庫：[Fossify Commons](https://github.com/FossifyOrg/Commons) 7.1.3，放在 `commons/`，Copyright © Fossify 的所有貢獻者。
-- 授權：GNU General Public License v3.0（全文見 [LICENSE](LICENSE) 與 [commons/LICENSE](commons/LICENSE)）。Azu 相簿的修改同樣以 GPL-3.0 釋出。
+- 授權：GNU General Public License v3.0（全文見 [LICENSE](LICENSE) 與 [commons/LICENSE](commons/LICENSE)）。阿梓相簿的修改同樣以 GPL-3.0 釋出。
 
-## Azu 相簿改了哪些地方
+## 阿梓相簿改了哪些地方
 
 | 地方 | 改了什麼 |
 |---|---|
 | `gradle.properties`、`app/build.gradle.kts` | 套件名稱改成 `com.azucat.gallery`（程式內部的 namespace 仍是 `org.fossify.gallery`，方便合併上游） |
-| `app/src/foss/res/`（新增檔案） | App 名稱「Azu 相簿」、圖示（Azu 相簿作者自己畫的插畫，原圖在 `graphics/azu-icon-source.jpg`）、`is_paid_app=true`（不跳評分／捐款視窗）、`azu_repo_url`（關於頁連結） |
+| `app/src/foss/res/`（新增檔案） | App 名稱「阿梓相簿」、圖示（阿梓相簿作者自己畫的插畫，原圖在 `graphics/azu-icon-source.jpg`）、`is_paid_app=true`（不跳評分／捐款視窗）、`azu_repo_url`（關於頁連結） |
 | `app/src/foss/AndroidManifest.xml`（新增） | 19 個圖示顏色入口改用 `com.azucat.gallery` 開頭的名稱；看本畫面；查詢手機上能播影片的 App |
 | `gradle/libs.versions.toml` | Commons 版本改成 `7.1.3-azu1`（`commons/` 裡的修改版） |
 | `commons/`（第 2 個 commit 是原版，之後才是修改） | 把 `com.azucat.` 當成正式版（不跳「假冒版」警告、不跳過 SD 卡授權、不鎖主題顏色）；付費版不顯示關於頁的捐款連結；設定 `azu_repo_url` 後，關於頁的 GitHub、已知問題、邀請、隱私權政策改指向分支版，並隱藏 Fossify 的 Reddit、Telegram、客服信箱；改名時不刪原檔、不蓋掉同名檔 |
 | `app/src/main/kotlin/org/fossify/gallery/azu/`（新增） | 看本模式（翻頁模式可雙指放大）、自然排序、搬移／隱藏前的確認、有動畫的雙指縮放欄位數、指定用哪個 App 開影片 |
-| 原檔裡標了 `Azu 相簿` 的幾行 | 選單入口、刪除／搬移確認、「跳過回收桶」不記住、隱藏失敗不改資料庫、「僅媒體」記住、影片預設用內建播放器、影片讀檔錯誤時自動重試 |
+| 原檔裡標了 `阿梓相簿` 的幾行 | 選單入口、刪除／搬移確認、「跳過回收桶」不記住、隱藏失敗不改資料庫、「僅媒體」記住、影片預設用內建播放器、影片讀檔錯誤時自動重試 |
 | `app/src/foss/res/values-zh-rTW/azu_zh_tw_fixes.xml`（新增） | 繁中改成台灣用語、App 名稱 |
 | `README.md` 開頭、`gradle.properties` 版本名稱 | 說明這是修改版；版本名稱 `1.14.3-azuN`、versionCode 從 51 開始自己往上加 |
-| `PRIVACY.md`（新增） | Azu 相簿的隱私權說明（關於頁連到這裡） |
+| `PRIVACY.md`（新增） | 阿梓相簿的隱私權說明（關於頁連到這裡） |
 | `azu/AzuMarkupView.kt`（新增）、`layout/bottom_editor_draw_actions.xml`、`layout/activity_edit.xml` | 編輯器「畫圖」換成新畫布：手繪、直線、箭頭、方框、圓框（空心／實心）、馬賽克、文字，兩指放大，復原／重做；存檔用原圖尺寸（原本會縮成螢幕大小） |
 | `azu/AzuAdjust.kt`、`azu/AzuGeometryView.kt`、`azu/AzuEditorImages.kt`（新增）、`layout/azu_editor_*_actions.xml`、`layout/bottom_editor_primary_actions.xml` | 編輯器新增「調整」（亮度、對比、飽和度、色溫、銳利度、暗角）和「拉直與梯形校正」 |
 | `activities/EditActivity.kt` | 接上上面三個工具；有修改時按返回會先問要不要放棄 |

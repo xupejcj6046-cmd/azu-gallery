@@ -374,13 +374,15 @@ object AzuLocationStrip {
 
     /**
      * 字幕軌的前幾句裡有沒有座標（例如 DJI 的「GPS (121.5654, 25.0330, 18)」「[latitude: 25.0330]」）。
-     * 字幕跟其他設定寫在同一句裡，沒辦法只抹位置，所以只用來提醒；表格看不懂也當成「看不懂」。
+     * 字幕跟其他設定寫在同一句裡，沒辦法只抹位置，所以只用來提醒；表格壞掉也當成「看不懂」。
+     * 沒有這三張表（分段錄的影片，字幕放在後面的片段裡）就不看，跟上面找不到 mdia／stbl 一樣當成沒有，
+     * 不然一般有字幕的影片也會被說「去不掉」。
      */
     private fun subtitleHasLocation(raf: RandomAccessFile, stbl: Box): Boolean {
         val children = boxes(raf, stbl.dataStart, stbl.end)
-        val stsc = children.firstOrNull { it.type == "stsc" } ?: throw Unsupported()
-        val stsz = children.firstOrNull { it.type == "stsz" } ?: throw Unsupported()
-        val chunks = children.firstOrNull { it.type == "stco" || it.type == "co64" } ?: throw Unsupported()
+        val stsc = children.firstOrNull { it.type == "stsc" } ?: return false
+        val stsz = children.firstOrNull { it.type == "stsz" } ?: return false
+        val chunks = children.firstOrNull { it.type == "stco" || it.type == "co64" } ?: return false
         fun count(box: Box): Long {
             if (box.dataStart + 8 > box.end) throw Unsupported()
             raf.seek(box.dataStart + 4)
@@ -426,7 +428,8 @@ object AzuLocationStrip {
                     raf.readInt().toLong() and 0xFFFFFFFFL
                 }
                 if (pos < 0 || pos + size > raf.length()) throw Unsupported()
-                text.append(String(readBytes(raf, pos, minOf(size, 4096L)), Charsets.ISO_8859_1).lowercase())
+                // 去掉 0：UTF-16 的字幕每個英文字母中間夾一個 0，不去掉會找不到「gps」
+                text.append(String(readBytes(raf, pos, minOf(size, 4096L)), Charsets.ISO_8859_1).replace("\u0000", "").lowercase())
                 pos += size
                 sample++
             }

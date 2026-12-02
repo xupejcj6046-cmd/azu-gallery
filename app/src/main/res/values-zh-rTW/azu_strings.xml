@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Azu 相簿新增的文字（繁體中文，台灣用語） -->
+<!-- 阿梓相簿新增的文字（繁體中文，台灣用語） -->
 <resources>
     <string name="azu_read_as_book">當成一本書看</string>
     <string name="azu_no_images_in_folder">這個資料夾裡沒有圖片</string>
@@ -81,16 +81,16 @@
     <string name="azu_history_nothing_undo">已經是最早的樣子了</string>
     <string name="azu_history_nothing_redo">沒有下一步了</string>
     <string name="azu_history_reset_done">已回到原圖，按「下一步」可以一步步改回來</string>
-    <string name="azu_edit_shared_label">用 Azu 相簿編輯</string>
+    <string name="azu_edit_shared_label">用 阿梓相簿編輯</string>
     <string name="azu_save_and_share">儲存並分享（原圖會保留）</string>
     <string name="azu_save_overwrite_and_share">儲存並分享</string>
     <string name="azu_save_to_gallery">存到相簿（另存一張）</string>
     <string name="azu_save_to_gallery_and_share">存到相簿並分享</string>
     <string name="azu_whats_new_title">已更新到 %s</string>
-    <string name="azu_whats_new_text">• 漫畫檔多支援 rar（.cbr）和 7z（.cb7）；有密碼的檔會直接告訴你打不開\n• 「打開漫畫檔」會先列出最近看過的漫畫和看到第幾頁，點一下接著看\n• AI 看圖搜尋可以打一句描述，例如「紅色的車」「海邊的狗」「a cat sleeping on a laptop」；搜「人」「小孩」也比以前準很多\n• 分享時去掉位置資訊，多支援 HEIC、AVIF、DNG 照片和 MP4、MOV 影片\n• 安裝檔變大了（約 36 → 56 MB）：多了讀 rar／7z 的程式庫，和 AI 看懂文字用的模型</string>
+    <string name="azu_whats_new_text">• App 改名叫「阿梓相簿」（以前叫 Azu 相簿），功能、資料、設定都沒變\n• 修正：有些手機在「打開漫畫檔」裡 .rar 點不下去\n• 分享時去掉位置：把座標寫在字幕裡的空拍機影片（例如部分 DJI）會提醒位置去不掉，不會當成已經清乾淨</string>
     <string name="azu_got_it">知道了</string>
     <string name="azu_update_title">有新版可以下載</string>
-    <string name="azu_update_message">Azu 相簿有新版 %1$s（你目前是 %2$s）。\n\n按「下載」會用瀏覽器下載安裝檔，下載完在手機上開啟就會更新，資料和設定都會留著。</string>
+    <string name="azu_update_message">阿梓相簿有新版 %1$s（你目前是 %2$s）。\n\n按「下載」會用瀏覽器下載安裝檔，下載完在手機上開啟就會更新，資料和設定都會留著。</string>
     <string name="azu_update_download">下載</string>
     <string name="azu_update_later">稍後</string>
     <string name="azu_update_dont_ask">不再提示</string>
@@ -146,7 +146,7 @@
     <string name="azu_search_no_results">找不到符合的項目\n\n可以這樣搜：\n• 多個關鍵字用空白隔開\n• 資料夾名稱\n• 日期：2026-11、11/29、今天、上週、上個月、去年\n• 類型：影片、圖片、GIF、截圖、編輯過、最愛</string>
     <string name="azu_big_image_notice">這張照片很大，畫圖、拉直會先縮到約 4000 萬像素</string>
     <string name="azu_book_open">打開漫畫檔（zip／rar／7z）</string>
-    <string name="azu_book_open_with">Azu 相簿（看漫畫）</string>
+    <string name="azu_book_open_with">阿梓相簿（看漫畫）</string>
     <string name="azu_book_opening">正在打開…</string>
     <string name="azu_book_opening_progress">正在打開… %1$d／%2$d</string>
     <string name="azu_book_open_failed">打不開這個檔案（可能已損壞、有密碼、是分卷壓縮的其中一個，或不是漫畫壓縮檔）</string>
@@ -154,7 +154,7 @@
     <string name="azu_book_no_space">手機空間不夠，沒辦法打開這一本</string>
     <string name="azu_book_too_big">這一本解開後超過 4 GB，太大了打不開</string>
     <string name="azu_book_unsupported">這是 %s 檔，目前只能看 zip、cbz、rar、cbr、7z、cb7</string>
-    <string name="azu_book_no_picker">這支手機打不開選檔畫面。請在檔案管理員點那個檔案，選「用 Azu 相簿（看漫畫）開啟」</string>
+    <string name="azu_book_no_picker">這支手機打不開選檔畫面。請在檔案管理員點那個檔案，選「用 阿梓相簿（看漫畫）開啟」</string>
     <string name="azu_report_title">回報問題</string>
     <string name="azu_report_intro">下面是這支手機和 App 的資訊，按「複製」或「分享」交給開發的人，再加上你做了什麼、發生什麼事。\n\n這些內容不會自動送出。閃退紀錄裡可能會有檔案名稱，送出前可以先看一下。</string>
     <string name="azu_report_template">【發生了什麼事】（請寫：做了什麼 → 結果怎樣）\n\n\n【手機資訊】</string>

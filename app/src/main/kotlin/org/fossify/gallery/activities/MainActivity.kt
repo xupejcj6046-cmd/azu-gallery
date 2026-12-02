@@ -166,7 +166,7 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
     private fun azuPickBook() {
         try {
             // .cbz／.cbr／.cb7 在很多手機上會被當成「不明的檔案」，所以也要讓不明的檔案可以選；選錯會有提示
-            // .rar 在 Android 8～10 是 application/rar，新版是 application/vnd.rar，兩種都要列
+            // .rar 在 Android 8、17（模擬器上查過）是 application/rar，有些手機是 application/vnd.rar，兩種都要列
             azuBookPicker.launch(
                 arrayOf(
                     "application/zip", "application/x-zip", "application/x-zip-compressed",
