@@ -5,8 +5,9 @@
     <string name="azu_report_send">傳送</string>
     <string name="azu_report_subject">阿梓相簿 %s 問題回報</string>
     <string name="azu_crash_ask_title">上次閃退了</string>
-    <string name="azu_crash_ask_message">要把錯誤紀錄傳給開發者嗎？\n\n不會自動送出：按「傳送」會開分享畫面，由你選要傳到哪裡。按「看內容」可以先看、先改。紀錄裡可能有檔案名稱。</string>
+    <string name="azu_crash_ask_message">要把錯誤紀錄傳給開發者嗎？\n\n不會自動送出：按「傳送」會開回報表單（不用登入），內容先填好，你在表單上按「提交」才送出。按「看內容」可以先看、先改。紀錄裡可能有檔案名稱。</string>
     <string name="azu_crash_ask_view">看內容</string>
     <string name="azu_crash_ask_no">不要</string>
     <string name="azu_crash_report_heading">【閃退回報】（想補充的話：閃退前在做什麼）</string>
+    <string name="azu_report_form_truncated">內容太長，表單只放得下前面一段；完整內容已複製，可以貼進表單</string>
 </resources>

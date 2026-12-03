@@ -5,8 +5,9 @@
     <string name="azu_report_send">Send</string>
     <string name="azu_report_subject">Azu Gallery %s problem report</string>
     <string name="azu_crash_ask_title">The app crashed last time</string>
-    <string name="azu_crash_ask_message">Send the error record to the developer?\n\nNothing is sent automatically: Send opens the share screen and you choose where it goes. View lets you read and edit it first. The record may contain file names.</string>
+    <string name="azu_crash_ask_message">Send the error record to the developer?\n\nNothing is sent automatically: Send opens the report form (no sign-in needed) with the content filled in; it is only sent when you press Submit on the form. View lets you read and edit it first. The record may contain file names.</string>
     <string name="azu_crash_ask_view">View</string>
     <string name="azu_crash_ask_no">No</string>
     <string name="azu_crash_report_heading">[Crash report] (optional: what were you doing before the crash)</string>
+    <string name="azu_report_form_truncated">Too long for the form, so only the first part was filled in. The full text was copied; you can paste it into the form</string>
 </resources>

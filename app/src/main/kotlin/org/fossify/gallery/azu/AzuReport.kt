@@ -5,10 +5,12 @@ import android.app.Activity
 import android.app.ActivityManager
 import android.app.ApplicationExitInfo
 import android.content.ClipData
+import android.content.ActivityNotFoundException
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.os.StatFs
@@ -17,11 +19,13 @@ import android.util.Log
 import android.view.Gravity
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.Toast
 import org.fossify.commons.extensions.getAlertDialogBuilder
 import org.fossify.commons.extensions.toast
 import org.fossify.gallery.BuildConfig
 import org.fossify.gallery.R
 import java.io.File
+import java.net.URLEncoder
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -29,7 +33,8 @@ import java.util.Locale
 /**
  * Azu 相簿：「回報問題」。
  * 把手機型號、系統版本、App 版本、上次閃退的錯誤訊息整理成一段文字，讓試用的人複製或分享給開發的人。
- * - 完全不連網，也不會自動送出；要不要送、送給誰都是使用者自己按。不接 Firebase、Crashlytics 這類追蹤。
+ * - App 本身不連網，也不會自動送出：按「傳送」開瀏覽器到回報表單（Google 表單，內容先填好），
+ *   使用者在表單上按「提交」才送出。不接 Firebase、Crashlytics 這類追蹤。
  * - 閃退紀錄：App 閃退時把錯誤訊息存在 App 自己的資料夾（files/azu_last_crash.txt），只留最後一次。
  *   各品牌手機上的問題沒辦法在模擬器重現，只能靠這個知道是哪一行出錯。
  * - 閃退後下次打開，問一次「要不要把錯誤紀錄傳給開發者」，預設不傳。
@@ -148,7 +153,7 @@ object AzuReport {
     /**
      * 「回報問題」（設定、「關於」頁、閃退後的詢問都用這個）。
      * 整段內容放在可以改的文字框裡：使用者看得到要送什麼，也可以刪掉不想給的（例如閃退紀錄裡的檔名）。
-     * 按「傳送」才開分享畫面，由使用者自己選要傳到哪個 App；App 本身不連網、不自動送。
+     * 按「傳送」才開瀏覽器到回報表單，在表單上按「提交」才送出；App 本身不連網、不自動送。
      */
     fun show(activity: Activity) {
         if (activity.isFinishing || activity.isDestroyed) return
@@ -173,7 +178,7 @@ object AzuReport {
             .setTitle(R.string.azu_report_title)
             .setMessage(R.string.azu_report_intro)
             .setView(box)
-            .setPositiveButton(R.string.azu_report_send) { _, _ -> share(activity, input.text.toString()) }
+            .setPositiveButton(R.string.azu_report_send) { _, _ -> openForm(activity, input.text.toString()) }
             .setNeutralButton(R.string.azu_report_copy) { _, _ ->
                 try {
                     val clipboard = activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -185,6 +190,55 @@ object AzuReport {
             }
             .setNegativeButton(org.fossify.commons.R.string.cancel, null)
             .show()
+    }
+
+    // 回報表單（相簿、阿梓音樂、鏡花水月共用）：只有一題「問題內容」，第一行寫是哪個 App 送的
+    private const val FORM_PREFILL_URL =
+        "https://docs.google.com/forms/d/e/1FAIpQLSdI_ZicJGQrbLIsnigq_tB9jCK4y2tdcmHyxwm9f0l2nHnLvg/viewform?usp=pp_url&entry.1063932174="
+    private const val MAX_URL_CHARS = 2000
+    private const val TRUNCATED_MARK = "\n...(truncated)"
+
+    private fun encode(text: String) = URLEncoder.encode(text, "UTF-8").replace("+", "%20")
+
+    /**
+     * 開瀏覽器到回報表單，內容先填好；使用者在表單上還能再看、再改，按表單的「提交」才真的送出。
+     * 網址太長有些瀏覽器會打不開，所以超過 2,000 字元就把後面截掉，完整內容另外複製起來，可以自己貼進表單。
+     * 回傳是不是有截掉（測試用）。
+     */
+    internal fun formUrl(text: String): Pair<String, Boolean> {
+        val budget = MAX_URL_CHARS - FORM_PREFILL_URL.length
+        val full = encode(text)
+        if (full.length <= budget) return FORM_PREFILL_URL + full to false
+        // 找最長、加上「截掉了」還放得下的開頭（中文編碼後一個字變 9 個字元，所以用二分搜尋）
+        var low = 0
+        var high = text.length
+        while (low < high) {
+            val mid = (low + high + 1) / 2
+            if (encode(text.take(mid) + TRUNCATED_MARK).length <= budget) low = mid else high = mid - 1
+        }
+        var cut = low
+        if (cut > 0 && Character.isHighSurrogate(text[cut - 1])) cut--  // 不要切在表情符號中間
+        return FORM_PREFILL_URL + encode(text.take(cut) + TRUNCATED_MARK) to true
+    }
+
+    private fun openForm(activity: Activity, text: String) {
+        val body = "App: Azu 相簿 ${BuildConfig.VERSION_NAME}\n" + text.trim()
+        val (url, truncated) = formUrl(body)
+        try {
+            activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        } catch (e: ActivityNotFoundException) {
+            // 手機上沒有瀏覽器：退回分享畫面
+            share(activity, body)
+            return
+        }
+        if (truncated) {
+            try {
+                val clipboard = activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                clipboard.setPrimaryClip(ClipData.newPlainText("Azu", body))
+                activity.toast(R.string.azu_report_form_truncated, Toast.LENGTH_LONG)
+            } catch (ignored: Exception) {
+            }
+        }
     }
 
     private fun share(activity: Activity, text: String) {
@@ -229,7 +283,7 @@ object AzuReport {
             .setTitle(R.string.azu_crash_ask_title)
             .setMessage(R.string.azu_crash_ask_message)
             .setPositiveButton(R.string.azu_report_send) { _, _ ->
-                share(activity, activity.getString(R.string.azu_crash_report_heading) + "\n\n" + deviceInfo(activity))
+                openForm(activity, activity.getString(R.string.azu_crash_report_heading) + "\n\n" + deviceInfo(activity))
             }
             .setNeutralButton(R.string.azu_crash_ask_view) { _, _ -> show(activity) }
             .setNegativeButton(R.string.azu_crash_ask_no, null)
