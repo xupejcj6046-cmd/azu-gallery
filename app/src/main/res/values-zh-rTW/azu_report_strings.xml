@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Azu 相簿：設定裡的「回報問題」、閃退後的詢問（獨立一個檔，免得跟其他功能改同一個字串檔） -->
+    <string name="azu_report_setting_summary">整理手機資訊和閃退紀錄，看過、改過再送出</string>
+    <string name="azu_report_send">傳送</string>
+    <string name="azu_report_subject">阿梓相簿 %s 問題回報</string>
+    <string name="azu_crash_ask_title">上次閃退了</string>
+    <string name="azu_crash_ask_message">要把錯誤紀錄傳給開發者嗎？\n\n不會自動送出：按「傳送」會開分享畫面，由你選要傳到哪裡。按「看內容」可以先看、先改。紀錄裡可能有檔案名稱。</string>
+    <string name="azu_crash_ask_view">看內容</string>
+    <string name="azu_crash_ask_no">不要</string>
+    <string name="azu_crash_report_heading">【閃退回報】（想補充的話：閃退前在做什麼）</string>
+</resources>

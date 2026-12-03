@@ -129,6 +129,30 @@
 
             </RelativeLayout>
 
+            <!-- Azu 相簿：回報問題（整理手機資訊和閃退紀錄，看過、改過才送出） -->
+            <RelativeLayout
+                android:id="@+id/azu_settings_report_holder"
+                style="@style/SettingsHolderTextViewStyle"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content">
+
+                <org.fossify.commons.views.MyTextView
+                    android:id="@+id/azu_settings_report_label"
+                    style="@style/SettingsTextLabelStyle"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="@string/azu_report_title" />
+
+                <org.fossify.commons.views.MyTextView
+                    android:id="@+id/azu_settings_report"
+                    style="@style/SettingsTextValueStyle"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_below="@+id/azu_settings_report_label"
+                    android:text="@string/azu_report_setting_summary" />
+
+            </RelativeLayout>
+
             <!-- Azu 相簿：畫面用螢幕最高的更新率 -->
             <RelativeLayout
                 android:id="@+id/azu_settings_refresh_rate_holder"

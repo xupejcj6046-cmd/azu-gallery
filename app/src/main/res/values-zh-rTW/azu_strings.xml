@@ -156,10 +156,9 @@
     <string name="azu_book_unsupported">這是 %s 檔，目前只能看 zip、cbz、rar、cbr、7z、cb7</string>
     <string name="azu_book_no_picker">這支手機打不開選檔畫面。請在檔案管理員點那個檔案，選「用 阿梓相簿（看漫畫）開啟」</string>
     <string name="azu_report_title">回報問題</string>
-    <string name="azu_report_intro">下面是這支手機和 App 的資訊，按「複製」或「分享」交給開發的人，再加上你做了什麼、發生什麼事。\n\n這些內容不會自動送出。閃退紀錄裡可能會有檔案名稱，送出前可以先看一下。</string>
+    <string name="azu_report_intro">請在第一段寫你做了什麼、發生什麼事。下面的內容都可以改或刪，按「傳送」會開分享畫面，由你選要傳到哪裡；不會自動送出。閃退紀錄裡可能有檔案名稱，送出前可以先看一下。</string>
     <string name="azu_report_template">【發生了什麼事】（請寫：做了什麼 → 結果怎樣）\n\n\n【手機資訊】</string>
     <string name="azu_report_copy">複製</string>
-    <string name="azu_report_share">分享</string>
     <string name="azu_report_copied">已複製，可以貼到訊息裡</string>
     <string name="azu_ai_search">AI 看圖搜尋（實驗功能）</string>
     <string name="azu_ai_status_off">關閉</string>
