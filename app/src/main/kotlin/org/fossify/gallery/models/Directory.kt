@@ -41,6 +41,9 @@ data class Directory(
 
     fun areFavorites() = path == FAVORITES
 
+    /** Azu 相簿：最近編輯、去年今天 */
+    fun isAzuVirtual() = org.fossify.gallery.azu.AzuVirtualFolders.isVirtual(path)
+
     fun isRecycleBin() = path == RECYCLE_BIN
 
     fun getKey() = ObjectKey("$path-$modified")

@@ -1226,6 +1226,8 @@ class EditActivity : BaseCropActivity() {
             fixDateTaken(paths, false)
             // Azu 相簿：記下存好之後的檔案大小和時間（之後改名、搬走才認得回來）
             AzuOriginals.cleanupInBackground(this)
+            // Azu 相簿：「最近編輯」只在 App 裡另外記編輯時間，照片本身的日期不動
+            if (!isCropIntent) ensureBackgroundThread { org.fossify.gallery.azu.AzuVirtualFolders.recordEdit(this, path) }
             setResult(RESULT_OK, intent)
             toast(org.fossify.commons.R.string.file_saved)
             if (azuShareAfterSave) azuShareSavedAndFinish(path, null) else finish()

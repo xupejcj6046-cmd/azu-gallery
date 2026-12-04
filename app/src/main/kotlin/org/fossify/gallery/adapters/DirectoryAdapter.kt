@@ -195,6 +195,15 @@ class DirectoryAdapter(
 
             checkHideBtnVisibility(this, selectedPaths)
             checkPinBtnVisibility(this, selectedPaths)
+
+            // Azu 相簿：最近編輯、去年今天不是真的資料夾，只留釘選、排順序
+            if (selectedPaths.any { org.fossify.gallery.azu.AzuVirtualFolders.isVirtual(it) }) {
+                val keep = setOf(R.id.cab_pin, R.id.cab_unpin, R.id.cab_change_order, R.id.cab_move_to_top, R.id.cab_move_to_bottom, R.id.cab_select_all)
+                for (i in 0 until size()) {
+                    val item = getItem(i)
+                    if (item.itemId !in keep) item.isVisible = false
+                }
+            }
         }
     }
 

@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.Intent
 import android.net.Uri
 import org.fossify.gallery.azu.AzuRecentBooks
+import org.fossify.gallery.azu.AzuVirtualFolders
 import org.fossify.gallery.azu.openComicArchive
 import android.os.Bundle
 import android.os.Handler
@@ -277,6 +278,8 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
             config.wasRecycleBinPinned = true
             config.saveFolderGrouping(SHOW_ALL, GROUP_BY_DATE_TAKEN_DAILY or GROUP_DESCENDING)
         }
+
+        AzuVirtualFolders.pinOnce(this) // Azu 相簿：最近編輯、去年今天釘在最上面
 
         if (!config.wasSVGShowingHandled) {
             config.wasSVGShowingHandled = true
@@ -1307,7 +1310,7 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
 
                 // update directories and media files in the local db, delete invalid items. Intentionally creating a new thread
                 updateDBDirectory(directory)
-                if (!directory.isRecycleBin() && !directory.areFavorites()) {
+                if (!directory.isRecycleBin() && !directory.areFavorites() && !directory.isAzuVirtual()) {
                     Thread {
                         try {
                             mediaDB.insertAll(curMedia)
@@ -1316,7 +1319,7 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
                     }.start()
                 }
 
-                if (!directory.isRecycleBin()) {
+                if (!directory.isRecycleBin() && !directory.isAzuVirtual()) {
                     getCachedMedia(directory.path, getVideosOnly, getImagesOnly) {
                         val mediaToDelete = ArrayList<Medium>()
                         it.forEach {
@@ -1347,6 +1350,10 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
         val foldersToScan = mLastMediaFetcher!!.getFoldersToScan()
         foldersToScan.remove(FAVORITES)
         foldersToScan.add(0, FAVORITES)
+        // Azu 相簿：最近編輯、去年今天（沒有照片時 getFilesFrom 是空的，就不會出現）
+        foldersToScan.removeAll { AzuVirtualFolders.isVirtual(it) }
+        foldersToScan.add(0, AzuVirtualFolders.ON_THIS_DAY)
+        foldersToScan.add(0, AzuVirtualFolders.RECENT_EDITS)
         if (config.showRecycleBinAtFolders) {
             if (foldersToScan.contains(RECYCLE_BIN)) {
                 foldersToScan.remove(RECYCLE_BIN)
@@ -1423,7 +1430,7 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
             Thread {
                 try {
                     directoryDB.insert(newDir)
-                    if (folder != RECYCLE_BIN && folder != FAVORITES) {
+                    if (folder != RECYCLE_BIN && folder != FAVORITES && !AzuVirtualFolders.isVirtual(folder)) {
                         mediaDB.insertAll(newMedia)
                     }
                 } catch (ignored: Exception) {
@@ -1481,7 +1488,7 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
 
         val defaultDir = File(config.defaultFolder)
 
-        if ((!defaultDir.exists() || !defaultDir.isDirectory) && (config.defaultFolder != RECYCLE_BIN && config.defaultFolder != FAVORITES)) {
+        if ((!defaultDir.exists() || !defaultDir.isDirectory) && (config.defaultFolder != RECYCLE_BIN && config.defaultFolder != FAVORITES && !AzuVirtualFolders.isVirtual(config.defaultFolder))) {
             config.defaultFolder = ""
             return
         }
@@ -1608,7 +1615,7 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
     private fun checkInvalidDirectories(dirs: ArrayList<Directory>) {
         val invalidDirs = ArrayList<Directory>()
         val OTGPath = config.OTGPath
-        dirs.filter { !it.areFavorites() && !it.isRecycleBin() }.forEach {
+        dirs.filter { !it.areFavorites() && !it.isRecycleBin() && !it.isAzuVirtual() }.forEach {
             if (!getDoesFilePathExist(it.path, OTGPath)) {
                 invalidDirs.add(it)
             } else if (it.path != config.tempFolderPath && (!isRPlus() || isExternalStorageManager())) {

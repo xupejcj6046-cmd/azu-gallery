@@ -61,6 +61,7 @@ class SettingsActivity : SimpleActivity() {
         setupAzuUpdateCheck()
         setupAzuShareLocation()
         setupAzuRefreshRate()
+        setupAzuOnThisDay()
         setupChangeDateTimeFormat()
         setupFileLoadingPriority()
         setupManageIncludedFolders()
@@ -176,6 +177,15 @@ class SettingsActivity : SimpleActivity() {
             binding.azuSettingsRefreshRate.toggle()
             org.fossify.gallery.azu.AzuPrefs.setHighRefreshRate(this, binding.azuSettingsRefreshRate.isChecked)
             org.fossify.gallery.azu.AzuRefreshRate.apply(this)
+        }
+    }
+
+    // Azu 相簿：資料夾清單顯示「去年今天」（關掉後回到資料夾清單就不見）
+    private fun setupAzuOnThisDay() {
+        binding.azuSettingsOnThisDay.isChecked = org.fossify.gallery.azu.AzuVirtualFolders.showOnThisDay(this)
+        binding.azuSettingsOnThisDayHolder.setOnClickListener {
+            binding.azuSettingsOnThisDay.toggle()
+            org.fossify.gallery.azu.AzuVirtualFolders.setShowOnThisDay(this, binding.azuSettingsOnThisDay.isChecked)
         }
     }
 

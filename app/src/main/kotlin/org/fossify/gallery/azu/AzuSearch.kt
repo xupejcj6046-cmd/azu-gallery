@@ -11,8 +11,8 @@ import java.util.Calendar
  * 輸入用空白隔開的每個詞都要符合（全部符合才算）。一個詞符合的條件是下面任何一個：
  * - 檔名裡有這個詞（原本的搜尋只有這一條）
  * - 資料夾名稱裡有這個詞（只在「搜尋所有檔案」時）
- * - 這個詞是類型：影片、圖片／照片、GIF、RAW、SVG、截圖、編輯過、最愛
- * - 這個詞是日期：2026、2026-11、2026/11/29、20261129、11/29、11月、今天、昨天、本週、上週、本月、上個月、今年、去年
+ * - 這個詞是類型：影片、圖片／照片、GIF、RAW、SVG、截圖、編輯過、最近編輯、最愛
+ * - 這個詞是日期：2026、2026-11、2026/11/29、20261129、11/29、11月、今天、昨天、本週、上週、本月、上個月、今年、去年、去年今天
  *
  * - 設定裡有打開「AI 看圖搜尋」時：這個詞是 AI 認得的東西（貓、海邊、收據…），而且圖片內容符合（見 AzuAi）
  *
@@ -42,6 +42,8 @@ object AzuSearch {
     private val SVG = setOf("svg", "svgs")
     private val SCREENSHOT = setOf("截圖", "螢幕截圖", "擷取畫面", "screenshot", "screenshots")
     private val EDITED = setOf("編輯過", "已編輯", "修過", "edited")
+    private val RECENT_EDITS = setOf("最近編輯", "最近修改")
+    private val ON_THIS_DAY = setOf("去年今天", "往年今天", "那年今天")
     private val FAVORITE = setOf("最愛", "我的最愛", "收藏", "favorite", "favorites")
     private val FILE_NAME_LIKE = Regex("[_./\\\\]|\\d{3,}")
 
@@ -98,6 +100,18 @@ object AzuSearch {
                 path.contains("screenshot") || path.contains("截圖") || path.contains("截屏") || path.contains("screen_shot")
             }
             in EDITED -> return { m -> AzuOriginals.isEdited(context, m.path) }
+            in RECENT_EDITS -> return { m -> AzuVirtualFolders.editTimeOf(context, m.path) > 0L }
+            in ON_THIS_DAY -> {
+                val today = Calendar.getInstance().apply { timeInMillis = now }
+                return { m ->
+                    val t = time(m)
+                    t > 0L && Calendar.getInstance().apply { timeInMillis = t }.let {
+                        it.get(Calendar.MONTH) == today.get(Calendar.MONTH) &&
+                            it.get(Calendar.DAY_OF_MONTH) == today.get(Calendar.DAY_OF_MONTH) &&
+                            it.get(Calendar.YEAR) < today.get(Calendar.YEAR)
+                    }
+                }
+            }
             in FAVORITE -> return { it.isFavorite }
         }
         val range = dateRange(word, now)

@@ -182,4 +182,7 @@
     <string name="azu_recent_books_clear">清除紀錄</string>
     <string name="azu_recent_books_cleared">已清除最近看過的紀錄</string>
     <string name="azu_recent_books_removed">已從清單移除</string>
+    <string name="azu_recent_edits">最近編輯</string>
+    <string name="azu_on_this_day">去年今天</string>
+    <string name="azu_show_on_this_day">資料夾清單顯示「去年今天」</string>
 </resources>
