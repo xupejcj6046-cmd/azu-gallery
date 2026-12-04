@@ -188,4 +188,22 @@
     <string name="azu_adj_auto">自動</string>
     <string name="azu_adj_auto_done">已自動調整亮度、對比、色彩。再點一次「自動」可以退回</string>
     <string name="azu_adj_auto_undone">已退回自動調整之前</string>
+    <string name="azu_tidy">整理</string>
+    <string name="azu_tidy_similar">相似照片清理</string>
+    <string name="azu_tidy_screenshots">截圖整理</string>
+    <string name="azu_tidy_loading">尋找中…</string>
+    <string name="azu_tidy_progress">比對照片中 %1$d／%2$d…</string>
+    <string name="azu_tidy_similar_none">沒有找到相似或重複的照片。</string>
+    <string name="azu_tidy_similar_found">找到 %d 組。每組留下最清楚的一張，其他先勾起來。點一下改勾選，長按可以看大圖。</string>
+    <string name="azu_tidy_group_title">相似的 %d 張</string>
+    <string name="azu_tidy_keep">保留</string>
+    <string name="azu_tidy_screenshots_none">沒有找到截圖。</string>
+    <string name="azu_tidy_screenshots_hint">超過 30 天的截圖先勾起來了。點一下改勾選，點標題可以整段全選／全不選，長按可以看大圖。</string>
+    <string name="azu_tidy_screenshots_old">超過 %1$d 天（%2$d 張）</string>
+    <string name="azu_tidy_screenshots_recent">最近 %1$d 天（%2$d 張）</string>
+    <string name="azu_tidy_move_to_bin">丟進回收桶（%d 張）</string>
+    <string name="azu_tidy_confirm">要把 %d 個檔案丟進回收桶嗎？之後可以在回收桶還原。</string>
+    <string name="azu_tidy_confirm_whole_group">注意：有一組的照片全部都勾了，那一組不會留下任何一張。</string>
+    <string name="azu_tidy_bin_off">回收桶目前關著。「整理」只會把照片丟進回收桶，請先到設定打開回收桶。</string>
+    <string name="azu_tidy_moved">已把 %d 個檔案丟進回收桶</string>
 </resources>

@@ -84,6 +84,9 @@
 | `azu/AzuLocationStrip.kt`（新增）、`azu/AzuShareClean.kt` | 分享時去掉位置資訊多支援 HEIC／HEIF／AVIF、DNG 照片和 MP4／MOV／M4V／3GP 影片：在複本上直接把位置欄位抹掉（不重新編碼） |
 | `azu/AzuAi.kt`、`azu/AzuSearch.kt`、`app/src/azuAi/assets/azu_ai/`（`text.tflite`、`azu_ai_text.bin`、`azu_ai_merges.txt`、`azu_ai_zh_en.tsv` 新增）、`tools/azu-ai/` | AI 看圖搜尋可以打任意描述：TinyCLIP 的文字部分（MIT）在手機上算，斷詞用 OpenAI CLIP 的合併表（MIT）；中文描述用小字典拼成英文。詞彙表加「也算」（搜「人」時滑雪、網球也算）和個別門檻（小孩） |
 | `App.kt`、`activities/SettingsActivity.kt`、`activities/EditActivity.kt`、`extensions/Activity.kt`、`azu/AzuShareClean.kt` | 不改照片原本的日期：編輯存檔（覆蓋或副本）、分享去位置的複本都用原檔的修改時間；PNG 等格式旋轉後把 EXIF 寫回去；「保留修改時間」一律開著，設定裡不再顯示 |
+| `azu/AzuVirtualFolders.kt`（新增）、`helpers/MediaFetcher.kt`、`asynctasks/GetMediaAsynctask.kt`、`extensions/Context.kt`、`models/Directory.kt`、`activities/MainActivity.kt`、`activities/MediaActivity.kt`、`activities/ViewPagerActivity.kt`、`adapters/DirectoryAdapter.kt`、`activities/EditActivity.kt`、`activities/SettingsActivity.kt`、`layout/activity_settings.xml`、`azu/AzuSearch.kt` | 資料夾清單多兩個虛擬資料夾：「最近編輯」（編輯器存過的照片，編輯時間另外記在 App 裡，照片日期不動）、「去年今天」（往年同一天拍的，設定裡可以關）；搜尋可以打這兩個詞 |
+| `azu/AzuAdjust.kt`、`activities/EditActivity.kt`、`layout/azu_editor_adjust_actions.xml` | 編輯器「調整」多一顆「自動」：看直方圖算亮度、對比、飽和度、色溫，再點一次退回 |
+| `azu/AzuTidyActivity.kt`（新增）、`menu/menu_main.xml`、`activities/MainActivity.kt`、`foss/AndroidManifest.xml` | 主畫面選單「整理」：相似照片清理（縮圖明暗特徵比對連拍、重複的檔）、截圖整理（超過 30 天的先勾）；一律丟進回收桶，回收桶關著時不讓刪 |
 | `.github/dependabot.yml`（刪除） | 避免自動開一堆更新請求 |
 
 ## 怎麼編譯

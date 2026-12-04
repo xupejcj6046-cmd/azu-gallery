@@ -75,6 +75,12 @@
             </intent-filter>
         </activity-alias>
 
+        <!-- Azu 相簿：整理（相似照片、截圖） -->
+        <activity
+            android:name="org.fossify.gallery.azu.AzuTidyActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize"
+            android:exported="false" />
+
         <!-- Azu 相簿：拼圖 -->
         <activity
             android:name="org.fossify.gallery.azu.AzuCollageActivity"

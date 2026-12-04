@@ -73,6 +73,11 @@
         android:id="@+id/azu_open_book"
         android:title="@string/azu_book_open"
         app:showAsAction="never" />
+    <!-- Azu 相簿：整理（相似照片、截圖） -->
+    <item
+        android:id="@+id/azu_tidy"
+        android:title="@string/azu_tidy"
+        app:showAsAction="never" />
     <!-- Azu 相簿：所有標籤 -->
     <item
         android:id="@+id/azu_tags"

@@ -197,6 +197,9 @@ object AzuVirtualFolders {
 
     // ===== 共用 =====
 
+    /** 「整理」也用：上鎖、隱藏、排除的資料夾裡的照片不列出 */
+    fun isVisiblePath(context: Context, path: String) = visible(context, path)
+
     /** 上鎖、隱藏、排除的資料夾裡的照片不列出 */
     private fun visible(context: Context, path: String): Boolean {
         val config = context.config

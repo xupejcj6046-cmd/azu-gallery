@@ -547,6 +547,7 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
                 R.id.set_as_default_folder -> setAsDefaultFolder()
                 R.id.more_apps_from_us -> launchMoreAppsFromUsIntent()
                 R.id.azu_tags -> org.fossify.gallery.azu.AzuTags.showBrowseDialog(this) // Azu 相簿
+                R.id.azu_tidy -> org.fossify.gallery.azu.AzuTidyActivity.showChooser(this) // Azu 相簿：整理
                 R.id.azu_open_book -> AzuRecentBooks.show(this) { azuPickBook() } // Azu 相簿：先列最近看過的
                 R.id.settings -> launchSettings()
                 R.id.about -> launchAbout()
