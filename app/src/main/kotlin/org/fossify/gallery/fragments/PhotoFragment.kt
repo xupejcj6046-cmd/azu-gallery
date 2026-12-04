@@ -67,7 +67,6 @@ import org.fossify.commons.extensions.isPathOnOTG
 import org.fossify.commons.extensions.isVisible
 import org.fossify.commons.extensions.isWebP
 import org.fossify.commons.extensions.onGlobalLayout
-import org.fossify.commons.extensions.portrait
 import org.fossify.commons.extensions.realScreenSize
 import org.fossify.commons.extensions.toast
 import org.fossify.commons.helpers.DEFAULT_ANIMATION_DURATION
@@ -84,12 +83,9 @@ import org.fossify.gallery.extensions.config
 import org.fossify.gallery.extensions.getBottomActionsHeight
 import org.fossify.gallery.extensions.sendFakeClick
 import org.fossify.gallery.helpers.ColorModeHelper
-import org.fossify.gallery.helpers.HIGH_TILE_DPI
-import org.fossify.gallery.helpers.LOW_TILE_DPI
 import org.fossify.gallery.helpers.MAX_ZOOM_EQUALITY_TOLERANCE
 import org.fossify.gallery.helpers.MEDIUM
 import org.fossify.gallery.helpers.MyGlideImageDecoder
-import org.fossify.gallery.helpers.NORMAL_TILE_DPI
 import org.fossify.gallery.helpers.PicassoRegionDecoder
 import org.fossify.gallery.helpers.SHOULD_INIT_FRAGMENT
 import org.fossify.gallery.helpers.WEIRD_TILE_DPI
@@ -103,9 +99,13 @@ import kotlin.math.abs
 import kotlin.math.ceil
 
 class PhotoFragment : ViewPagerFragment() {
-    private val DEFAULT_DOUBLE_TAP_ZOOM = 2f
+    // Azu：雙擊放大到「剛好塞進畫面」的 2.5 倍；長截圖、全景這種比例差很多的，改成放大到填滿畫面寬（或高）方便看字
+    private val AZU_DOUBLE_TAP_ZOOM = 2.5f
+    private val AZU_FILL_INSTEAD_RATIO = 3.5f
+    // Azu：最大倍率＝塞進畫面的 5 倍，但至少能放到原圖 1 像素對 2 個螢幕像素
+    private val AZU_MAX_ZOOM_OF_FIT = 5f
+    private val AZU_MIN_MAX_SCALE = 2f
     private val ZOOMABLE_VIEW_LOAD_DELAY = 100L
-    private val SAME_ASPECT_RATIO_THRESHOLD = 0.01
 
     // devices with good displays, but the rest of the hardware not good enough for them
     private val WEIRD_DEVICES = arrayListOf(
@@ -603,13 +603,9 @@ class PhotoFragment : ViewPagerFragment() {
                 if (settings.hasImageSize() && settings.hasViewportSize() && !mHasInitialZoom) {
                     val zoomByWidth = settings.viewportWidth.toFloat() / settings.imageWidth
                     val zoomByHeight = settings.viewportHeight.toFloat() / settings.imageHeight
-                    val fitZoom = maxOf(zoomByWidth, zoomByHeight)
+                    val fillZoom = maxOf(zoomByWidth, zoomByHeight)
                     mInitialZoom = state.zoom
-                    var target = fitZoom
-                    if (abs(target - mInitialZoom) < MAX_ZOOM_EQUALITY_TOLERANCE) {
-                        target = mInitialZoom * DEFAULT_DOUBLE_TAP_ZOOM
-                    }
-                    settings.doubleTapZoom = target.coerceAtMost(settings.maxZoom)
+                    settings.doubleTapZoom = azuDoubleTapScale(mInitialZoom, fillZoom).coerceAtMost(settings.maxZoom)
                     mHasInitialZoom = true
                 }
 
@@ -783,7 +779,7 @@ class PhotoFragment : ViewPagerFragment() {
 
                     val useWidth = if (mImageOrientation == ORIENTATION_ROTATE_90 || mImageOrientation == ORIENTATION_ROTATE_270) sHeight else sWidth
                     val useHeight = if (mImageOrientation == ORIENTATION_ROTATE_90 || mImageOrientation == ORIENTATION_ROTATE_270) sWidth else sHeight
-                    doubleTapZoomScale = getDoubleTapZoomScale(useWidth, useHeight)
+                    applyAzuZoomLimits(binding.subsamplingView, useWidth, useHeight)
                 }
 
                 override fun onImageLoadError(e: Exception) {
@@ -797,7 +793,7 @@ class PhotoFragment : ViewPagerFragment() {
                     val fullRotation = (rotation + degrees) % 360
                     val useWidth = if (fullRotation == 90 || fullRotation == 270) sHeight else sWidth
                     val useHeight = if (fullRotation == 90 || fullRotation == 270) sWidth else sHeight
-                    doubleTapZoomScale = getDoubleTapZoomScale(useWidth, useHeight)
+                    applyAzuZoomLimits(binding.subsamplingView, useWidth, useHeight)
                     mCurrentRotationDegrees = (mCurrentRotationDegrees + degrees) % 360
                     loadBitmap(false)
 
@@ -813,16 +809,11 @@ class PhotoFragment : ViewPagerFragment() {
         }
     }
 
+    // Azu：原本依螢幕密度把分塊圖降到螢幕解析度的 4～7 成（放大後看起來偏糊），
+    // 改成跟螢幕一樣清楚（-1＝不降），只有少數已知硬體跟不上的機型照舊
     private fun getMinTileDpi(): Int {
-        val metrics = resources.displayMetrics
-        val averageDpi = (metrics.xdpi + metrics.ydpi) / 2
         val device = "${Build.BRAND} ${Build.MODEL}".lowercase(Locale.getDefault())
-        return when {
-            WEIRD_DEVICES.contains(device) -> WEIRD_TILE_DPI
-            averageDpi > 400 -> HIGH_TILE_DPI
-            averageDpi > 300 -> NORMAL_TILE_DPI
-            else -> LOW_TILE_DPI
-        }
+        return if (WEIRD_DEVICES.contains(device)) WEIRD_TILE_DPI else -1
     }
 
     private fun checkIfPanorama() {
@@ -882,23 +873,27 @@ class PhotoFragment : ViewPagerFragment() {
         return orient
     }
 
-    private fun getDoubleTapZoomScale(width: Int, height: Int): Float {
-        val bitmapAspectRatio = height / width.toFloat()
-        val screenAspectRatio = mScreenHeight / mScreenWidth.toFloat()
-
-        return if (context == null || Math.abs(bitmapAspectRatio - screenAspectRatio) < SAME_ASPECT_RATIO_THRESHOLD) {
-            DEFAULT_DOUBLE_TAP_ZOOM
-        } else if (requireContext().portrait && bitmapAspectRatio <= screenAspectRatio) {
-            mScreenHeight / height.toFloat()
-        } else if (requireContext().portrait && bitmapAspectRatio > screenAspectRatio) {
-            mScreenWidth / width.toFloat()
-        } else if (!requireContext().portrait && bitmapAspectRatio >= screenAspectRatio) {
-            mScreenWidth / width.toFloat()
-        } else if (!requireContext().portrait && bitmapAspectRatio < screenAspectRatio) {
-            mScreenHeight / height.toFloat()
+    // Azu：fitScale＝整張剛好塞進畫面，fillScale＝填滿畫面（會裁掉一邊）
+    private fun azuDoubleTapScale(fitScale: Float, fillScale: Float): Float {
+        return if (fitScale > 0f && fillScale / fitScale >= AZU_FILL_INSTEAD_RATIO) {
+            fillScale
         } else {
-            DEFAULT_DOUBLE_TAP_ZOOM
+            fitScale * AZU_DOUBLE_TAP_ZOOM
         }
+    }
+
+    // Azu：大圖分塊檢視的倍率都以「剛好塞進畫面」為基準，不再用原圖像素的固定倍數（原本最大是原圖像素的 10 倍，4000px 寬的照片等於塞進畫面的 37 倍）
+    private fun applyAzuZoomLimits(view: SubsamplingScaleImageView, imageWidth: Int, imageHeight: Int) {
+        if (imageWidth <= 0 || imageHeight <= 0) return
+        val viewWidth = if (view.width > 0) view.width else mScreenWidth
+        val viewHeight = if (view.height > 0) view.height else mScreenHeight
+        val byWidth = viewWidth / imageWidth.toFloat()
+        val byHeight = viewHeight / imageHeight.toFloat()
+        val fitScale = minOf(byWidth, byHeight)
+        val fillScale = maxOf(byWidth, byHeight)
+        val doubleTap = azuDoubleTapScale(fitScale, fillScale)
+        view.maxScale = maxOf(fitScale * AZU_MAX_ZOOM_OF_FIT, AZU_MIN_MAX_SCALE, doubleTap)
+        view.doubleTapZoomScale = doubleTap
     }
 
     fun rotateImageViewBy(degrees: Int) {
