@@ -40,6 +40,11 @@ open class MyRecyclerView : RecyclerView {
     private var inTopHotspot = false
     private var inBottomHotspot = false
 
+    // 阿梓相簿：拖曳選取時記住手指位置，手指停在上下緣不動時，捲動後也要接著選
+    private var lastDragX = 0f
+    private var lastDragY = 0f
+    private val minAutoScrollVelocity = (3 * resources.displayMetrics.density).toInt().coerceAtLeast(1)
+
     private var currScaleFactor = 1.0f
     private var lastUp = 0L    // allow only pinch zoom, not double tap
 
@@ -86,10 +91,11 @@ open class MyRecyclerView : RecyclerView {
     override fun onMeasure(widthSpec: Int, heightSpec: Int) {
         super.onMeasure(widthSpec, heightSpec)
         if (hotspotHeight > -1) {
-            hotspotTopBoundStart = hotspotOffsetTop
-            hotspotTopBoundEnd = hotspotOffsetTop + hotspotHeight
-            hotspotBottomBoundStart = measuredHeight - hotspotHeight - hotspotOffsetBottom
-            hotspotBottomBoundEnd = measuredHeight - hotspotOffsetBottom
+            // 阿梓相簿：上下緣扣掉清單的留白（導覽列、多選時下方的分享按鈕），自動捲動的感應區才會在看得到的地方
+            hotspotTopBoundStart = hotspotOffsetTop + paddingTop
+            hotspotTopBoundEnd = hotspotTopBoundStart + hotspotHeight
+            hotspotBottomBoundEnd = measuredHeight - hotspotOffsetBottom - paddingBottom
+            hotspotBottomBoundStart = hotspotBottomBoundEnd - hotspotHeight
         }
     }
 
@@ -97,9 +103,11 @@ open class MyRecyclerView : RecyclerView {
         override fun run() {
             if (inTopHotspot) {
                 scrollBy(0, -autoScrollVelocity)
+                updateDragSelection(lastDragX, lastDragY)
                 autoScrollHandler.postDelayed(this, AUTO_SCROLL_DELAY)
             } else if (inBottomHotspot) {
                 scrollBy(0, autoScrollVelocity)
+                updateDragSelection(lastDragX, lastDragY)
                 autoScrollHandler.postDelayed(this, AUTO_SCROLL_DELAY)
             }
         }
@@ -130,9 +138,11 @@ open class MyRecyclerView : RecyclerView {
 
             MotionEvent.ACTION_MOVE -> {
                 if (dragSelectActive) {
-                    val itemPosition = getItemPosition(ev)
+                    lastDragX = ev.x
+                    lastDragY = ev.y
                     if (hotspotHeight > -1) {
-                        if (ev.y in hotspotTopBoundStart.toFloat()..hotspotTopBoundEnd.toFloat()) {
+                        // 阿梓相簿：手指拖出清單上下緣（例如拖到標題列上）也繼續捲；越靠邊越快，剛進邊緣也有最低速度
+                        if (ev.y <= hotspotTopBoundEnd) {
                             inBottomHotspot = false
                             if (!inTopHotspot) {
                                 inTopHotspot = true
@@ -140,10 +150,8 @@ open class MyRecyclerView : RecyclerView {
                                 autoScrollHandler.postDelayed(autoScrollRunnable, AUTO_SCROLL_DELAY)
                             }
 
-                            val simulatedFactor = (hotspotTopBoundEnd - hotspotTopBoundStart).toFloat()
-                            val simulatedY = ev.y - hotspotTopBoundStart
-                            autoScrollVelocity = (simulatedFactor - simulatedY).toInt() / 2
-                        } else if (ev.y in hotspotBottomBoundStart.toFloat()..hotspotBottomBoundEnd.toFloat()) {
+                            autoScrollVelocity = getAutoScrollVelocity(hotspotTopBoundEnd - ev.y)
+                        } else if (ev.y >= hotspotBottomBoundStart) {
                             inTopHotspot = false
                             if (!inBottomHotspot) {
                                 inBottomHotspot = true
@@ -151,9 +159,7 @@ open class MyRecyclerView : RecyclerView {
                                 autoScrollHandler.postDelayed(autoScrollRunnable, AUTO_SCROLL_DELAY)
                             }
 
-                            val simulatedY = ev.y + hotspotBottomBoundEnd
-                            val simulatedFactor = (hotspotBottomBoundStart + hotspotBottomBoundEnd).toFloat()
-                            autoScrollVelocity = (simulatedY - simulatedFactor).toInt() / 2
+                            autoScrollVelocity = getAutoScrollVelocity(ev.y - hotspotBottomBoundStart)
                         } else if (inTopHotspot || inBottomHotspot) {
                             autoScrollHandler.removeCallbacks(autoScrollRunnable)
                             inTopHotspot = false
@@ -161,32 +167,7 @@ open class MyRecyclerView : RecyclerView {
                         }
                     }
 
-                    if (itemPosition != NO_POSITION && lastDraggedIndex != itemPosition) {
-                        lastDraggedIndex = itemPosition
-                        if (minReached == -1) {
-                            minReached = lastDraggedIndex
-                        }
-
-                        if (maxReached == -1) {
-                            maxReached = lastDraggedIndex
-                        }
-
-                        if (lastDraggedIndex > maxReached) {
-                            maxReached = lastDraggedIndex
-                        }
-
-                        if (lastDraggedIndex < minReached) {
-                            minReached = lastDraggedIndex
-                        }
-
-                        dragListener?.selectRange(initialSelection, lastDraggedIndex, minReached, maxReached)
-
-                        if (initialSelection == lastDraggedIndex) {
-                            minReached = lastDraggedIndex
-                            maxReached = lastDraggedIndex
-                        }
-                    }
-
+                    updateDragSelection(ev.x, ev.y)
                     return true
                 }
             }
@@ -196,6 +177,49 @@ open class MyRecyclerView : RecyclerView {
             scaleDetector.onTouchEvent(ev)
         } else {
             true
+        }
+    }
+
+    // 阿梓相簿：深入邊緣的距離換算成每 25 毫秒捲幾點，最慢 3dp、最快半個邊緣高度（原版剛進邊緣時是 0，會卡住不動）
+    private fun getAutoScrollVelocity(depth: Float): Int {
+        val maxVelocity = (hotspotHeight / 2).coerceAtLeast(minAutoScrollVelocity)
+        val ratio = (depth / hotspotHeight.coerceAtLeast(1)).coerceIn(0f, 1f)
+        return (minAutoScrollVelocity + (maxVelocity - minAutoScrollVelocity) * ratio).toInt()
+    }
+
+    // 阿梓相簿：從原本 ACTION_MOVE 裡搬出來，自動捲動時也會呼叫；手指在清單外時，改看清單最上／最下那一排
+    private fun updateDragSelection(x: Float, y: Float) {
+        if (!dragSelectActive || height <= 0) {
+            return
+        }
+
+        val minY = paddingTop.toFloat()
+        val maxY = (height - paddingBottom - 1).toFloat().coerceAtLeast(minY)
+        val itemPosition = getItemPosition(x.coerceIn(0f, (width - 1).toFloat()), y.coerceIn(minY, maxY))
+        if (itemPosition != NO_POSITION && lastDraggedIndex != itemPosition) {
+            lastDraggedIndex = itemPosition
+            if (minReached == -1) {
+                minReached = lastDraggedIndex
+            }
+
+            if (maxReached == -1) {
+                maxReached = lastDraggedIndex
+            }
+
+            if (lastDraggedIndex > maxReached) {
+                maxReached = lastDraggedIndex
+            }
+
+            if (lastDraggedIndex < minReached) {
+                minReached = lastDraggedIndex
+            }
+
+            dragListener?.selectRange(initialSelection, lastDraggedIndex, minReached, maxReached)
+
+            if (initialSelection == lastDraggedIndex) {
+                minReached = lastDraggedIndex
+                maxReached = lastDraggedIndex
+            }
         }
     }
 
@@ -218,11 +242,13 @@ open class MyRecyclerView : RecyclerView {
         maxReached = -1
         this.initialSelection = initialSelection
         dragSelectActive = true
+        // 阿梓相簿：拖曳選取時不讓外層（下拉重新整理）把手勢搶走
+        parent?.requestDisallowInterceptTouchEvent(true)
         dragListener?.selectItem(initialSelection)
     }
 
-    private fun getItemPosition(e: MotionEvent): Int {
-        val v = findChildViewUnder(e.x, e.y) ?: return NO_POSITION
+    private fun getItemPosition(x: Float, y: Float): Int {
+        val v = findChildViewUnder(x, y) ?: return NO_POSITION
 
         if (v.tag == null || v.tag !is ViewHolder) {
             throw IllegalStateException("Make sure your adapter makes a call to super.onBindViewHolder(), and doesn't override itemView tags.")

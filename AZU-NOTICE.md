@@ -84,6 +84,7 @@
 | `azu/AzuLocationStrip.kt`（新增）、`azu/AzuShareClean.kt` | 分享時去掉位置資訊多支援 HEIC／HEIF／AVIF、DNG 照片和 MP4／MOV／M4V／3GP 影片：在複本上直接把位置欄位抹掉（不重新編碼） |
 | `azu/AzuAi.kt`、`azu/AzuSearch.kt`、`app/src/azuAi/assets/azu_ai/`（`text.tflite`、`azu_ai_text.bin`、`azu_ai_merges.txt`、`azu_ai_zh_en.tsv` 新增）、`tools/azu-ai/` | AI 看圖搜尋可以打任意描述：TinyCLIP 的文字部分（MIT）在手機上算，斷詞用 OpenAI CLIP 的合併表（MIT）；中文描述用小字典拼成英文。詞彙表加「也算」（搜「人」時滑雪、網球也算）和個別門檻（小孩） |
 | `.github/dependabot.yml`（刪除） | 避免自動開一堆更新請求 |
+| `commons/` 的 `views/MyRecyclerView.kt`；`azu/AzuSelectionShareBar.kt`、`res/values*/azu_multiselect.xml`（新增）、`adapters/MediaAdapter.kt` | 拖曳多選：手指停在上下緣也一路選、拖出清單外照樣捲、感應區扣掉留白、不被下拉重新整理搶走；多選時畫面下方「分享 N 項」按鈕 |
 
 ## 怎麼編譯
 
