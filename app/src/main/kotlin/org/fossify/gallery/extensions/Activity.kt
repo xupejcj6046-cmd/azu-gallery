@@ -708,6 +708,12 @@ fun BaseSimpleActivity.saveRotatedImageToFile(oldPath: String, newPath: String, 
             }
 
             val oldLastModified = File(oldPath).lastModified()
+            // Azu 相簿：不是 JPG 的會重新存一次圖，原本的 EXIF（拍攝日期、時區）先讀起來，存完再寫回去
+            val oldExif = if (oldPath.isJpg()) null else try {
+                ExifInterface(oldPath)
+            } catch (_: Exception) {
+                null
+            }
             if (oldPath.isJpg()) {
                 copyFile(oldPath, tmpPath)
                 saveExifRotation(ExifInterface(tmpPath), newDegrees)
@@ -718,8 +724,14 @@ fun BaseSimpleActivity.saveRotatedImageToFile(oldPath: String, newPath: String, 
             }
 
             copyFile(tmpPath, newPath)
-            rescanPaths(arrayListOf(newPath))
+            if (oldExif != null) {
+                try {
+                    oldExif.copyNonDimensionAttributesTo(ExifInterface(newPath))
+                } catch (_: Exception) {
+                }
+            }
             fileRotatedSuccessfully(newPath, oldLastModified)
+            rescanPaths(arrayListOf(newPath))
 
             it.flush()
             it.close()

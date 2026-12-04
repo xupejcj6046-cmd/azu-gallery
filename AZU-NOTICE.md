@@ -83,6 +83,7 @@
 | `azu/AzuRecentBooks.kt`（新增）、`azu/ComicReaderActivity.kt`、`activities/MainActivity.kt`、`azu/AzuFolderRename.kt` | 「打開漫畫檔」先列出最近看過的 30 本和看到第幾頁；選檔畫面選的檔保留讀取權限，下次可以直接從清單開；上鎖、隱藏的資料夾不列出；資料夾改名時清單跟著改 |
 | `azu/AzuLocationStrip.kt`（新增）、`azu/AzuShareClean.kt` | 分享時去掉位置資訊多支援 HEIC／HEIF／AVIF、DNG 照片和 MP4／MOV／M4V／3GP 影片：在複本上直接把位置欄位抹掉（不重新編碼） |
 | `azu/AzuAi.kt`、`azu/AzuSearch.kt`、`app/src/azuAi/assets/azu_ai/`（`text.tflite`、`azu_ai_text.bin`、`azu_ai_merges.txt`、`azu_ai_zh_en.tsv` 新增）、`tools/azu-ai/` | AI 看圖搜尋可以打任意描述：TinyCLIP 的文字部分（MIT）在手機上算，斷詞用 OpenAI CLIP 的合併表（MIT）；中文描述用小字典拼成英文。詞彙表加「也算」（搜「人」時滑雪、網球也算）和個別門檻（小孩） |
+| `App.kt`、`activities/SettingsActivity.kt`、`activities/EditActivity.kt`、`extensions/Activity.kt`、`azu/AzuShareClean.kt` | 不改照片原本的日期：編輯存檔（覆蓋或副本）、分享去位置的複本都用原檔的修改時間；PNG 等格式旋轉後把 EXIF 寫回去；「保留修改時間」一律開著，設定裡不再顯示 |
 | `.github/dependabot.yml`（刪除） | 避免自動開一堆更新請求 |
 
 ## 怎麼編譯

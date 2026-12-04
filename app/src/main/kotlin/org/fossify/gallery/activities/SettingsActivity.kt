@@ -695,6 +695,9 @@ class SettingsActivity : SimpleActivity() {
     )
 
     private fun setupKeepLastModified() {
+        // Azu 相簿：硬規則「絕對不能破壞照片原日期」，一律保留，不給關（開關藏起來）
+        config.keepLastModified = true
+        binding.settingsKeepLastModifiedHolder.beGone()
         binding.settingsKeepLastModified.isChecked = config.keepLastModified
         binding.settingsKeepLastModifiedHolder.setOnClickListener {
             handleMediaManagementPrompt {
@@ -1269,7 +1272,7 @@ class SettingsActivity : SimpleActivity() {
                 HIDE_EXTENDED_DETAILS -> config.hideExtendedDetails = value.toBoolean()
                 EXTENDED_DETAILS -> config.extendedDetails = value.toInt()
                 DELETE_EMPTY_FOLDERS -> config.deleteEmptyFolders = value.toBoolean()
-                KEEP_LAST_MODIFIED -> config.keepLastModified = value.toBoolean()
+                KEEP_LAST_MODIFIED -> config.keepLastModified = true // Azu 相簿：一律保留原日期，匯入舊設定也不關
                 SKIP_DELETE_CONFIRMATION -> config.skipDeleteConfirmation = value.toBoolean()
                 BOTTOM_ACTIONS -> config.bottomActions = value.toBoolean()
                 VISIBLE_BOTTOM_ACTIONS -> config.visibleBottomActions = value.toInt()

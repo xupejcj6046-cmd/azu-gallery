@@ -142,6 +142,7 @@ class EditActivity : BaseCropActivity() {
     private var azuSharedIn = false        // 從別的 App「分享」進來的照片（只能另存，不覆蓋）
     private var azuShareAfterSave = false  // 存好之後接著跳出分享選單
     private var wasDrawCanvasPositioned = false
+    private var azuSourceLastModified = 0L
     private var oldExif: ExifInterface? = null
     private var filterInitialBitmap: Bitmap? = null
     private var originalUri: Uri? = null
@@ -283,6 +284,8 @@ class EditActivity : BaseCropActivity() {
             else -> uri!!
         }
         azuSourceUri = uri
+        // Azu 相簿：記下原檔的修改時間，存檔後（覆蓋或另存）改回這個時間，相簿才不會把它排到「今天」
+        azuSourceLastModified = uri?.takeIf { it.scheme == "file" }?.path?.let { File(it).lastModified() } ?: 0L
         azuClearChainFiles()
         azuHistory.clear()
         azuHistory.add(uri!!)
@@ -1147,6 +1150,7 @@ class EditActivity : BaseCropActivity() {
         }
 
         writeExif(oldExif, file.toUri())
+        azuRestoreSourceDate(file)
         setResult(RESULT_OK, intent)
         scanFinalPath(file.absolutePath)
     }
@@ -1195,6 +1199,19 @@ class EditActivity : BaseCropActivity() {
             } finally {
                 try { out?.close() } catch (_: Exception) {}
             }
+        }
+    }
+
+    /**
+     * Azu 相簿：硬規則「絕對不能破壞照片原日期」。EXIF 的拍攝日期（含時區）上面 writeExif 已經照抄，
+     * 這裡把檔案修改時間改回原檔的。要在寫完 EXIF 之後做（寫 EXIF 會再改一次檔案），也要在重新掃描之前做。
+     */
+    private fun azuRestoreSourceDate(file: File) {
+        val time = azuSourceLastModified
+        if (time <= 0L || isCropIntent) return
+        try {
+            file.setLastModified(time)
+        } catch (_: Exception) {
         }
     }
 

@@ -168,6 +168,7 @@ object AzuShareClean {
             copy.delete()
             return StripResult.Failed
         }
+        copy.setLastModified(source.lastModified()) // 分享出去的複本也保留原檔日期
         return StripResult.Clean(copy.path)
     }
 
@@ -193,6 +194,7 @@ object AzuShareClean {
         try {
             AzuLocationStrip.scan(copy, patch = true)
             if (AzuLocationStrip.scan(copy, patch = false) == 0 && !(isPhoto && systemSeesLocation(copy))) {
+                copy.setLastModified(source.lastModified()) // 分享出去的複本也保留原檔日期
                 return StripResult.Clean(copy.path)
             }
         } catch (ignored: Exception) {
