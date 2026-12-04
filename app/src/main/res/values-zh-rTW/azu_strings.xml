@@ -185,4 +185,7 @@
     <string name="azu_recent_edits">最近編輯</string>
     <string name="azu_on_this_day">去年今天</string>
     <string name="azu_show_on_this_day">資料夾清單顯示「去年今天」</string>
+    <string name="azu_adj_auto">自動</string>
+    <string name="azu_adj_auto_done">已自動調整亮度、對比、色彩。再點一次「自動」可以退回</string>
+    <string name="azu_adj_auto_undone">已退回自動調整之前</string>
 </resources>

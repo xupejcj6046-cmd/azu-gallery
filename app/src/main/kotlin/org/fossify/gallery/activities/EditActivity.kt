@@ -1520,6 +1520,7 @@ class EditActivity : BaseCropActivity() {
         filterInitialBitmap = null
         azuFilteredPreview = null
         azuAdjust.reset()
+        azuBeforeAuto = null
         updateAzuAdjustUi()
         binding.bottomEditorFilterActions.bottomActionsFilterList.adapter = null
 
@@ -1683,11 +1684,14 @@ class EditActivity : BaseCropActivity() {
         }
         actions.azuAdjReset.setOnClickListener {
             azuAdjust.reset()
+            azuBeforeAuto = null
             updateAzuAdjustUi()
             azuRefreshAdjustPreview()
         }
+        actions.azuAdjAuto.setOnClickListener { azuAutoAdjust() }
         actions.azuAdjSeekbar.onSeekBarChangeListener { progress ->
             if (azuAdjustUpdatingUi) return@onSeekBarChangeListener
+            azuBeforeAuto = null   // 自己動過滑桿，就不再提供「退回自動調整」
             val value = if (azuAdjustIsOneSided(azuAdjustKey)) progress else progress - 100
             azuSetAdjustValue(azuAdjustKey, value)
             actions.azuAdjValue.text = azuAdjustLabel(value)
@@ -1698,6 +1702,50 @@ class EditActivity : BaseCropActivity() {
 
     private fun azuAdjustLabel(value: Int) = if (value > 0) "+$value" else value.toString()
 
+    /** 自動調整之前的數值；不是 null 表示現在是自動調整的結果，再點一次「自動」會退回 */
+    private var azuBeforeAuto: AzuAdjustParams? = null
+
+    /** 一鍵自動調整：看預覽圖的亮度分布算亮度、對比、飽和度、色溫（銳利度、暗角不動）。再點一次退回 */
+    private fun azuAutoAdjust() {
+        azuBeforeAuto?.let { before ->
+            azuApplyAdjustValues(before)
+            azuBeforeAuto = null
+            toast(R.string.azu_adj_auto_undone)
+            return
+        }
+        val base = azuFilteredPreview ?: filterInitialBitmap ?: return
+        val before = azuAdjust.copy()
+        ensureBackgroundThread {
+            val auto = try {
+                AzuAdjust.auto(base)
+            } catch (e: Exception) {
+                null
+            } ?: return@ensureBackgroundThread
+            runOnUiThread {
+                if (isDestroyed || isFinishing) return@runOnUiThread
+                azuApplyAdjustValues(before.copy().also {
+                    it.brightness = auto.brightness
+                    it.contrast = auto.contrast
+                    it.saturation = auto.saturation
+                    it.warmth = auto.warmth
+                })
+                azuBeforeAuto = before
+                toast(R.string.azu_adj_auto_done)
+            }
+        }
+    }
+
+    private fun azuApplyAdjustValues(values: AzuAdjustParams) {
+        azuAdjust.brightness = values.brightness
+        azuAdjust.contrast = values.contrast
+        azuAdjust.saturation = values.saturation
+        azuAdjust.warmth = values.warmth
+        azuAdjust.sharpness = values.sharpness
+        azuAdjust.vignette = values.vignette
+        updateAzuAdjustUi()
+        azuRefreshAdjustPreview()
+    }
+
     private fun updateAzuAdjustUi() {
         val actions = binding.azuEditorAdjustActions
         val primary = getProperPrimaryColor()
@@ -1705,6 +1753,7 @@ class EditActivity : BaseCropActivity() {
             chip.setTextColor(if (index == azuAdjustKey) primary else azuTopRowColor())
         }
         actions.azuAdjReset.setTextColor(azuTopRowColor())
+        actions.azuAdjAuto.setTextColor(getProperPrimaryColor())
         actions.azuAdjValue.setTextColor(azuTopRowColor())
         val value = azuAdjustValue(azuAdjustKey)
         azuAdjustUpdatingUi = true

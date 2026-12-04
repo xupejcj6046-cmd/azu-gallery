@@ -186,4 +186,7 @@
     <string name="azu_recent_edits">Recently edited</string>
     <string name="azu_on_this_day">On this day</string>
     <string name="azu_show_on_this_day">Show \"On this day\" in the folder list</string>
+    <string name="azu_adj_auto">Auto</string>
+    <string name="azu_adj_auto_done">Adjusted automatically. Tap Auto again to undo</string>
+    <string name="azu_adj_auto_undone">Auto adjustment undone</string>
 </resources>

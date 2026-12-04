@@ -75,6 +75,14 @@
         android:paddingStart="@dimen/activity_margin"
         android:paddingEnd="@dimen/activity_margin">
 
+        <!-- Azu 相簿：一鍵自動調整（再點一次退回） -->
+        <TextView
+            android:id="@+id/azu_adj_auto"
+            style="@style/AzuEditorChip"
+            android:paddingStart="4dp"
+            android:paddingEnd="12dp"
+            android:text="@string/azu_adj_auto" />
+
         <org.fossify.commons.views.MySeekBar
             android:id="@+id/azu_adj_seekbar"
             android:layout_width="0dp"

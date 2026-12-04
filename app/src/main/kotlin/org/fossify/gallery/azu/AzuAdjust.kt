@@ -39,6 +39,80 @@ class AzuAdjustParams {
 
 object AzuAdjust {
 
+    /**
+     * 一鍵自動調整：看圖的亮度分布（直方圖）和平均顏色，算出亮度、對比、飽和度、色溫。
+     * 不用 AI、不連網。只動這四個，銳利度、暗角保持原樣。
+     * - 對比：最暗、最亮的 0.5% 不算，剩下的拉開到接近全黑～全白（最多 +50，不會把對比調低）
+     * - 亮度：中間調移到正中間；整張太暗或太亮再補一點（最多 ±35）
+     * - 飽和度：顏色偏淡才加（最多 +25）
+     * - 色溫：整張偏黃或偏藍時，往中間拉回一半（最多 ±20）
+     */
+    fun auto(src: Bitmap): AzuAdjustParams {
+        val result = AzuAdjustParams()
+        val step = max(1, max(src.width, src.height) / 256)
+        val hist = IntArray(256)
+        var count = 0
+        var sumL = 0L
+        var sumR = 0L
+        var sumB = 0L
+        var sumChroma = 0L
+        var y = 0
+        val row = IntArray(src.width)
+        while (y < src.height) {
+            src.getPixels(row, 0, src.width, 0, y, src.width, 1)
+            var x = 0
+            while (x < src.width) {
+                val c = row[x]
+                val r = (c shr 16) and 0xFF
+                val g = (c shr 8) and 0xFF
+                val b = c and 0xFF
+                val l = (r * 299 + g * 587 + b * 114) / 1000
+                hist[l]++
+                sumL += l; sumR += r; sumB += b
+                sumChroma += max(r, max(g, b)) - min(r, min(g, b))
+                count++
+                x += step
+            }
+            y += step
+        }
+        if (count == 0) return result
+
+        fun percentile(p: Float): Int {
+            val target = (count * p).toInt()
+            var acc = 0
+            for (i in 0..255) {
+                acc += hist[i]
+                if (acc > target) return i
+            }
+            return 255
+        }
+        val lo = percentile(0.005f)
+        val hi = percentile(0.995f)
+        val mean = sumL.toFloat() / count
+
+        // 對比：c = 1 + contrast / 100
+        val range = max(1, hi - lo)
+        val c = (235f / range).coerceIn(1f, 1.5f)
+        result.contrast = ((c - 1f) * 100f).toInt()
+
+        // 亮度：套完對比之後，中間調移到 128；整張平均太暗、太亮再補
+        val mid = (lo + hi) / 2f
+        var b = 128f - (c * (mid - 128f) + 128f)
+        val meanAfter = c * (mean - 128f) + 128f + b
+        if (meanAfter < 105f) b += (105f - meanAfter) * 0.6f
+        if (meanAfter > 165f) b -= (meanAfter - 165f) * 0.6f
+        result.brightness = (b / 1.1f).toInt().coerceIn(-35, 35)
+
+        // 飽和度：平均色彩濃度低才加
+        val chroma = sumChroma.toFloat() / count / 255f
+        result.saturation = ((0.30f - chroma) * 120f).toInt().coerceIn(0, 25)
+
+        // 色溫：紅藍差太多（偏色）時拉回一半；色溫每 1 會讓紅藍差 0.7
+        val cast = (sumR - sumB).toFloat() / count
+        result.warmth = if (kotlin.math.abs(cast) < 10f) 0 else (-(cast * 0.5f) / 0.7f).toInt().coerceIn(-20, 20)
+        return result
+    }
+
     /** 回傳新的圖（不動原圖）；什麼都沒調就回傳原圖 */
     fun apply(src: Bitmap, p: AzuAdjustParams): Bitmap {
         if (p.isIdentity) return src
