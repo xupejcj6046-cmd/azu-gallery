@@ -1,6 +1,7 @@
 package org.fossify.gallery.azu
 
 import android.content.Context
+import android.animation.ValueAnimator
 import android.graphics.Bitmap
 import android.graphics.BitmapShader
 import android.graphics.Canvas
@@ -36,7 +37,7 @@ import kotlin.math.sin
  * - 所有筆畫、圖形、文字都用「原圖的像素座標」記錄，存檔時畫在原尺寸的圖上，
  *   不會像原本那樣被縮成螢幕大小。
  * - 工具：手繪、直線、箭頭、方框、圓框（可空心／實心）、馬賽克、文字。
- * - 兩指可以放大、移動畫面；單指畫。
+ * - 工具是開關式的（toolActive）：關著時單指移動畫面、兩指縮放；開著時單指畫，兩指照樣縮放、移動，不會畫出線。
  * - 文字放上去之後還能改：點一下選取（出現外框），拖曳移動、兩指縮放旋轉、
  *   拉右下角的圓鈕縮放旋轉、點兩下改內容、左上角的叉叉刪除；粗體、斜體、描邊、顏色、底色都能換。
  * - 復原／重做：新增、刪除、文字的每一次修改都算一步。
@@ -105,6 +106,17 @@ class AzuMarkupView(context: Context, attrs: AttributeSet?) : View(context, attr
         set(value) {
             field = value
             if (value != Tool.TEXT) select(null)
+        }
+
+    /** 工具開著才會畫；關著時單指是移動畫面（兩指不管開關都是縮放、移動） */
+    var toolActive = true
+        set(value) {
+            field = value
+            if (!value) {
+                current = null
+                select(null)
+            }
+            invalidate()
         }
 
     var color = Color.RED
@@ -198,6 +210,22 @@ class AzuMarkupView(context: Context, attrs: AttributeSet?) : View(context, attr
     private var lastTapTime = 0L
     private var lastTapMark: Mark? = null
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
+
+    // 拖粗細滑桿時畫面中央的預覽圓點（0 = 看不到）
+    private var sizePreviewAlpha = 0f
+    private var sizePreviewFade: ValueAnimator? = null
+    private val sizePreviewHide = Runnable {
+        sizePreviewFade?.cancel()
+        sizePreviewFade = ValueAnimator.ofFloat(sizePreviewAlpha, 0f).apply {
+            duration = 250
+            addUpdateListener {
+                sizePreviewAlpha = it.animatedValue as Float
+                invalidate()
+            }
+            start()
+        }
+    }
+    private val previewPaint = Paint(Paint.ANTI_ALIAS_FLAG)
 
     private val scaleDetector = ScaleGestureDetector(context, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
         override fun onScale(detector: ScaleGestureDetector): Boolean {
@@ -313,6 +341,73 @@ class AzuMarkupView(context: Context, attrs: AttributeSet?) : View(context, attr
         panX = 0f
         panY = 0f
         updateMatrix()
+    }
+
+    // ----- 粗細預覽 -----
+
+    /** 拖粗細滑桿時呼叫：畫面中央顯示實際大小的圓點（文字工具是一個字） */
+    fun showSizePreview() {
+        removeCallbacks(sizePreviewHide)
+        sizePreviewFade?.cancel()
+        sizePreviewAlpha = 1f
+        invalidate()
+    }
+
+    /** 放開滑桿時呼叫：0.5 秒後淡出 */
+    fun hideSizePreviewSoon() {
+        removeCallbacks(sizePreviewHide)
+        postDelayed(sizePreviewHide, 500)
+    }
+
+    override fun onDetachedFromWindow() {
+        removeCallbacks(sizePreviewHide)
+        sizePreviewFade?.cancel()
+        super.onDetachedFromWindow()
+    }
+
+    private fun drawSizePreview(canvas: Canvas) {
+        if (sizePreviewAlpha <= 0f || width == 0) return
+        val a = (sizePreviewAlpha * 255).roundToInt()
+        val cx = width / 2f
+        val cy = height / 2f
+        val p = previewPaint
+        p.reset()
+        p.isAntiAlias = true
+        if (tool == Tool.TEXT) {
+            // 文字工具：用新字的實際大小畫一個「字」
+            p.textSize = textSizeForNewMark() / imagePerScreenPx()
+            p.typeface = Typeface.DEFAULT_BOLD
+            p.textAlign = Paint.Align.CENTER
+            val y = cy - (p.ascent() + p.descent()) / 2f
+            p.style = Paint.Style.STROKE
+            p.strokeWidth = max(2f * density, p.textSize * 0.12f)
+            p.strokeJoin = Paint.Join.ROUND
+            p.color = if (isLight(color)) Color.BLACK else Color.WHITE
+            p.alpha = (a * 0.8f).roundToInt()
+            canvas.drawText("字", cx, y, p)
+            p.style = Paint.Style.FILL
+            p.color = color
+            p.alpha = a
+            canvas.drawText("字", cx, y, p)
+            return
+        }
+        // 圓點直徑＝新的一筆在螢幕上的粗細（馬賽克本來就粗 1.5 倍）
+        val screenWidth = strokeWidthForNewMark() / imagePerScreenPx() * if (tool == Tool.MOSAIC) 1.5f else 1f
+        val r = max(1f * density, screenWidth / 2f)
+        p.style = Paint.Style.FILL
+        p.color = if (tool == Tool.MOSAIC) 0xFF9E9E9E.toInt() else color
+        p.alpha = a
+        canvas.drawCircle(cx, cy, r, p)
+        // 白邊＋外圈陰影：深色、淺色的圖上都看得到
+        p.style = Paint.Style.STROKE
+        p.strokeWidth = 2f * density
+        p.color = 0x66000000
+        p.alpha = (0x66 * sizePreviewAlpha).roundToInt()
+        canvas.drawCircle(cx, cy, r + 2.5f * density, p)
+        p.strokeWidth = 1.5f * density
+        p.color = Color.WHITE
+        p.alpha = a
+        canvas.drawCircle(cx, cy, r + 1f * density, p)
     }
 
     // ----- 文字：給工具列用 -----
@@ -489,6 +584,7 @@ class AzuMarkupView(context: Context, attrs: AttributeSet?) : View(context, attr
         current?.let { drawMark(canvas, it, paint, textPaint) }
         canvas.restore()
         selected?.text?.let { drawSelection(canvas, it) }
+        drawSizePreview(canvas)
     }
 
     private fun drawMark(canvas: Canvas, m: Mark, p: Paint, tp: Paint) {
@@ -741,7 +837,16 @@ class AzuMarkupView(context: Context, attrs: AttributeSet?) : View(context, attr
                 val (ix, iy) = toImage(e.x, e.y).let { it[0] to it[1] }
                 lastImgX = ix
                 lastImgY = iy
-                if (tool == Tool.TEXT) textDown(e.x, e.y, ix, iy) else startMark(ix, iy)
+                when {
+                    // 工具關著：單指是移動畫面
+                    !toolActive -> {
+                        lastFocusX = e.x
+                        lastFocusY = e.y
+                    }
+
+                    tool == Tool.TEXT -> textDown(e.x, e.y, ix, iy)
+                    else -> startMark(ix, iy)
+                }
             }
 
             MotionEvent.ACTION_POINTER_DOWN -> {
@@ -771,7 +876,7 @@ class AzuMarkupView(context: Context, attrs: AttributeSet?) : View(context, attr
             MotionEvent.ACTION_MOVE -> {
                 if (textPinch) {
                     if (e.pointerCount >= 2) moveTextPinch(e)
-                } else if (multiTouch) {
+                } else if (multiTouch || !toolActive) {
                     val fx = focusX(e)
                     val fy = focusY(e)
                     panX += fx - lastFocusX
@@ -788,7 +893,9 @@ class AzuMarkupView(context: Context, attrs: AttributeSet?) : View(context, attr
             }
 
             MotionEvent.ACTION_UP -> {
-                if (tool == Tool.TEXT) {
+                if (!toolActive) {
+                    // 只是移動畫面，什麼都不加
+                } else if (tool == Tool.TEXT) {
                     textUp()
                 } else if (!multiTouch) {
                     finishMark()

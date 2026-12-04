@@ -142,6 +142,8 @@ class EditActivity : BaseCropActivity() {
     private var azuSharedIn = false        // 從別的 App「分享」進來的照片（只能另存，不覆蓋）
     private var azuShareAfterSave = false  // 存好之後接著跳出分享選單
     private var azuTextHintShown = false   // 文字工具的用法提示，一次編輯只跳一次
+    private var azuToolOffHintShown = false  // 工具關掉時的提示（單指移動、兩指縮放），一次編輯只跳一次
+    private val azuToolRipples = HashMap<android.widget.ImageView, android.graphics.drawable.Drawable?>()
     private var wasDrawCanvasPositioned = false
     private var oldExif: ExifInterface? = null
     private var filterInitialBitmap: Bitmap? = null
@@ -727,10 +729,22 @@ class EditActivity : BaseCropActivity() {
             }
         }
 
-        binding.bottomEditorDrawActions.bottomDrawWidth.onSeekBarChangeListener {
-            config.lastEditorBrushSize = it
-            updateBrushSize(it)
-        }
+        // Azu 相簿：拖粗細時畫面中央顯示實際大小的圓點，放手 0.5 秒後淡出
+        binding.bottomEditorDrawActions.bottomDrawWidth.setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(seekBar: android.widget.SeekBar, progress: Int, fromUser: Boolean) {
+                config.lastEditorBrushSize = progress
+                updateBrushSize(progress)
+                if (fromUser) binding.editorDrawCanvas.showSizePreview()
+            }
+
+            override fun onStartTrackingTouch(seekBar: android.widget.SeekBar) {
+                binding.editorDrawCanvas.showSizePreview()
+            }
+
+            override fun onStopTrackingTouch(seekBar: android.widget.SeekBar) {
+                binding.editorDrawCanvas.hideSizePreviewSoon()
+            }
+        })
 
         binding.bottomEditorDrawActions.bottomDrawUndo.setOnClickListener {
             binding.editorDrawCanvas.undo()
@@ -759,11 +773,21 @@ class EditActivity : BaseCropActivity() {
             button.showContentDescriptionOnLongClick()
             button.setOnClickListener {
                 // 第一次切到文字工具時，提醒一下文字放上去之後還能怎麼改
-                if (tool == AzuMarkupView.Tool.TEXT && canvas.tool != tool && !azuTextHintShown) {
-                    azuTextHintShown = true
-                    toast(R.string.azu_text_tool_hint, android.widget.Toast.LENGTH_LONG)
+                if (canvas.tool == tool && canvas.toolActive) {
+                    // 開關式：再點一次正在用的工具就關掉，之後單指是移動畫面
+                    canvas.toolActive = false
+                    if (!azuToolOffHintShown) {
+                        azuToolOffHintShown = true
+                        toast(R.string.azu_tool_off_hint, android.widget.Toast.LENGTH_LONG)
+                    }
+                } else {
+                    if (tool == AzuMarkupView.Tool.TEXT && canvas.tool != tool && !azuTextHintShown) {
+                        azuTextHintShown = true
+                        toast(R.string.azu_text_tool_hint, android.widget.Toast.LENGTH_LONG)
+                    }
+                    canvas.tool = tool
+                    canvas.toolActive = true
                 }
-                canvas.tool = tool
                 updateAzuMarkupButtons()
             }
         }
@@ -802,7 +826,11 @@ class EditActivity : BaseCropActivity() {
         val primary = getProperPrimaryColor()
         val idle = azuTopRowColor()
         azuToolButtons().forEach { (button, tool) ->
-            button.applyColorFilter(if (tool == canvas.tool) primary else idle)
+            // 開著的工具：主題色圖示＋圓形底色；工具關著時全部一般顏色，一眼看得出現在能不能畫
+            val on = tool == canvas.tool && canvas.toolActive
+            button.applyColorFilter(if (on) primary else idle)
+            azuSetToolHighlight(button, on, primary)
+            button.isSelected = on
         }
         val selectedText = canvas.selectedText
         val shownFilled = selectedText?.filled ?: canvas.filled
@@ -818,7 +846,7 @@ class EditActivity : BaseCropActivity() {
         actions.azuDrawRedo.alpha = if (canvas.canRedo) 1f else 0.35f
 
         // 文字工具那一排：按下去的狀態看選取的文字，沒選就看新字的預設
-        val textTool = canvas.tool == AzuMarkupView.Tool.TEXT
+        val textTool = canvas.tool == AzuMarkupView.Tool.TEXT && canvas.toolActive
         actions.azuTextStyleRow.beVisibleIf(textTool)
         if (textTool) {
             actions.azuTextBold.setTextColor(if (selectedText?.bold ?: canvas.textBold) primary else idle)
@@ -833,6 +861,25 @@ class EditActivity : BaseCropActivity() {
             actions.azuTextDelete.isEnabled = hasSelection
         }
         azuUpdateHistoryButtons()
+    }
+
+    /** 工具按鈕開著時在圖示後面墊一個圓（保留原本按下去的水波紋） */
+    private fun azuSetToolHighlight(button: android.widget.ImageView, on: Boolean, primary: Int) {
+        val ripple = azuToolRipples.getOrPut(button) { button.background }
+        if (!on) {
+            if (button.background !== ripple) button.background = ripple
+            return
+        }
+        val w = button.layoutParams.width.takeIf { it > 0 } ?: button.width
+        val h = button.layoutParams.height.takeIf { it > 0 } ?: button.height
+        val d = (minOf(w, h) - 2 * resources.displayMetrics.density).toInt().coerceAtLeast(1)
+        val circle = android.graphics.drawable.GradientDrawable().apply {
+            shape = android.graphics.drawable.GradientDrawable.OVAL
+            setColor(androidx.core.graphics.ColorUtils.setAlphaComponent(primary, 0x40))
+            setStroke((1.5f * resources.displayMetrics.density).toInt(), androidx.core.graphics.ColorUtils.setAlphaComponent(primary, 0xB0))
+        }
+        val inset = android.graphics.drawable.InsetDrawable(circle, (w - d) / 2, (h - d) / 2, (w - d) / 2, (h - d) / 2)
+        button.background = if (ripple != null) android.graphics.drawable.LayerDrawable(arrayOf(inset, ripple)) else inset
     }
 
     private fun askAzuText(existing: String?, done: (String) -> Unit) {
