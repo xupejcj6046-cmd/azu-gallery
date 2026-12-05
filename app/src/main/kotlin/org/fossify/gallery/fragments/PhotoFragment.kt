@@ -84,6 +84,7 @@ import org.fossify.gallery.extensions.getBottomActionsHeight
 import org.fossify.gallery.extensions.sendFakeClick
 import org.fossify.gallery.helpers.ColorModeHelper
 import org.fossify.gallery.helpers.MAX_ZOOM_EQUALITY_TOLERANCE
+import org.fossify.gallery.helpers.LOW_TILE_DPI
 import org.fossify.gallery.helpers.MEDIUM
 import org.fossify.gallery.helpers.MyGlideImageDecoder
 import org.fossify.gallery.helpers.PicassoRegionDecoder
@@ -810,10 +811,18 @@ class PhotoFragment : ViewPagerFragment() {
     }
 
     // Azu：原本依螢幕密度把分塊圖降到螢幕解析度的 4～7 成（放大後看起來偏糊），
-    // 改成跟螢幕一樣清楚（-1＝不降），只有少數已知硬體跟不上的機型照舊
+    // 中高密度螢幕改成跟螢幕一樣清楚（-1＝不降）。
+    // 低密度螢幕（多半是低階機）照舊用 LOW_TILE_DPI，保留 PicassoRegionDecoder 加倍取樣省記憶體的保護，
+    // 這類手機開「顯示最高品質」也還是會換成全解析度；少數已知硬體跟不上的機型也照舊
     private fun getMinTileDpi(): Int {
+        val metrics = resources.displayMetrics
+        val averageDpi = (metrics.xdpi + metrics.ydpi) / 2
         val device = "${Build.BRAND} ${Build.MODEL}".lowercase(Locale.getDefault())
-        return if (WEIRD_DEVICES.contains(device)) WEIRD_TILE_DPI else -1
+        return when {
+            WEIRD_DEVICES.contains(device) -> WEIRD_TILE_DPI
+            averageDpi <= 300 -> LOW_TILE_DPI
+            else -> -1
+        }
     }
 
     private fun checkIfPanorama() {
