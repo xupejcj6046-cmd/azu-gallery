@@ -208,8 +208,8 @@ class MediaAdapter(
             findItem(R.id.cab_confirm_selection).isVisible = isAGetIntent && allowMultiplePicks && selectedKeys.isNotEmpty()
             findItem(R.id.cab_restore_recycle_bin_files).isVisible = selectedPaths.all { it.startsWith(activity.recycleBinPath) }
             findItem(R.id.cab_create_shortcut).isVisible = isOneItemSelected
-            // 阿梓相簿：下方有分享按鈕時，上方就不再擺一個緊貼刪除的分享小圖示
-            val azuShowShareBar = azuShareBar != null && !isInRecycleBin
+            // 阿梓相簿：下方有分享按鈕時，上方就不再擺一個緊貼刪除的分享小圖示（橫向捲動的格子不放下方按鈕，見 AzuSelectionShareBar.fitsList）
+            val azuShowShareBar = azuShareBar?.fitsList() == true && !isInRecycleBin
             findItem(R.id.cab_share).isVisible = !azuShowShareBar
             azuShareBar?.update(if (azuShowShareBar) selectedItems.size else 0)
 
