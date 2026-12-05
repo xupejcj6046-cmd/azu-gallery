@@ -329,7 +329,8 @@ class AzuMarkupView(context: Context, attrs: AttributeSet?) : View(context, attr
         // 選取的文字被復原掉了就取消選取；剛被改回來的文字順便選起來，看得出是哪一段變了
         val sel = selected
         if (sel != null && sel !in marks) select(null)
-        if (op is Op.Change && tool == Tool.TEXT && op.mark in marks) select(op.mark)
+        // 工具關著時不重新選取（不然兩指縮放、換顏色會改到那段字）
+        if (op is Op.Change && tool == Tool.TEXT && toolActive && op.mark in marks) select(op.mark)
         onSelectionChanged?.invoke()
         onHistoryChanged?.invoke()
         invalidate()
@@ -826,7 +827,7 @@ class AzuMarkupView(context: Context, attrs: AttributeSet?) : View(context, attr
     override fun onTouchEvent(e: MotionEvent): Boolean {
         if (full == null) return true
         // 選了文字時，兩指是縮放／旋轉那段文字，不是放大畫面
-        if (e.actionMasked == MotionEvent.ACTION_POINTER_DOWN && tool == Tool.TEXT && selected != null) textPinch = true
+        if (e.actionMasked == MotionEvent.ACTION_POINTER_DOWN && tool == Tool.TEXT && toolActive && selected != null) textPinch = true
         if (!textPinch) scaleDetector.onTouchEvent(e)
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {

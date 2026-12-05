@@ -145,6 +145,7 @@ class EditActivity : BaseCropActivity() {
     private var azuToolOffHintShown = false  // 工具關掉時的提示（單指移動、兩指縮放），一次編輯只跳一次
     private val azuToolRipples = HashMap<android.widget.ImageView, android.graphics.drawable.Drawable?>()
     private var wasDrawCanvasPositioned = false
+    private var azuDraggingWidth = false
     private var oldExif: ExifInterface? = null
     private var filterInitialBitmap: Bitmap? = null
     private var originalUri: Uri? = null
@@ -734,14 +735,20 @@ class EditActivity : BaseCropActivity() {
             override fun onProgressChanged(seekBar: android.widget.SeekBar, progress: Int, fromUser: Boolean) {
                 config.lastEditorBrushSize = progress
                 updateBrushSize(progress)
-                if (fromUser) binding.editorDrawCanvas.showSizePreview()
+                if (fromUser) {
+                    binding.editorDrawCanvas.showSizePreview()
+                    // 不是用手指拖（TalkBack、鍵盤調整）時不會有「放開」事件，要自己排淡出
+                    if (!azuDraggingWidth) binding.editorDrawCanvas.hideSizePreviewSoon()
+                }
             }
 
             override fun onStartTrackingTouch(seekBar: android.widget.SeekBar) {
+                azuDraggingWidth = true
                 binding.editorDrawCanvas.showSizePreview()
             }
 
             override fun onStopTrackingTouch(seekBar: android.widget.SeekBar) {
+                azuDraggingWidth = false
                 binding.editorDrawCanvas.hideSizePreviewSoon()
             }
         })
@@ -847,7 +854,12 @@ class EditActivity : BaseCropActivity() {
 
         // 文字工具那一排：按下去的狀態看選取的文字，沒選就看新字的預設
         val textTool = canvas.tool == AzuMarkupView.Tool.TEXT && canvas.toolActive
-        actions.azuTextStyleRow.beVisibleIf(textTool)
+        // 停在文字工具時，關掉也保留這一排的高度（隱形），開關文字工具時畫面才不會跳
+        actions.azuTextStyleRow.visibility = when {
+            textTool -> View.VISIBLE
+            canvas.tool == AzuMarkupView.Tool.TEXT -> View.INVISIBLE
+            else -> View.GONE
+        }
         if (textTool) {
             actions.azuTextBold.setTextColor(if (selectedText?.bold ?: canvas.textBold) primary else idle)
             actions.azuTextItalic.setTextColor(if (selectedText?.italic ?: canvas.textItalic) primary else idle)
@@ -925,6 +937,10 @@ class EditActivity : BaseCropActivity() {
             azuLoadGeometryView()
         } else if (binding.editorDrawCanvas.isGone() && currPrimaryAction == PRIMARY_ACTION_DRAW) {
             loadDrawCanvas()
+            // 每次進畫圖模式都預設開著手繪（進來就能畫）
+            binding.editorDrawCanvas.tool = AzuMarkupView.Tool.PEN
+            binding.editorDrawCanvas.toolActive = true
+            updateAzuMarkupButtons()
         }
 
         arrayOf(
