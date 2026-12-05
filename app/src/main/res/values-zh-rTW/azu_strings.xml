@@ -122,20 +122,6 @@
     <string name="azu_update_checking">正在檢查新版本…</string>
     <string name="azu_update_check_failed">沒辦法連線檢查，請確認網路後再試</string>
     <string name="azu_update_up_to_date">已經是最新版（%s）</string>
-    <string name="azu_egg_offline">彩蛋要連上網路才看得到喔</string>
-    <string name="azu_egg_empty">彩蛋還在準備中，敬請期待</string>
-    <string name="azu_egg_load_failed">這張彩蛋沒讀到，再點 7 下試試看</string>
-    <string name="azu_egg_tap_to_close">點一下畫面關閉</string>
-    <string-array name="azu_egg_lines">
-        <item>喵～被你找到了</item>
-        <item>今天也辛苦了</item>
-        <item>偷偷給你看一張</item>
-        <item>連點 7 下，你很有耐心呢</item>
-        <item>這是只有你知道的秘密</item>
-        <item>抽到這張是緣分</item>
-        <item>再點一次會是哪一張呢？</item>
-        <item>休息一下吧</item>
-    </string-array>
     <string name="azu_clear_originals">清除編輯時保留的原圖</string>
     <string name="azu_clear_originals_value">%1$d 張，%2$s</string>
     <string name="azu_clear_originals_none">沒有保留的原圖</string>

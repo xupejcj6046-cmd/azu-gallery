@@ -232,12 +232,6 @@
             </intent-filter>
         </activity>
 
-        <!-- Azu 相簿：關於頁連點版本號 7 下的彩蛋 -->
-        <activity
-            android:name="org.fossify.gallery.azu.AzuEasterEggActivity"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize"
-            android:exported="false"
-            android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen" />
 
         <activity
             android:name="org.fossify.gallery.activities.EditActivity"

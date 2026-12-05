@@ -124,19 +124,6 @@
     <string name="azu_update_checking">Checking for updates…</string>
     <string name="azu_update_check_failed">Couldn’t connect to check for updates</string>
     <string name="azu_update_up_to_date">You have the latest version (%s)</string>
-    <string name="azu_egg_offline">Connect to the internet to see the surprise</string>
-    <string name="azu_egg_empty">The surprise is still being prepared. Stay tuned!</string>
-    <string name="azu_egg_load_failed">Could not load this one. Tap 7 times again to try another</string>
-    <string name="azu_egg_tap_to_close">Tap to close</string>
-    <string-array name="azu_egg_lines">
-        <item>Meow, you found me!</item>
-        <item>Thanks for your hard work today</item>
-        <item>A little secret just for you</item>
-        <item>Seven taps, how patient of you</item>
-        <item>Lucky draw!</item>
-        <item>Which one will it be next time?</item>
-        <item>Take a break</item>
-    </string-array>
     <string name="azu_clear_originals">Clear originals kept after editing</string>
     <string name="azu_clear_originals_value">%1$d photos, %2$s</string>
     <string name="azu_clear_originals_none">No kept originals</string>
