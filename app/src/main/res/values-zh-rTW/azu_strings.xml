@@ -108,7 +108,11 @@
     <string name="azu_share_location_setting">分享照片和影片時去掉位置資訊</string>
     <string name="azu_share_preparing">正在準備要分享的檔案…</string>
     <string name="azu_share_location_removed">已去掉位置資訊（原本的檔案沒有動）</string>
-    <string name="azu_share_location_failed">有 %d 個檔案的位置資訊去不掉（格式不支援或空間不夠），會照原樣分享</string>
+    <string name="azu_share_location_ask_title">位置資訊去不掉</string>
+    <string name="azu_share_location_ask_one">這張的位置資訊去不掉（格式不支援或空間不夠）。照原樣分享的話，收到的人看得到拍攝地點。</string>
+    <string name="azu_share_location_ask_many">有 %d 個檔案的位置資訊去不掉（格式不支援或空間不夠）。照原樣分享的話，收到的人看得到拍攝地點。</string>
+    <string name="azu_share_anyway">仍然分享</string>
+    <string name="azu_share_cancelled_saved">已存好，沒有分享出去</string>
     <string name="azu_bin_days">回收桶保留天數</string>
     <string name="azu_bin_not_emptied">回收桶這次沒有清空。要清空請單獨選回收桶。</string>
     <string name="azu_bin_days_value">%d 天後自動清除</string>

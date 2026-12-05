@@ -3,7 +3,6 @@ package org.fossify.gallery.activities
 import android.content.ClipData
 import android.content.ComponentName
 import android.content.Intent
-import android.widget.Toast
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Point
@@ -1479,18 +1478,24 @@ class EditActivity : BaseCropActivity() {
         // 跟看圖頁的分享一樣，照設定把位置拿掉（存在相簿裡的那張不動，分享的是去掉位置的複本）
         ensureBackgroundThread {
             val local = path ?: contentUri?.let { getRealPathFromURI(it) }
-            // 找不到實際路徑（別的 App 給的網址、覆蓋存回去）：沒辦法做複本，有位置資訊的話先提醒
-            // 讀不了、看不懂的也當作「可能有位置」提醒，寧可多提醒也不要悄悄分享出去
+            // 找不到實際路徑（別的 App 給的網址、覆蓋存回去）：沒辦法做複本，有位置資訊的話先問要不要照樣分享
+            // 讀不了、看不懂的也當作「可能有位置」先問，寧可多問也不要悄悄分享出去
             val cannotStrip = local == null && contentUri != null && AzuPrefs.stripLocationOnShare(this) && try {
                 contentResolver.openInputStream(contentUri)?.use { AzuShareClean.hasLocation(ExifInterface(it)) } ?: true
             } catch (_: Exception) {
                 true
             }
             runOnUiThread {
+                // 位置去不掉時選「取消」：照片已經存好了，只是不分享，照樣關掉編輯器
+                val cancelled = {
+                    toast(R.string.azu_share_cancelled_saved)
+                    finish()
+                }
                 if (local != null) {
-                    AzuShareClean.prepare(this, arrayListOf(local)) { azuOpenShareAndFinish(it.first(), null) }
+                    AzuShareClean.prepare(this, arrayListOf(local), onCancel = cancelled) { azuOpenShareAndFinish(it.first(), null) }
+                } else if (cannotStrip) {
+                    AzuShareClean.askShareWithLocation(this, 1, onShare = { azuOpenShareAndFinish(null, contentUri) }, onCancel = cancelled)
                 } else {
-                    if (cannotStrip) toast(getString(R.string.azu_share_location_failed, 1), Toast.LENGTH_LONG)
                     azuOpenShareAndFinish(null, contentUri)
                 }
             }

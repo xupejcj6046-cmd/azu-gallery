@@ -3,6 +3,7 @@ package org.fossify.gallery.azu
 import android.app.Activity
 import android.widget.Toast
 import androidx.exifinterface.media.ExifInterface
+import org.fossify.commons.extensions.getAlertDialogBuilder
 import org.fossify.commons.extensions.toast
 import org.fossify.commons.helpers.ensureBackgroundThread
 import org.fossify.gallery.R
@@ -13,7 +14,7 @@ import java.io.File
  * - 不動原本的檔案：有位置資訊的先複製一份到 App 的暫存區，把位置拿掉，分享那一份。
  * - 只拿掉位置（GPS 開頭的欄位），拍攝時間、相機型號、轉向都留著，畫質不變。
  * - JPG、PNG、WebP 用系統內建的 ExifInterface；HEIC、AVIF、DNG 和 MP4、MOV 影片用 AzuLocationStrip 自己抹。
- * - 其他格式（其他 RAW 檔…）裡有位置的話去不掉，會照原樣分享並提醒。
+ * - 其他格式（其他 RAW 檔…）裡有位置的話去不掉，會先跳出來問「仍然分享」還是「取消」。
  */
 object AzuShareClean {
     private const val DIR = "azu_share"
@@ -73,7 +74,7 @@ object AzuShareClean {
      * 準備要分享的檔案：設定有開的話，把有位置資訊的照片換成去掉位置的複本。
      * callback 在畫面執行緒呼叫，拿到的清單順序、數量跟 paths 一樣。
      */
-    fun prepare(activity: Activity, paths: ArrayList<String>, callback: (ArrayList<String>) -> Unit) {
+    fun prepare(activity: Activity, paths: ArrayList<String>, onCancel: () -> Unit = {}, callback: (ArrayList<String>) -> Unit) {
         if (!AzuPrefs.stripLocationOnShare(activity)) {
             callback(paths)
             return
@@ -104,7 +105,7 @@ object AzuShareClean {
                         }
                     }
                 } catch (e: Throwable) {
-                    // 包括記憶體不夠：這一個照原樣分享並提醒，不要讓整個 App 閃退
+                    // 包括記憶體不夠：這一個算去不掉（之後會先問），不要讓整個 App 閃退
                     StripResult.Failed
                 }
                 when (copy) {
@@ -125,13 +126,40 @@ object AzuShareClean {
                 preparing?.cancel()
                 if (activity.isDestroyed) return@runOnUiThread
                 if (failed > 0) {
-                    activity.toast(activity.getString(R.string.azu_share_location_failed, failed), Toast.LENGTH_LONG)
-                } else if (cleaned > 0) {
-                    activity.toast(R.string.azu_share_location_removed)
+                    // 使用者決定（12/05）：位置去不掉就擋下來問，選「仍然分享」才照原樣分享
+                    askShareWithLocation(activity, failed, single = paths.size == 1, onShare = { callback(result) }, onCancel = onCancel)
+                } else {
+                    if (cleaned > 0) activity.toast(R.string.azu_share_location_removed)
+                    callback(result)
                 }
-                callback(result)
             }
         }
+    }
+
+    /**
+     * 有位置資訊去不掉時先停下來問：按「仍然分享」才呼叫 onShare；按「取消」、返回鍵、點外面都算取消，不分享。
+     * 只有「分享時去掉位置」開著才會走到這裡（關著的話 prepare 直接分享、不問）。
+     */
+    fun askShareWithLocation(activity: Activity, count: Int, single: Boolean = count == 1, onShare: () -> Unit, onCancel: () -> Unit = {}) {
+        if (activity.isFinishing || activity.isDestroyed) {
+            onCancel()
+            return
+        }
+        var share = false
+        // 只分享一張才說「這張」；選了好幾張、其中一張去不掉，要說「有 1 個檔案」才知道不是全部
+        val message = if (single) {
+            activity.getString(R.string.azu_share_location_ask_one)
+        } else {
+            activity.getString(R.string.azu_share_location_ask_many, count)
+        }
+        activity.getAlertDialogBuilder()
+            .setTitle(R.string.azu_share_location_ask_title)
+            .setMessage(message)
+            .setPositiveButton(R.string.azu_share_anyway) { _, _ -> share = true }
+            .setNegativeButton(org.fossify.commons.R.string.cancel, null)
+            // 關掉之後才決定：按鈕、返回鍵、點外面都只會走這一個地方，不會分享兩次也不會漏掉取消
+            .setOnDismissListener { if (share) onShare() else onCancel() }
+            .show()
     }
 
     private sealed class StripResult {

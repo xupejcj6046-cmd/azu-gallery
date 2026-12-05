@@ -110,7 +110,11 @@
     <string name="azu_share_location_setting">Remove location when sharing photos and videos</string>
     <string name="azu_share_preparing">Preparing files to share…</string>
     <string name="azu_share_location_removed">Location removed (the original file is untouched)</string>
-    <string name="azu_share_location_failed">Could not remove the location from %d item(s) (unsupported format or not enough space); sharing as is</string>
+    <string name="azu_share_location_ask_title">Location can’t be removed</string>
+    <string name="azu_share_location_ask_one">The location in this item can’t be removed (unsupported format or not enough space). If you share it as is, people who get it can see where it was taken.</string>
+    <string name="azu_share_location_ask_many">The location in %d items can’t be removed (unsupported format or not enough space). If you share them as is, people who get them can see where they were taken.</string>
+    <string name="azu_share_anyway">Share anyway</string>
+    <string name="azu_share_cancelled_saved">Saved, not shared</string>
     <string name="azu_bin_days">Keep items in the recycle bin for</string>
     <string name="azu_bin_not_emptied">The recycle bin was not emptied. Select it on its own to empty it.</string>
     <string name="azu_bin_days_value">%d days, then delete</string>
