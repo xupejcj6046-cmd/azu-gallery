@@ -69,6 +69,7 @@ import org.fossify.gallery.adapters.FiltersAdapter
 import org.fossify.gallery.azu.AzuAdjust
 import org.fossify.gallery.azu.AzuAdjustParams
 import org.fossify.gallery.azu.AzuGeometryView
+import org.fossify.gallery.azu.AzuKeepDates
 import org.fossify.gallery.azu.AzuMarkupView
 import org.fossify.gallery.azu.AzuOriginals
 import org.fossify.gallery.azu.azuIsShrunkForEdit
@@ -285,7 +286,8 @@ class EditActivity : BaseCropActivity() {
         }
         azuSourceUri = uri
         // Azu 相簿：記下原檔的修改時間，存檔後（覆蓋或另存）改回這個時間，相簿才不會把它排到「今天」
-        azuSourceLastModified = uri?.takeIf { it.scheme == "file" }?.path?.let { File(it).lastModified() } ?: 0L
+        // （別的 App 丟進來的 content:// 網址也查得到：文件提供者或媒體庫記的時間）
+        azuSourceLastModified = AzuKeepDates.sourceTime(this, uri)
         azuClearChainFiles()
         azuHistory.clear()
         azuHistory.add(uri!!)
@@ -1149,7 +1151,8 @@ class EditActivity : BaseCropActivity() {
             }
         }
 
-        writeExif(oldExif, file.toUri())
+        // Azu 相簿：記憶卡這類要走 SAF 的資料夾，用路徑寫 EXIF 會失敗，改用 SAF 的文件網址寫
+        AzuKeepDates.writeExif(this, oldExif, file.absolutePath)
         azuRestoreSourceDate(file)
         setResult(RESULT_OK, intent)
         scanFinalPath(file.absolutePath)
@@ -1184,6 +1187,12 @@ class EditActivity : BaseCropActivity() {
                 bitmap.compress(getCompressionFormatFromUri(uri), quality, out)
                 out.flush()
                 writeExif(oldExif, uri)
+                // Azu 相簿：存回原本那張（不是別的 App 指定的輸出位置）時，把修改時間改回原檔的
+                if (!isCropCommit && !isCropIntent && uri == azuSourceUri) {
+                    out.close()
+                    out = null
+                    AzuKeepDates.restoreContentUri(this, uri, azuSourceLastModified)
+                }
 
                 runOnUiThread {
                     if (isCropCommit) {
@@ -1209,10 +1218,8 @@ class EditActivity : BaseCropActivity() {
     private fun azuRestoreSourceDate(file: File) {
         val time = azuSourceLastModified
         if (time <= 0L || isCropIntent) return
-        try {
-            file.setLastModified(time)
-        } catch (_: Exception) {
-        }
+        // 檔案本身改不了（走 SAF 的記憶卡）時，至少把媒體庫的日期改回去；重新掃描後還會再補一次（scanFinalPath）
+        AzuKeepDates.restore(this, file.absolutePath, time)
     }
 
     private fun editWith() {
@@ -1224,6 +1231,8 @@ class EditActivity : BaseCropActivity() {
         val paths = arrayListOf(path)
         rescanPaths(paths) {
             fixDateTaken(paths, false)
+            // Azu 相簿：掃描會照檔案時間重寫媒體庫日期；檔案時間改不了（SAF）時再改回原檔的
+            if (!isCropIntent) AzuKeepDates.afterRescan(this, path, azuSourceLastModified)
             // Azu 相簿：記下存好之後的檔案大小和時間（之後改名、搬走才認得回來）
             AzuOriginals.cleanupInBackground(this)
             setResult(RESULT_OK, intent)

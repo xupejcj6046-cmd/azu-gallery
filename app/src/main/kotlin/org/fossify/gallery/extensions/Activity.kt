@@ -20,6 +20,7 @@ import android.provider.Settings
 import android.util.DisplayMetrics
 import androidx.appcompat.app.AppCompatActivity
 import androidx.exifinterface.media.ExifInterface
+import org.fossify.gallery.azu.AzuKeepDates
 import com.bumptech.glide.Glide
 import com.bumptech.glide.load.DecodeFormat
 import com.bumptech.glide.load.engine.DiskCacheStrategy
@@ -372,6 +373,11 @@ fun BaseSimpleActivity.movePathsInRecycleBin(paths: ArrayList<String>, callback:
                     }
 
                     out?.flush()
+                    // Azu 相簿：回收桶那份改成原檔的修改時間，還原時才會回到原本的日期
+                    out?.close()
+                    out = null
+                    val sourceTime = fileDocument.lastModified()
+                    if (sourceTime > 0L) File(destination).setLastModified(sourceTime)
 
                     if (fileDocument.getItemSize(true) == copiedSize && getDoesFilePathExist(destination)) {
                         mediaDB.updateDeleted("$RECYCLE_BIN$source", System.currentTimeMillis(), source)
@@ -725,13 +731,11 @@ fun BaseSimpleActivity.saveRotatedImageToFile(oldPath: String, newPath: String, 
 
             copyFile(tmpPath, newPath)
             if (oldExif != null) {
-                try {
-                    oldExif.copyNonDimensionAttributesTo(ExifInterface(newPath))
-                } catch (_: Exception) {
-                }
+                AzuKeepDates.writeExif(this, oldExif, newPath)
             }
             fileRotatedSuccessfully(newPath, oldLastModified)
-            rescanPaths(arrayListOf(newPath))
+            // 掃描會照檔案時間重寫媒體庫日期；記憶卡上檔案時間改不了時，掃完再改回原檔的
+            rescanPaths(arrayListOf(newPath)) { AzuKeepDates.afterRescan(this, newPath, oldLastModified) }
 
             it.flush()
             it.close()
@@ -863,7 +867,8 @@ fun BaseSimpleActivity.launchResizeImageDialog(path: String, callback: (() -> Un
     ResizeWithPathDialog(this, originalSize, path) { newSize, newPath ->
         ensureBackgroundThread {
             val file = File(newPath)
-            val pathLastModifiedMap = mapOf(file.absolutePath to file.lastModified())
+            // Azu 相簿：記原檔的時間。另存新檔名時新檔還不存在，讀新路徑會拿到 0，修改時間就變今天
+            val pathLastModifiedMap = mapOf(file.absolutePath to File(path).lastModified())
             try {
                 resizeImage(path, newPath, newSize) { success ->
                     if (success) {
@@ -902,14 +907,12 @@ fun BaseSimpleActivity.resizeImage(oldPath: String, newPath: String, size: Point
             out.use {
                 try {
                     newBitmap.compress(newFile.absolutePath.getCompressionFormat(), 90, out)
-
-                    val newExif = ExifInterface(newFile.absolutePath)
-                    oldExif.copyNonDimensionAttributesTo(newExif)
                 } catch (ignored: Exception) {
                 }
-
-                callback(true)
             }
+            // Azu 相簿：關檔之後才抄 EXIF（原本在還沒關檔時寫）；記憶卡走 SAF 時路徑寫不進去，會改用 SAF 寫
+            AzuKeepDates.writeExif(this, oldExif, newFile.absolutePath)
+            callback(true)
         } else {
             callback(false)
         }
