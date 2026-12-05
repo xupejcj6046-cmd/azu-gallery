@@ -79,6 +79,14 @@ object AzuTags {
      * includeLocked = false 時，上鎖資料夾裡照片的標籤不寫進去（匯出的檔案放在「下載」，別的 App 也看得到）。
      */
     fun exportTo(context: Context, out: java.io.OutputStream, includeLocked: Boolean): Int {
+        val (bytes, count) = buildExport(context, includeLocked)
+        out.write(bytes)
+        out.flush()
+        return count
+    }
+
+    /** 先在記憶體裡做好 JSON，回傳（內容, 幾個檔案）；這樣沒東西可匯出時可以完全不建檔案 */
+    private fun buildExport(context: Context, includeLocked: Boolean): Pair<ByteArray, Int> {
         val snapshot = synchronized(lock) { HashMap(map(context)) }
         if (!includeLocked) snapshot.keys.removeAll { isInLockedFolder(context, it) }
         val tags = org.json.JSONObject()
@@ -87,9 +95,7 @@ object AzuTags {
             .put("format", EXPORT_FORMAT)
             .put("version", 1)
             .put("tags", tags)
-        out.write(root.toString(1).toByteArray(Charsets.UTF_8))
-        out.flush()
-        return snapshot.size
+        return root.toString(1).toByteArray(Charsets.UTF_8) to snapshot.size
     }
 
     /**
@@ -122,11 +128,16 @@ object AzuTags {
         return entries.size to skipped
     }
 
-    /** 匯出到「下載」資料夾，回傳給使用者看的位置；失敗回傳 null */
+    /**
+     * 匯出到「下載」資料夾，回傳給使用者看的位置；失敗回傳 null。
+     * 過濾後一筆都沒有時回傳 ""，而且不建檔案（例如對話框開著的時候資料夾剛好被上鎖）。
+     */
     private fun exportToDownloads(context: Context, includeLocked: Boolean): String? {
         val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US).format(java.util.Date())
         val name = "azu-tags-$stamp.json"
         return try {
+            val (bytes, count) = buildExport(context, includeLocked)
+            if (count == 0) return ""
             if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
                 val values = android.content.ContentValues().apply {
                     put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, name)
@@ -136,7 +147,7 @@ object AzuTags {
                 val resolver = context.contentResolver
                 val uri = resolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return null
                 try {
-                    resolver.openOutputStream(uri)?.use { exportTo(context, it, includeLocked) } ?: throw java.io.IOException()
+                    resolver.openOutputStream(uri)?.use { it.write(bytes); it.flush() } ?: throw java.io.IOException()
                 } catch (e: Exception) {
                     resolver.delete(uri, null, null)
                     throw e
@@ -144,7 +155,7 @@ object AzuTags {
             } else {
                 val dir = android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS)
                 dir.mkdirs()
-                File(dir, name).outputStream().use { exportTo(context, it, includeLocked) }
+                File(dir, name).outputStream().use { it.write(bytes); it.flush() }
             }
             "${android.os.Environment.DIRECTORY_DOWNLOADS}/$name"
         } catch (e: Exception) {
@@ -197,6 +208,8 @@ object AzuTags {
                             activity.runOnUiThread {
                                 if (where == null) {
                                     activity.toast(R.string.azu_tags_export_failed)
+                                } else if (where.isEmpty()) {
+                                    activity.toast(R.string.azu_tags_export_nothing, android.widget.Toast.LENGTH_LONG)
                                 } else {
                                     activity.toast(activity.getString(R.string.azu_tags_exported, where), android.widget.Toast.LENGTH_LONG)
                                 }
@@ -242,12 +255,17 @@ object AzuTags {
             .show()
     }
 
-    /** 所有標籤和各有幾個檔案（只算檔案還在的），照名稱排 */
-    fun allTags(context: Context): List<Pair<String, Int>> {
+    /**
+     * 所有標籤和各有幾個檔案（只算檔案還在的），照名稱排。
+     * includeLocked = false：上鎖資料夾裡的照片不算（「標籤」清單用，別人拿到手機也看不出上鎖的照片有什麼標籤）；
+     * 編輯標籤的對話框要算進去，不然解鎖後打開那張照片，看不到也拿不掉它自己的標籤。
+     */
+    fun allTags(context: Context, includeLocked: Boolean = true): List<Pair<String, Int>> {
         val snapshot = synchronized(lock) { HashMap(map(context)) }
         val counts = LinkedHashMap<String, Pair<String, Int>>()
         snapshot.forEach { (path, tags) ->
             if (!File(path).exists()) return@forEach
+            if (!includeLocked && isInLockedFolder(context, path)) return@forEach
             tags.forEach { tag ->
                 val key = tag.lowercase()
                 val old = counts[key]
@@ -407,7 +425,7 @@ object AzuTags {
     /** 列出所有標籤；點一個就去搜尋畫面看有這個標籤的檔案 */
     fun showBrowseDialog(activity: Activity) {
         ensureBackgroundThread {
-            val all = allTags(activity)
+            val all = allTags(activity, includeLocked = false)
             activity.runOnUiThread {
                 if (activity.isDestroyed || activity.isFinishing) return@runOnUiThread
                 val pad = dp(activity, 24)

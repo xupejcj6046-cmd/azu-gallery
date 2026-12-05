@@ -156,7 +156,7 @@ class AzuMainSearch(
         val app = activity.applicationContext
         ensureBackgroundThread {
             val tags = try {
-                AzuTags.allTags(app).take(8).map { "#${it.first}" }
+                AzuTags.allTags(app, includeLocked = false).take(8).map { "#${it.first}" }
             } catch (e: Exception) {
                 emptyList()
             }

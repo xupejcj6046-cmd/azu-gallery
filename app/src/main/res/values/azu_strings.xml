@@ -257,7 +257,7 @@
     <string name="azu_tags_import">Import tags from a file (adds only)</string>
     <string name="azu_tags_exported">Exported to %s\nMove this file to your new phone and import it there</string>
     <string name="azu_tags_export_failed">Export failed. Please check free space</string>
-    <string name="azu_tags_export_message">%d files have tags. The exported file goes to Downloads, where other apps can read it.</string>
+    <string name="azu_tags_export_message">Tagged files: %d. The exported file goes to Downloads, where other apps can read it.</string>
     <string name="azu_tags_export_include_locked">Include tags of photos in locked folders (%d)</string>
     <string name="azu_tags_export_button">Export</string>
     <string name="azu_tags_export_nothing">All tagged photos are in locked folders. Tick “Include locked” to export them</string>
