@@ -36,6 +36,13 @@
     <string name="azu_tool_fill">Outline / filled</string>
     <string name="azu_enter_text">Enter text</string>
     <string name="azu_text_edit_hint">Clear the text and press OK to delete it</string>
+    <string name="azu_text_bold">Bold</string>
+    <string name="azu_text_italic">Italic</string>
+    <string name="azu_text_outline">Outline (white text, black edge)</string>
+    <string name="azu_text_outline_short">Outline</string>
+    <string name="azu_text_edit">Edit text</string>
+    <string name="azu_text_delete">Delete this text</string>
+    <string name="azu_text_tool_hint">Tap to add text; tap text to select, double-tap to edit</string>
     <string name="azu_loading_image">Loading the full-size image…</string>
     <!-- 編輯器：調整 -->
     <string name="azu_adjust">Adjust</string>

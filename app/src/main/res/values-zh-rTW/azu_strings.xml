@@ -35,6 +35,13 @@
     <string name="azu_tool_fill">空心／實心</string>
     <string name="azu_enter_text">輸入文字</string>
     <string name="azu_text_edit_hint">把文字清空再按確定，就會刪掉這段文字</string>
+    <string name="azu_text_bold">粗體</string>
+    <string name="azu_text_italic">斜體</string>
+    <string name="azu_text_outline">描邊（白字黑邊）</string>
+    <string name="azu_text_outline_short">描邊</string>
+    <string name="azu_text_edit">改文字內容</string>
+    <string name="azu_text_delete">刪除這段文字</string>
+    <string name="azu_text_tool_hint">點畫面加字；點字選取後可拖曳、縮放旋轉，點兩下改字</string>
     <string name="azu_loading_image">正在載入原尺寸的圖片…</string>
     <!-- 編輯器：調整 -->
     <string name="azu_adjust">調整</string>

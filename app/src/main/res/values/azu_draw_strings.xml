@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Azu 相簿：畫圖工具開關式（獨立一個檔，免得跟其他功能改同一個字串檔） -->
+    <string name="azu_tool_off_hint">Tool off: one finger moves, two fingers zoom</string>
+</resources>

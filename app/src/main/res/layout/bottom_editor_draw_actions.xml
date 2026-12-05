@@ -81,6 +81,61 @@
         </LinearLayout>
     </HorizontalScrollView>
 
+    <!-- Azu 相簿：文字工具專用的一排（粗體、斜體、描邊、改內容、刪除），選文字工具時才出現 -->
+    <LinearLayout
+        android:id="@+id/azu_text_style_row"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="center_horizontal"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:visibility="gone">
+
+        <TextView
+            android:id="@+id/azu_text_bold"
+            style="@style/AzuEditorTextStyleButton"
+            android:contentDescription="@string/azu_text_bold"
+            android:text="B"
+            android:textStyle="bold"
+            tools:ignore="HardcodedText" />
+
+        <TextView
+            android:id="@+id/azu_text_italic"
+            style="@style/AzuEditorTextStyleButton"
+            android:contentDescription="@string/azu_text_italic"
+            android:fontFamily="serif"
+            android:text="I"
+            android:textStyle="italic"
+            tools:ignore="HardcodedText" />
+
+        <TextView
+            android:id="@+id/azu_text_outline"
+            style="@style/AzuEditorTextStyleButton"
+            android:contentDescription="@string/azu_text_outline"
+            android:text="@string/azu_text_outline_short"
+            android:textSize="15sp" />
+
+        <View
+            android:layout_width="1dp"
+            android:layout_height="24dp"
+            android:layout_marginStart="@dimen/small_margin"
+            android:layout_marginEnd="@dimen/small_margin"
+            android:background="#66FFFFFF" />
+
+        <ImageView
+            android:id="@+id/azu_text_edit"
+            style="@style/AzuEditorToolButton"
+            android:contentDescription="@string/azu_text_edit"
+            android:src="@drawable/ic_edit_vector" />
+
+        <ImageView
+            android:id="@+id/azu_text_delete"
+            style="@style/AzuEditorToolButton"
+            android:contentDescription="@string/azu_text_delete"
+            android:src="@drawable/ic_delete_vector" />
+
+    </LinearLayout>
+
     <androidx.constraintlayout.widget.ConstraintLayout
         android:layout_width="match_parent"
         android:layout_height="@dimen/bottom_actions_height">
