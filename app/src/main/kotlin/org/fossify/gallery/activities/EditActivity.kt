@@ -148,6 +148,7 @@ class EditActivity : BaseCropActivity() {
     private var azuToolOffHintShown = false  // 工具關掉時的提示（單指移動、兩指縮放），一次編輯只跳一次
     private val azuToolRipples = HashMap<android.widget.ImageView, android.graphics.drawable.Drawable?>()
     private var azuSendDirect = false      // 「傳送」：另存時不跳對話框，直接用預設的資料夾和檔名
+    private var azuLastSendAt = -10_000L   // 上次按「傳送」的時間（擋連按）
     private var wasDrawCanvasPositioned = false
     private var azuDraggingWidth = false
 
@@ -545,10 +546,6 @@ class EditActivity : BaseCropActivity() {
         }
     }
 
-    /**
-     * Azu 相簿：「傳送」：另存一張（原圖不動，拍攝日期、檔案時間照抄原檔），存好直接跳出分享選單、
-     * 不問存檔方式也不跳另存對話框；分享出去的那份照設定去掉位置。分享進來的圖一樣另存到「圖片」。
-     */
     /** Azu 相簿：打開編輯器時直接是上次用的工具（例如上次加字，這次一打開就是加字）。只記在這台手機 */
     private fun azuRestoreLastTool() {
         if (isCropIntent) return
@@ -569,11 +566,19 @@ class EditActivity : BaseCropActivity() {
         return true
     }
 
+    /**
+     * Azu 相簿：「傳送」：另存一張（原圖不動，拍攝日期、檔案時間照抄原檔），存好直接跳出分享選單、
+     * 不問存檔方式也不跳另存對話框；分享出去的那份照設定去掉位置。分享進來的圖一樣另存到「圖片」。
+     */
     private fun azuSend() {
         if (azuChaining) {
             toast(R.string.azu_loading_image)
             return
         }
+        // 存檔要一點時間，連按兩下會存兩張、跳兩次分享選單：3 秒內再按不理它
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - azuLastSendAt < 3000L) return
+        azuLastSendAt = now
         azuShareAfterSave = true
         azuSendDirect = true
         startSaveFlow(overwrite = false)
@@ -1456,7 +1461,9 @@ class EditActivity : BaseCropActivity() {
 
     /** 分享進來的圖：建議存到「圖片」資料夾，檔名沿用原本的 */
     private fun azuSharedInSavePath(contentUri: Uri): String {
-        var name = applicationContext.getFilenameFromContentUri(contentUri).orEmpty()
+        // 檔名是別的 App 給的：只取最後一段，擋掉「../」這種會存到別的資料夾的名字（「傳送」不跳對話框讓人確認）
+        var name = applicationContext.getFilenameFromContentUri(contentUri).orEmpty().substringAfterLast('/').trim()
+        if (name == "." || name == "..") name = ""
         if (name.isEmpty()) name = "Azu_${getCurrentFormattedDateTime()}.jpg"
         val ext = name.substringAfterLast('.', "").lowercase()
         if (ext !in listOf("jpg", "jpeg", "png", "webp")) {
