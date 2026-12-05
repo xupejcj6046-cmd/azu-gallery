@@ -539,6 +539,8 @@ class EditActivity : BaseCropActivity() {
             }
         } else {
             resolveSaveAsPath { path ->
+                // Azu 相簿：跟其他模式的副本一樣，在相簿縮圖上標成「編輯過」
+                if (!isCropIntent) AzuOriginals.markEdited(this, path)
                 withFilteredImage {
                     saveBitmapToPath(it, path, showSavingToast = true)
                 }
@@ -1478,10 +1480,11 @@ class EditActivity : BaseCropActivity() {
         ensureBackgroundThread {
             val local = path ?: contentUri?.let { getRealPathFromURI(it) }
             // 找不到實際路徑（別的 App 給的網址、覆蓋存回去）：沒辦法做複本，有位置資訊的話先提醒
+            // 讀不了、看不懂的也當作「可能有位置」提醒，寧可多提醒也不要悄悄分享出去
             val cannotStrip = local == null && contentUri != null && AzuPrefs.stripLocationOnShare(this) && try {
-                contentResolver.openInputStream(contentUri)?.use { AzuShareClean.hasLocation(ExifInterface(it)) } == true
+                contentResolver.openInputStream(contentUri)?.use { AzuShareClean.hasLocation(ExifInterface(it)) } ?: true
             } catch (_: Exception) {
-                false
+                true
             }
             runOnUiThread {
                 if (local != null) {
