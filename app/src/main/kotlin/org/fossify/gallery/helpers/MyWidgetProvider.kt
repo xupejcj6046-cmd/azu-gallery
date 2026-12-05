@@ -46,6 +46,9 @@ class MyWidgetProvider : AppWidgetProvider() {
                 }
 
                 val path = context.directoryDB.getDirectoryThumbnail(it.folderPath) ?: return@forEach
+                // Azu 相簿：上鎖的資料夾、或封面在上鎖資料夾裡（例如「我的最愛」）：桌面小工具不顯示照片
+                val locked = config.isFolderProtected(it.folderPath) ||
+                    org.fossify.gallery.azu.AzuLock.inLockedFolder(path) { p -> config.isFolderProtected(p) }
                 val options = RequestOptions()
                     .signature(path.getFileSignature())
                     .diskCacheStrategy(DiskCacheStrategy.RESOURCE)
@@ -62,7 +65,7 @@ class MyWidgetProvider : AppWidgetProvider() {
                 val height = appWidgetOptions.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT)
 
                 val widgetSize = (Math.max(width, height) * density).toInt()
-                try {
+                if (!locked) try {
                     val image = Glide.with(context)
                         .asBitmap()
                         .load(path)

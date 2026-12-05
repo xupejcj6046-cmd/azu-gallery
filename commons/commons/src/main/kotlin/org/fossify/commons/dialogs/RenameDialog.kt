@@ -188,6 +188,13 @@ class RenameDialog(val activity: BaseSimpleActivity, val paths: ArrayList<String
             }
             val more = preview.total - preview.rows.size
             if (more > 0) out.append("\n\n").append(ctx.getString(R.string.azu_rename_more, more))
+            // 格式裡有不認得的 % 代號（例如打錯的 %q）：提醒一下，不擋
+            if (preview.unknownCodes.isNotEmpty()) {
+                out.append("\n\n")
+                val warnStart = out.length
+                out.append(ctx.getString(R.string.azu_rename_unknown_codes, preview.unknownCodes.joinToString("、")))
+                out.setSpan(ForegroundColorSpan(0xFFF57C00.toInt()), warnStart, out.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            }
         }
         view.renameAzuPreview.text = out
     }

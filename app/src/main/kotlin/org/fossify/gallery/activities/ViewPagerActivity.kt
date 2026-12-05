@@ -127,6 +127,8 @@ import org.fossify.gallery.extensions.showSystemUI
 import org.fossify.gallery.extensions.toggleFileVisibility
 import org.fossify.gallery.extensions.tryCopyMoveFilesTo
 import org.fossify.gallery.extensions.tryDeleteFileDirItem
+import org.fossify.gallery.extensions.dateTakensDB
+import org.fossify.gallery.extensions.getFileDateTaken
 import org.fossify.gallery.extensions.updateDBMediaPath
 import org.fossify.gallery.extensions.updateFavorite
 import org.fossify.gallery.extensions.updateFavoritePaths
@@ -236,6 +238,10 @@ class ViewPagerActivity : BaseViewerActivity(), ViewPager.OnPageChangeListener, 
 
         window.decorView.setBackgroundColor(getProperBackgroundColor())
         (MediaActivity.mMedia.clone() as ArrayList<ThumbnailItem>).filterIsInstanceTo(mMediaFiles, Medium::class.java)
+        // Azu 相簿：從「我的最愛」進來時，上鎖資料夾裡的照片不能靠左右滑看到（清單可能是上鎖前載入的）
+        if (intent.getBooleanExtra(SHOW_FAVORITES, false)) {
+            mMediaFiles.removeAll { org.fossify.gallery.azu.AzuLock.inLockedFolder(it.path) { p -> config.isFolderProtected(p) } }
+        }
 
         requestMediaPermissions {
             initViewPager(
@@ -606,8 +612,14 @@ class ViewPagerActivity : BaseViewerActivity(), ViewPager.OnPageChangeListener, 
                     val type = getTypeFromPath(mPath)
                     val isFavorite = favoritesDB.isFavorite(mPath)
                     val duration = if (type == TYPE_VIDEOS) getDuration(mPath) ?: 0 else 0
-                    val ts = System.currentTimeMillis()
-                    val medium = Medium(null, filename, mPath, parent, ts, ts, File(mPath).length(), type, duration, isFavorite, 0, 0L)
+                    // Azu 相簿：原版用「現在」，沒掃描過的舊照片會被記成今天拍的；改照檔案時間、App 記的、媒體庫的拍攝日期
+                    val savedTaken = try {
+                        dateTakensDB.getDateTakenOf(mPath)?.taken ?: 0L
+                    } catch (ignored: Exception) {
+                        0L
+                    }
+                    val (modified, taken) = org.fossify.gallery.azu.AzuMediaDates.forCache(File(mPath).lastModified(), savedTaken, getFileDateTaken(mPath))
+                    val medium = Medium(null, filename, mPath, parent, modified, taken, File(mPath).length(), type, duration, isFavorite, 0, 0L)
                     mediaDB.insert(medium)
                 }
             }

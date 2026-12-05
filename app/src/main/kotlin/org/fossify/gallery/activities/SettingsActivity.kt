@@ -114,6 +114,7 @@ class SettingsActivity : SimpleActivity() {
         setupAzuBinDays()
         setupAzuAiSearch()
         setupAzuClearOriginals()
+        setupAzuResetHints()
         updateTextColors(binding.settingsHolder)
         setupClearCache()
         setupExportFavorites()
@@ -890,6 +891,14 @@ class SettingsActivity : SimpleActivity() {
         binding.settingsEmptyRecycleBinHolder.beVisibleIf(config.useRecycleBin)
         binding.settingsShowRecycleBinHolder.beVisibleIf(config.useRecycleBin)
         binding.azuSettingsBinDaysHolder.beVisibleIf(config.useRecycleBin) // Azu 相簿
+    }
+
+    // Azu 相簿：勾過「下次不再提醒」的操作提示再顯示一次
+    private fun setupAzuResetHints() {
+        binding.azuSettingsResetHintsHolder.setOnClickListener {
+            org.fossify.gallery.azu.AzuHints.resetAll(this)
+            toast(R.string.azu_reset_hints_done)
+        }
     }
 
     // Azu 相簿：清除編輯時保留的原圖

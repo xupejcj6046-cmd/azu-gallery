@@ -862,6 +862,12 @@ fun Context.getCachedDirectories(
             directories.removeAll { it.path == org.fossify.gallery.azu.AzuVirtualFolders.ON_THIS_DAY }
         }
 
+        // Azu 相簿：「我的最愛」和虛擬資料夾的封面在上鎖資料夾裡（快取是上鎖前存的）：先不顯示，等掃描用新封面補回來
+        directories.removeAll {
+            (it.path == FAVORITES || org.fossify.gallery.azu.AzuVirtualFolders.isVirtual(it.path)) &&
+                org.fossify.gallery.azu.AzuLock.inLockedFolder(it.tmb) { p -> config.isFolderProtected(p) }
+        }
+
         val shouldShowHidden = config.shouldShowHidden || forceShowHidden
         val excludedPaths = if (config.temporarilyShowExcluded || forceShowExcluded) {
             HashSet()
@@ -945,7 +951,8 @@ fun Context.getCachedMedia(
 
         var media = ArrayList<Medium>()
         if (path == FAVORITES) {
-            media.addAll(mediaDB.getFavorites())
+            // Azu 相簿：上鎖資料夾裡的最愛不列
+            media.addAll(org.fossify.gallery.azu.AzuLock.withoutLocked(mediaDB.getFavorites(), { it.path }) { config.isFolderProtected(it) })
         }
 
         if (path == RECYCLE_BIN) {
@@ -1047,8 +1054,15 @@ fun Context.updateDBMediaPath(oldPath: String, newPath: String) {
     val newFilename = newPath.getFilenameFromPath()
     val newParentPath = newPath.getParentPath()
     try {
-        mediaDB.updateMedium(newFilename, newPath, newParentPath, oldPath)
-        favoritesDB.updateFavorite(newFilename, newPath, newParentPath, oldPath)
+        // Azu 相簿：原版 Fossify 這裡照位置傳參數，跟 MediumDao.updateMedium 宣告的順序對不上（WHERE 比對的是新檔名），
+        // 舊紀錄（含拍攝日期）從來沒搬到新路徑。改用具名參數，順序錯不了。
+        mediaDB.updateMedium(oldPath = oldPath, newParentPath = newParentPath, newFilename = newFilename, newFullPath = newPath)
+        favoritesDB.updateFavorite(newFilename = newFilename, newFullPath = newPath, newParentPath = newParentPath, oldPath = oldPath)
+    } catch (ignored: Exception) {
+    }
+    // Azu 相簿：App 記的拍攝日期也跟著新路徑走（批次改名後「標籤」、搜尋、統計才不會把照片算成今天拍的）
+    try {
+        dateTakensDB.movePath(oldPath = oldPath, newFullPath = newPath, newFilename = newFilename, newParentPath = newParentPath)
     } catch (ignored: Exception) {
     }
     // Azu 相簿：標籤也跟著新路徑走
@@ -1228,13 +1242,24 @@ fun Context.addPathToDB(path: String) {
         try {
             val isFavorite = favoritesDB.isFavorite(path)
             val videoDuration = if (type == TYPE_VIDEOS) getDuration(path) ?: 0 else 0
+            // Azu 相簿：原版直接記「現在」，改名、搬移觸發的通知會把舊照片記成今天拍的（試用1205-4 問題 1）
+            val savedTaken = try {
+                dateTakensDB.getDateTakenOf(path)?.taken ?: 0L
+            } catch (ignored: Exception) {
+                0L
+            }
+            val (modified, taken) = org.fossify.gallery.azu.AzuMediaDates.forCache(
+                fileModified = File(path).lastModified(),
+                savedTaken = savedTaken,
+                storeTaken = getFileDateTaken(path)
+            )
             val medium = Medium(
                 id = null,
                 name = path.getFilenameFromPath(),
                 path = path,
                 parentPath = path.getParentPath(),
-                modified = System.currentTimeMillis(),
-                taken = System.currentTimeMillis(),
+                modified = modified,
+                taken = taken,
                 size = File(path).length(),
                 type = type,
                 videoDuration = videoDuration,
@@ -1263,7 +1288,10 @@ fun Context.createDirectoryFromMedia(
     var thumbnail: String? = null
 
     albumCovers.forEach {
-        if (it.path == path && getDoesFilePathExist(it.tmb, OTGPath)) {
+        // Azu 相簿：自訂封面在上鎖資料夾裡時不用（「我的最愛」、虛擬資料夾的封面會讓上鎖的照片露出來）
+        if (it.path == path && getDoesFilePathExist(it.tmb, OTGPath) &&
+            (it.path == org.fossify.gallery.azu.AzuLock.parentOf(it.tmb) || !org.fossify.gallery.azu.AzuLock.inLockedFolder(it.tmb) { p -> config.isFolderProtected(p) })
+        ) {
             thumbnail = it.tmb
         }
     }

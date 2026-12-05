@@ -129,7 +129,8 @@
     <string name="azu_save_to_gallery">存到相簿（另存一張）</string>
     <string name="azu_save_to_gallery_and_share">存到相簿並分享</string>
     <string name="azu_whats_new_title">已更新到 %s</string>
-    <string name="azu_whats_new_text">• 改名「阿梓相簿」，資料和設定都沒變；編輯可以加字、按「傳送」直接分享，存檔保留原日期\n• 看圖雙擊放大、再雙擊回原尺寸；長按往下拖連選；新資料夾「最近編輯」「去年今天」\n• 新：照片可以加標籤（看圖下排的標籤按鈕），主畫面多一個「標籤」資料夾；匯出時可選要不要含上鎖資料夾\n• 新：搜尋直接列出符合的照片；批次改名先看預覽；資料夾可以照類型或儲存位置分區\n• 新：右上選單「統計」看張數、大小、每年拍了多少；關於頁新增「回報問題」</string>
+    <!-- 試用1205-4 以前的「已更新」說明（正式 azu18 發佈前換回這種整版功能的寫法）：• 改名「阿梓相簿」，資料和設定都沒變；編輯可以加字、按「傳送」直接分享，存檔保留原日期\n• 看圖雙擊放大、再雙擊回原尺寸；長按往下拖連選；新資料夾「最近編輯」「去年今天」\n• 新：照片可以加標籤（看圖下排的標籤按鈕），主畫面多一個「標籤」資料夾；匯出時可選要不要含上鎖資料夾\n• 新：搜尋直接列出符合的照片；批次改名先看預覽；資料夾可以照類型或儲存位置分區\n• 新：右上選單「統計」看張數、大小、每年拍了多少；關於頁新增「回報問題」 -->
+    <string name="azu_whats_new_text">• 批次改名後，標籤、搜尋、統計不會再把舊照片算成今天拍的\n• 上鎖資料夾裡的照片不會再出現在「我的最愛」\n• 主畫面搜尋一定會列出符合的照片；「在主畫面搜尋所有檔案」改成只管鍵盤的搜尋鍵\n• 批次改名插入欄位自動加「_」、打錯代號會提醒；按「編輯」直接開阿梓相簿的編輯器\n• 設定新增「重新顯示操作提示」，勾過「不再提醒」的說明可以找回來</string>
     <string name="azu_got_it">知道了</string>
     <string name="azu_update_title">有新版可以下載</string>
     <string name="azu_update_message">阿梓相簿有新版 %1$s（你目前是 %2$s）。\n\n按「下載」會用瀏覽器下載安裝檔，下載完在手機上開啟就會更新，資料和設定都會留著。</string>
@@ -261,4 +262,9 @@
     <string name="azu_tags_export_nothing">有標籤的照片都在上鎖資料夾裡，要匯出請勾「包含上鎖」</string>
     <string name="azu_tags_imported">已幫 %1$d 個檔案加上標籤；%2$d 個檔案找不到（可能路徑不一樣）略過</string>
     <string name="azu_tags_import_failed">這個檔案不是阿梓相簿匯出的標籤檔</string>
+    <!-- 試用1205-5 -->
+    <string name="azu_search_all_files_setting">按鍵盤的搜尋鍵時，直接打開完整搜尋頁</string>
+    <string name="azu_reset_hints">重新顯示操作提示</string>
+    <string name="azu_reset_hints_summary">勾過「下次不再提醒」的說明會再出現</string>
+    <string name="azu_reset_hints_done">操作提示會再出現</string>
 </resources>

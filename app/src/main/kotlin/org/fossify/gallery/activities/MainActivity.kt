@@ -542,12 +542,22 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
         binding.mainMenu.toggleHideOnScroll(!config.scrollHorizontally)
         binding.mainMenu.setupMenu()
 
+        // Azu 相簿：不管「在主畫面搜尋所有檔案」開不開，都先顯示新的主畫面搜尋；
+        // 那個設定只決定按鍵盤的搜尋鍵時要不要直接進完整搜尋頁（「看全部」一律進）
         binding.mainMenu.onSearchOpenListener = {
-            if (config.searchAllFilesByDefault) {
-                launchSearchActivity()
-            } else {
-                azuMainSearch.onOpened()
+            azuMainSearch.onOpened()
+        }
+        binding.mainMenu.binding.topToolbarSearch.imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
+        binding.mainMenu.binding.topToolbarSearch.setOnEditorActionListener { _, actionId, event ->
+            val isSearchKey = actionId == android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH ||
+                actionId == android.view.inputmethod.EditorInfo.IME_ACTION_DONE ||
+                (event?.keyCode == android.view.KeyEvent.KEYCODE_ENTER && event.action == android.view.KeyEvent.ACTION_DOWN)
+            if (!isSearchKey) return@setOnEditorActionListener false
+            when (org.fossify.gallery.azu.AzuSearchKey.onSearchKey(config.searchAllFilesByDefault, binding.mainMenu.getCurrentQuery())) {
+                org.fossify.gallery.azu.AzuSearchKey.Action.OPEN_FULL_SEARCH -> launchSearchActivity()
+                org.fossify.gallery.azu.AzuSearchKey.Action.HIDE_KEYBOARD -> hideKeyboard()
             }
+            true
         }
 
         binding.mainMenu.onSearchClosedListener = {
@@ -1272,7 +1282,8 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
         }
 
         if (dirs.map { it.path }.contains(FAVORITES)) {
-            if (mediaDB.getFavoritesCount() > 0) {
+            // Azu 相簿：只算不在上鎖資料夾裡的最愛
+            if (org.fossify.gallery.azu.AzuLock.withoutLocked(mediaDB.getFavorites(), { it.path }) { config.isFolderProtected(it) }.isNotEmpty()) {
                 val favorites = Directory().apply {
                     path = FAVORITES
                     name = getString(org.fossify.commons.R.string.favorites)

@@ -21,10 +21,10 @@ import java.io.File
  * - 記住上次用的工具（只存在這台手機的 App 資料裡，不跟著「匯出設定」走）
  */
 object AzuQuickEdit {
-    private const val FILE = "azu_editor"
+    internal const val FILE = "azu_editor"
     private const val LAST_ACTION = "last_action"
     private const val LAST_DRAW_TOOL = "last_draw_tool"
-    private const val TOOL_OFF_HINT_OFF = "tool_off_hint_off"
+    internal const val TOOL_OFF_HINT_OFF = "tool_off_hint_off"
 
     /** 跟另存對話框一樣的預設位置：受限資料夾改放「圖片」，檔名加 _1、_2… 找一個還沒用過的 */
     fun copyPath(context: Context, path: String, append: Boolean): String {

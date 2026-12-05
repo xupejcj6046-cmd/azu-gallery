@@ -153,6 +153,30 @@
 
             </RelativeLayout>
 
+            <!-- Azu 相簿：勾過「下次不再提醒」的操作提示再顯示一次 -->
+            <RelativeLayout
+                android:id="@+id/azu_settings_reset_hints_holder"
+                style="@style/SettingsHolderTextViewStyle"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content">
+
+                <org.fossify.commons.views.MyTextView
+                    android:id="@+id/azu_settings_reset_hints_label"
+                    style="@style/SettingsTextLabelStyle"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="@string/azu_reset_hints" />
+
+                <org.fossify.commons.views.MyTextView
+                    android:id="@+id/azu_settings_reset_hints_summary"
+                    style="@style/SettingsTextValueStyle"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_below="@+id/azu_settings_reset_hints_label"
+                    android:text="@string/azu_reset_hints_summary" />
+
+            </RelativeLayout>
+
             <!-- Azu 相簿：畫面用螢幕最高的更新率 -->
             <RelativeLayout
                 android:id="@+id/azu_settings_refresh_rate_holder"
@@ -334,7 +358,7 @@
                     style="@style/SettingsSwitchStyle"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:text="@string/search_all_files" />
+                    android:text="@string/azu_search_all_files_setting" />
 
             </RelativeLayout>
 

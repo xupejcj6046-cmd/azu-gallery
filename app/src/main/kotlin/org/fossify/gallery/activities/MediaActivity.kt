@@ -743,7 +743,9 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
                         .mapNotNull { it as? Medium }
                         .filter { !newPaths.contains(it.path) }
                         .forEach {
-                            if (mPath == FAVORITES && getDoesFilePathExist(it.path)) {
+                            if (mPath == FAVORITES && org.fossify.gallery.azu.AzuLock.inLockedFolder(it.path) { p -> config.isFolderProtected(p) }) {
+                                // Azu 相簿：上鎖資料夾裡的最愛只是不列出來，不能因此被取消最愛
+                            } else if (mPath == FAVORITES && getDoesFilePathExist(it.path)) {
                                 favoritesDB.deleteFavoritePath(it.path)
                                 mediaDB.updateFavorite(it.path, false)
                             } else if (org.fossify.gallery.azu.AzuVirtualFolders.isVirtual(mPath)) {

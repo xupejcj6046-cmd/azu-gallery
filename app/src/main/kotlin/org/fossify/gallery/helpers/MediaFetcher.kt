@@ -14,6 +14,7 @@ import android.text.format.DateFormat
 import org.fossify.commons.extensions.*
 import org.fossify.commons.helpers.*
 import org.fossify.gallery.R
+import org.fossify.gallery.azu.AzuLock
 import org.fossify.gallery.azu.AzuVirtualFolders
 import org.fossify.gallery.extensions.*
 import org.fossify.gallery.models.Medium
@@ -311,7 +312,9 @@ class MediaFetcher(val context: Context) {
         val fileSizes = if (checkProperFileSize || checkFileExistence) getFolderSizes(folder) else HashMap()
 
         val files = when (folder) {
-            FAVORITES -> favoritePaths.filter { showHidden || !it.contains("/.") }.map { File(it) }.toMutableList() as ArrayList<File>
+            // Azu 相簿：上鎖資料夾裡的最愛不列（原版 Fossify 沒檢查，不用輸 PIN 就看得到）
+            FAVORITES -> favoritePaths.filter { (showHidden || !it.contains("/.")) && !AzuLock.inLockedFolder(it) { p -> config.isFolderProtected(p) } }
+                .map { File(it) }.toMutableList() as ArrayList<File>
             RECYCLE_BIN -> deletedMedia.map { File(it.path) }.toMutableList() as ArrayList<File>
             AzuVirtualFolders.RECENT_EDITS, AzuVirtualFolders.ON_THIS_DAY, AzuVirtualFolders.TAGS -> AzuVirtualFolders.files(context, folder) // Azu 相簿
             else -> File(folder).listFiles()?.toMutableList() ?: return media

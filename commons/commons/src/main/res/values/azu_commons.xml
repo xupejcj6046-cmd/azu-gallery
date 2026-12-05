@@ -28,4 +28,5 @@
     <string name="azu_rename_need_name">Type a name pattern, or tap a field below</string>
     <string name="azu_rename_need_text">Type the text to add</string>
     <string name="azu_rename_bad_chars">Names cannot contain / \\ : * ? \" &lt; &gt; | or `</string>
+    <string name="azu_rename_unknown_codes">Unknown code: %1$s (it will stay in the name as plain text)</string>
 </resources>

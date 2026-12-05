@@ -28,6 +28,8 @@ class AzuRenamePreview(
     val rows: List<Row>,
     val total: Int,
     val error: Int? = null,
+    /** 格式裡不認得的 % 代號（只提醒，不擋） */
+    val unknownCodes: List<String> = emptyList(),
 ) {
     /** newName 是 null 表示這張不會改（note 說明原因） */
     class Row(val oldName: String, val newName: String?, val note: Int? = null)

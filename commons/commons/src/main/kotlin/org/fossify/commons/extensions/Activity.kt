@@ -536,7 +536,7 @@ fun Activity.shareTextIntent(text: String) {
     }
 }
 
-fun Activity.openEditorIntent(path: String, forceChooser: Boolean, applicationId: String) {
+fun Activity.openEditorIntent(path: String, forceChooser: Boolean, applicationId: String, azuPreferOwnEditor: Boolean = false) {
     ensureBackgroundThread {
         val newUri = getFinalUriFromPath(path, applicationId) ?: return@ensureBackgroundThread
         Intent().apply {
@@ -567,6 +567,13 @@ fun Activity.openEditorIntent(path: String, forceChooser: Boolean, applicationId
 
             putExtra(REAL_FILE_PATH, path)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+
+            // Azu 相簿：「編輯」直接開自己的編輯器（「用其他 App 編輯」才跳選擇器）
+            val ownEditorResolves = azuPreferOwnEditor && !forceChooser &&
+                Intent(this).setPackage(packageName).resolveActivity(packageManager) != null
+            if (org.fossify.commons.helpers.AzuEditorTarget.useOwnEditor(forceChooser, azuPreferOwnEditor, ownEditorResolves)) {
+                setPackage(packageName)
+            }
 
             try {
                 val chooser = Intent.createChooser(this, getString(R.string.edit_with))

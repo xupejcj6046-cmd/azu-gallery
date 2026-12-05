@@ -65,9 +65,16 @@ class RenamePatternTab(context: Context, attrs: AttributeSet) : RelativeLayout(c
     override fun azuInsert(token: String) {
         val edit = binding.renameItemsValue
         val text = edit.text ?: return
-        val start = edit.selectionStart.coerceIn(0, text.length)
-        val end = edit.selectionEnd.coerceIn(0, text.length)
-        text.replace(minOf(start, end), maxOf(start, end), token)
+        // 還沒點過輸入框（沒有焦點、游標停在預設的 0）就接在最後面
+        val noCursor = !edit.hasFocus() || edit.selectionStart < 0 || edit.selectionEnd < 0
+        val start = if (noCursor) text.length else edit.selectionStart
+        val end = if (noCursor) text.length else edit.selectionEnd
+        // 前面緊貼著文字就自動補「_」（AzuRenameText.insert）；直接改原本的文字，不用 setText（保留輸入法狀態）
+        val (newText, cursor) = org.fossify.commons.helpers.AzuRenameText.insert(text.toString(), start, end, token)
+        val a = minOf(start, end).coerceIn(0, text.length)
+        val b = maxOf(start, end).coerceIn(0, text.length)
+        text.replace(a, b, newText.substring(a, newText.length - (text.length - b)))
+        edit.setSelection(cursor.coerceIn(0, text.length))
         edit.requestFocus()
     }
 
@@ -88,7 +95,7 @@ class RenamePatternTab(context: Context, attrs: AttributeSet) : RelativeLayout(c
                     else -> AzuRenamePreview.Row(oldName, newPath.getFilenameFromPath())
                 }
             }
-            AzuRenamePreview(rows, all.size)
+            AzuRenamePreview(rows, all.size, unknownCodes = org.fossify.commons.helpers.AzuRenameText.unknownCodes(pattern))
         }
     }
 

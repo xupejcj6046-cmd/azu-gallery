@@ -128,6 +128,8 @@ dependencies {
     ksp(libs.glide.compiler)
 
     api(libs.bundles.room)
+    // Azu 相簿：純邏輯的單元測試（不用模擬器），`gradlew testFossDebugUnitTest`／`:commons:testDebugUnitTest`
+    testImplementation("junit:junit:4.13.2")
     ksp(libs.androidx.room.compiler)
     detektPlugins(libs.compose.detekt)
 }

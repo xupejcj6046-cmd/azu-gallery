@@ -100,7 +100,8 @@ fun Activity.launchGesturePlayer(path: String, extras: HashMap<String, Boolean> 
 
 fun Activity.openEditor(path: String, forceChooser: Boolean = false) {
     val newPath = path.removePrefix("file://")
-    openEditorIntent(newPath, forceChooser, BuildConfig.APPLICATION_ID)
+    // Azu 相簿：「編輯」直接開阿梓相簿自己的編輯器，不跳系統的「打開方式」（forceChooser＝用其他 App 編輯，照舊跳）
+    openEditorIntent(newPath, forceChooser, BuildConfig.APPLICATION_ID, azuPreferOwnEditor = true)
 }
 
 fun Activity.launchCamera() {
