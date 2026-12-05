@@ -157,7 +157,7 @@
     <string name="azu_book_unsupported">This is a %s file; only zip, cbz, rar, cbr, 7z and cb7 can be opened for now</string>
     <string name="azu_book_no_picker">The file picker is not available on this phone. Tap the file in a file manager and choose “Azu Gallery (read comic)”</string>
     <string name="azu_report_title">Report a problem</string>
-    <string name="azu_report_intro">Write what you did and what happened in the first part. You can edit or delete anything below. Send opens the report form (no sign-in needed) and it is only sent when you press Submit there; nothing is sent automatically. A crash record may contain file names; have a look before sending.</string>
+    <string name="azu_report_intro">Write what you did and what happened in the first part. You can edit or delete anything below. Send opens the report form (Google Forms, no sign-in needed): opening it already hands this content to Google, and it only reaches the report list when you press Submit there. A crash record may contain file names; have a look before pressing Send.</string>
     <string name="azu_report_template">[What happened] (what you did -> what went wrong)\n\n\n[Phone info]</string>
     <string name="azu_report_copy">Copy</string>
     <string name="azu_report_copied">Copied; paste it into a message</string>

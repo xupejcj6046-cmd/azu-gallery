@@ -33,8 +33,9 @@ import java.util.Locale
 /**
  * Azu 相簿：「回報問題」。
  * 把手機型號、系統版本、App 版本、上次閃退的錯誤訊息整理成一段文字，讓試用的人複製或分享給開發的人。
- * - App 本身不連網，也不會自動送出：按「傳送」開瀏覽器到回報表單（Google 表單，內容先填好），
- *   使用者在表單上按「提交」才送出。不接 Firebase、Crashlytics 這類追蹤。
+ * - App 本身不連網，也不會自動送出：按「傳送」開瀏覽器到回報表單（Google 表單，內容先填好）。
+ *   注意：預填的內容放在網址裡，瀏覽器一打開表單，內容就已經交給 Google、也會留在瀏覽器紀錄；
+ *   在表單上按「提交」才會進到回報清單。所以「傳送」前一定先讓使用者看過、改過。不接 Firebase、Crashlytics 這類追蹤。
  * - 閃退紀錄：App 閃退時把錯誤訊息存在 App 自己的資料夾（files/azu_last_crash.txt），只留最後一次。
  *   各品牌手機上的問題沒辦法在模擬器重現，只能靠這個知道是哪一行出錯。
  * - 閃退後下次打開，問一次「要不要把錯誤紀錄傳給開發者」，預設不傳。
@@ -92,20 +93,53 @@ object AzuReport {
             val format = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US)
             manager.getHistoricalProcessExitReasons(context.packageName, 0, 10).mapNotNull { info ->
                 val name = exitReasonName(info.reason) ?: return@mapNotNull null
-                val detail = info.description?.take(120)?.let { " — $it" }.orEmpty()
+                val detail = info.description?.take(60)?.let { " — $it" }.orEmpty()
                 "${format.format(Date(info.timestamp))}  $name$detail"
-            }.take(5)
+            }.take(3)
         } catch (e: Exception) {
             emptyList()
         }
     }
 
-    /** 給開發的人看的那一段（固定用英文欄位名，貼到哪裡都不會亂碼，也方便搜尋） */
+    /**
+     * 閃退紀錄的重點：開頭幾行（時間、例外、最上面兩層）＋每個「Caused by」和它下面兩行。
+     * 根因（最後一個 Caused by）在紀錄最後面，回報表單的網址太長被截掉時剛好會切掉它，所以重點放在前面。
+     */
+    internal fun crashSummary(crash: String): String {
+        val lines = crash.lines()
+        val keep = sortedSetOf<Int>()
+        for (i in 0 until minOf(4, lines.size)) keep += i
+        lines.forEachIndexed { i, line ->
+            if (line.trimStart().startsWith("Caused by:")) for (j in i..minOf(i + 2, lines.lastIndex)) keep += j
+        }
+        val out = ArrayList<String>()
+        var last = -1
+        for (i in keep) {
+            if (last >= 0 && i != last + 1) out += "\t..."
+            out += lines[i]
+            last = i
+        }
+        if (last < lines.lastIndex) out += "\t..."
+        return out.joinToString("\n")
+    }
+
+    /**
+     * 給開發的人看的那一段（固定用英文欄位名，貼到哪裡都不會亂碼，也方便搜尋）。
+     * 閃退重點排在手機資訊前面，完整紀錄放最後：網址太長從尾巴截掉時，最重要的根因還留著。
+     */
     fun deviceInfo(activity: Activity): String {
         val lines = ArrayList<String>()
+        val crash = try {
+            File(activity.filesDir, CRASH_FILE).takeIf { it.exists() }?.readText()?.trim()
+        } catch (e: Exception) {
+            null
+        }
+        val summary = crash?.takeIf { it.isNotEmpty() }?.let { crashSummary(it) }
         lines += "App: ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})"
         lines += "Device: ${Build.MANUFACTURER} ${Build.MODEL} (${Build.BRAND}/${Build.DEVICE})"
         lines += "Android: ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT})"
+        lines += if (summary == null) "Last crash: none recorded" else "Last crash:\n$summary"
+        lines += ""
         Build.DISPLAY?.let { lines += "Build: $it" }
         val screen = activity.resources.configuration
         val metrics = activity.resources.displayMetrics
@@ -140,24 +174,22 @@ object AzuReport {
             lines += "Recent abnormal exits:"
             lines += exits
         }
-        val crash = try {
-            File(activity.filesDir, CRASH_FILE).takeIf { it.exists() }?.readText()?.trim()
-        } catch (e: Exception) {
-            null
+        if (summary != null && summary != crash) {
+            lines += ""
+            lines += "Full crash log:\n$crash"
         }
-        lines += ""
-        lines += if (crash.isNullOrEmpty()) "Last crash: none recorded" else "Last crash:\n$crash"
         return lines.joinToString("\n")
     }
 
     /**
      * 「回報問題」（設定、「關於」頁、閃退後的詢問都用這個）。
      * 整段內容放在可以改的文字框裡：使用者看得到要送什麼，也可以刪掉不想給的（例如閃退紀錄裡的檔名）。
-     * 按「傳送」才開瀏覽器到回報表單，在表單上按「提交」才送出；App 本身不連網、不自動送。
+     * 按「傳送」才開瀏覽器到回報表單（內容放在網址裡，一打開就交給 Google）；App 本身不連網、不自動送。
+     * heading：第一段的提示（閃退詢問進來時用「閃退回報」）。
      */
-    fun show(activity: Activity) {
+    fun show(activity: Activity, heading: String = activity.getString(R.string.azu_report_template)) {
         if (activity.isFinishing || activity.isDestroyed) return
-        val report = activity.getString(R.string.azu_report_template) + "\n\n" + deviceInfo(activity)
+        val report = heading + "\n\n" + deviceInfo(activity)
         val padding = (20 * activity.resources.displayMetrics.density).toInt()
         val input = EditText(activity).apply {
             setText(report)
@@ -168,7 +200,7 @@ object AzuReport {
             maxLines = 12
             isVerticalScrollBarEnabled = true
             // 游標放在「發生了什麼事」下面那行，打開就能直接寫
-            setSelection(activity.getString(R.string.azu_report_template).indexOf('\n').let { if (it < 0) 0 else it + 1 })
+            setSelection(heading.indexOf('\n').let { if (it < 0) heading.length else it + 1 })
         }
         val box = FrameLayout(activity).apply {
             setPadding(padding, padding / 2, padding, 0)
@@ -282,10 +314,8 @@ object AzuReport {
         activity.getAlertDialogBuilder()
             .setTitle(R.string.azu_crash_ask_title)
             .setMessage(R.string.azu_crash_ask_message)
-            .setPositiveButton(R.string.azu_report_send) { _, _ ->
-                openForm(activity, activity.getString(R.string.azu_crash_report_heading) + "\n\n" + deviceInfo(activity))
-            }
-            .setNeutralButton(R.string.azu_crash_ask_view) { _, _ -> show(activity) }
+            // 不直接送：先打開回報框讓使用者看過、刪掉不想給的（例如檔名），在那裡按「傳送」才開表單
+            .setPositiveButton(R.string.azu_crash_ask_view) { _, _ -> show(activity, activity.getString(R.string.azu_crash_report_heading)) }
             .setNegativeButton(R.string.azu_crash_ask_no, null)
             .setOnDismissListener { onDismiss() }
             .show()
