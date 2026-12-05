@@ -67,6 +67,7 @@
     <string name="azu_collage_need_images">請選 2 到 %d 張圖片</string>
     <string name="azu_discard_changes">要放棄這次的修改嗎？</string>
     <string name="azu_save">儲存</string>
+    <string name="azu_send">傳送（另存一張再分享）</string>
     <string name="azu_save_keep_original">儲存（原圖會保留，之後可以在照片選單復原）</string>
     <string name="azu_save_overwrite">儲存並覆蓋原圖</string>
     <string name="azu_save_copy">儲存副本（另存一張，原圖不動）</string>

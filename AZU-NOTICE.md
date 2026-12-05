@@ -87,6 +87,7 @@
 | `azu/AzuVirtualFolders.kt`（新增）、`helpers/MediaFetcher.kt`、`asynctasks/GetMediaAsynctask.kt`、`extensions/Context.kt`、`models/Directory.kt`、`activities/MainActivity.kt`、`activities/MediaActivity.kt`、`activities/ViewPagerActivity.kt`、`adapters/DirectoryAdapter.kt`、`activities/EditActivity.kt`、`activities/SettingsActivity.kt`、`layout/activity_settings.xml`、`azu/AzuSearch.kt` | 資料夾清單多兩個虛擬資料夾：「最近編輯」（編輯器存過的照片，編輯時間另外記在 App 裡，照片日期不動）、「去年今天」（往年同一天拍的，設定裡可以關）；搜尋可以打這兩個詞 |
 | `azu/AzuAdjust.kt`、`activities/EditActivity.kt`、`layout/azu_editor_adjust_actions.xml` | 編輯器「調整」多一顆「自動」：看直方圖算亮度、對比、飽和度、色溫，再點一次退回 |
 | `azu/AzuTidyActivity.kt`（新增）、`menu/menu_main.xml`、`activities/MainActivity.kt`、`foss/AndroidManifest.xml`、`extensions/Activity.kt` | 主畫面選單「整理」：相似照片清理（縮圖明暗特徵比對連拍、重複的檔）、截圖整理（超過 30 天的先勾）；一律丟進回收桶，回收桶關著時不讓刪 |
+| `azu/AzuQuickEdit.kt`（新增）、`activities/EditActivity.kt`、`menu/menu_editor.xml` | 編輯器「傳送」鍵：另存一張（原圖不動、日期照抄）、不跳存檔選項和另存對話框，存好直接跳分享選單；編輯器的分享也照設定去掉位置（走 `azu/AzuShareClean.kt`）；記住上次用的工具（只存在這台手機） |
 | `.github/dependabot.yml`（刪除） | 避免自動開一堆更新請求 |
 
 ## 怎麼編譯
