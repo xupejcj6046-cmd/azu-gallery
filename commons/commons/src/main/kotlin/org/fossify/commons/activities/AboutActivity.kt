@@ -334,8 +334,7 @@ class AboutActivity : BaseComposeActivity() {
 
         clicksSinceFirstClick++
         if (clicksSinceFirstClick >= EASTER_EGG_REQUIRED_CLICKS) {
-            // Azu 相簿：連點 7 下跳出 App 的彩蛋（沒設定時照原本顯示 Hello）
-            AzuAboutHooks.easterEgg?.invoke(this) ?: toast(R.string.hello)
+            // Azu 相簿：彩蛋先拿掉（12/05），連點 7 下不做任何事；怎麼恢復見決策紀錄
             firstVersionClickTS = 0L
             clicksSinceFirstClick = 0
         }
