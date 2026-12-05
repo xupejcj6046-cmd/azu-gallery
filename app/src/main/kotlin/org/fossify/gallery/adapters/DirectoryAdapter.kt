@@ -6,16 +6,21 @@ import org.fossify.gallery.azu.azuConfirmMoveFolders
 import android.content.Intent
 import android.content.pm.ShortcutInfo
 import android.content.pm.ShortcutManager
+import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Icon
 import android.text.TextUtils
+import android.util.TypedValue
+import android.view.Gravity
 import android.view.Menu
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.ImageView
 import android.widget.RelativeLayout
+import android.widget.TextView
 import androidx.appcompat.content.res.AppCompatResources
+import androidx.core.content.ContextCompat
 import androidx.recyclerview.widget.ItemTouchHelper
 import androidx.recyclerview.widget.RecyclerView
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
@@ -40,6 +45,7 @@ import org.fossify.commons.extensions.doesThisOrParentHaveNoMedia
 import org.fossify.commons.extensions.getContrastColor
 import org.fossify.commons.extensions.getFilenameFromPath
 import org.fossify.commons.extensions.getProperBackgroundColor
+import org.fossify.commons.extensions.getProperPrimaryColor
 import org.fossify.commons.extensions.getTimeFormat
 import org.fossify.commons.extensions.handleDeletePasswordProtection
 import org.fossify.commons.extensions.handleLockedFolderOpening
@@ -143,14 +149,57 @@ class DirectoryAdapter(
     var dateFormat = config.dateFormat
     var timeFormat = activity.getTimeFormat()
 
+    // Azu 相簿：資料夾分區（AzuFolderSections）。有分區時畫面上的第 N 列不一定是 dirs[N]，
+    // 一律用 azuDirAt / azuRowCount 換算。只有主畫面會打開（azuSectionsAllowed），選資料夾的對話框不分區。
+    var azuSectionsAllowed = false
+        set(value) {
+            if (field != value) {
+                field = value
+                azuRebuildRows()
+                notifyDataSetChanged()
+            }
+        }
+    private var azuRows: List<Any>? = null
+
     init {
         setupDragListener(true)
         fillLockedFolders()
     }
 
+    /** 分區設定改了、dirs 換了、拖曳開始或結束：重算畫面上的列 */
+    private fun azuRebuildRows() {
+        val mode = if (azuSectionsAllowed && !isDragAndDropping && !scrollHorizontally) {
+            org.fossify.gallery.azu.AzuFolderSections.mode(activity)
+        } else {
+            org.fossify.gallery.azu.AzuFolderSections.NONE
+        }
+        azuRows = if (mode == org.fossify.gallery.azu.AzuFolderSections.NONE) {
+            null
+        } else {
+            org.fossify.gallery.azu.AzuFolderSections.build(activity, dirs, mode, pinnedFolders)
+        }
+    }
+
+    fun azuRefreshSections() {
+        azuRebuildRows()
+        notifyDataSetChanged()
+    }
+
+    fun azuIsHeader(position: Int) = azuRows?.getOrNull(position) is org.fossify.gallery.azu.AzuFolderSections.Header
+
+    private fun azuDirAt(position: Int): Directory? {
+        val rows = azuRows ?: return dirs.getOrNull(position)
+        return rows.getOrNull(position) as? Directory
+    }
+
+    override fun getItemViewType(position: Int) = if (azuIsHeader(position)) AZU_VIEW_HEADER else 0
+
     override fun getActionMenuId() = R.menu.cab_directories
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): ViewHolder {
+        if (viewType == AZU_VIEW_HEADER) {
+            return createViewHolder(azuCreateHeaderView(parent))
+        }
         val binding = when {
             isListViewType -> DirectoryItemListBinding.inflate(layoutInflater, parent, false)
             folderStyle == FOLDER_STYLE_SQUARE -> DirectoryItemGridSquareBinding.inflate(layoutInflater, parent, false)
@@ -161,14 +210,59 @@ class DirectoryAdapter(
     }
 
     override fun onBindViewHolder(holder: MyRecyclerViewAdapter.ViewHolder, position: Int) {
-        val dir = dirs.getOrNull(position) ?: return
+        val header = azuRows?.getOrNull(position) as? org.fossify.gallery.azu.AzuFolderSections.Header
+        if (header != null) {
+            azuBindHeader(holder.itemView, header)
+            return
+        }
+        val dir = azuDirAt(position) ?: return
         holder.bindView(dir, true, !isPickIntent) { itemView, adapterPosition ->
             setupView(itemView, dir, holder)
         }
         bindViewHolder(holder)
     }
 
-    override fun getItemCount() = dirs.size
+    override fun getItemCount() = azuRows?.size ?: dirs.size
+
+    private fun azuCreateHeaderView(parent: ViewGroup): View {
+        val ctx = parent.context
+        val dp = ctx.resources.displayMetrics.density
+        return TextView(ctx).apply {
+            layoutParams = RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            minHeight = (48 * dp).toInt()
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding((16 * dp).toInt(), (12 * dp).toInt(), (16 * dp).toInt(), (4 * dp).toInt())
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            setTypeface(typeface, Typeface.BOLD)
+            compoundDrawablePadding = (8 * dp).toInt()
+            val attrs = ctx.obtainStyledAttributes(intArrayOf(android.R.attr.selectableItemBackground))
+            background = attrs.getDrawable(0)
+            attrs.recycle()
+        }
+    }
+
+    private fun azuBindHeader(view: View, header: org.fossify.gallery.azu.AzuFolderSections.Header) {
+        val textView = view as TextView
+        val color = activity.getProperPrimaryColor()
+        textView.text = "${header.title}  ·  ${header.count}"
+        textView.setTextColor(color)
+        val arrow = ContextCompat.getDrawable(
+            activity,
+            if (header.collapsed) org.fossify.commons.R.drawable.ic_chevron_right_vector else org.fossify.commons.R.drawable.ic_chevron_down_vector
+        )?.mutate()?.apply { setTint(color) }
+        textView.setCompoundDrawablesRelativeWithIntrinsicBounds(null, null, arrow, null)
+        textView.contentDescription = activity.getString(
+            if (header.collapsed) R.string.azu_section_expand else R.string.azu_section_collapse,
+            header.title, header.count
+        )
+        textView.setOnClickListener {
+            // 多選中不收合：選到的資料夾收起來後看不到，卻還是會被刪除／搬移
+            if (actModeCallback.isSelectable) return@setOnClickListener
+            org.fossify.gallery.azu.AzuFolderSections.toggleCollapsed(activity, header.key)
+            azuRefreshSections()
+        }
+        textView.setOnLongClickListener(null)
+    }
 
     override fun prepareActionMode(menu: Menu) {
         val selectedPaths = getSelectedPaths()
@@ -238,30 +332,38 @@ class DirectoryAdapter(
         }
     }
 
-    override fun getSelectableItemCount() = dirs.size
+    override fun getSelectableItemCount() = azuRows?.count { it is Directory } ?: dirs.size
 
-    override fun getIsItemSelectable(position: Int) = true
+    override fun getIsItemSelectable(position: Int) = azuDirAt(position) != null
 
-    override fun getItemSelectionKey(position: Int) = dirs.getOrNull(position)?.path?.hashCode()
+    override fun getItemSelectionKey(position: Int) = azuDirAt(position)?.path?.hashCode()
 
-    override fun getItemKeyPosition(key: Int) = dirs.indexOfFirst { it.path.hashCode() == key }
+    override fun getItemKeyPosition(key: Int): Int {
+        val rows = azuRows ?: return dirs.indexOfFirst { it.path.hashCode() == key }
+        return rows.indexOfFirst { it is Directory && it.path.hashCode() == key }
+    }
 
     override fun onActionModeCreated() {}
 
     override fun onActionModeDestroyed() {
         if (isDragAndDropping) {
-            notifyDataSetChanged()
-
             val reorderedFoldersList = dirs.map { it.path }
             config.customFoldersOrder = TextUtils.join("|||", reorderedFoldersList)
             config.directorySorting = SORT_BY_CUSTOM
         }
 
+        val wasDragging = isDragAndDropping
         isDragAndDropping = false
+        if (wasDragging) {
+            // 拖完了：分區（如果有開）回來
+            azuRebuildRows()
+            notifyDataSetChanged()
+        }
     }
 
     override fun onViewRecycled(holder: ViewHolder) {
         super.onViewRecycled(holder)
+        if (holder.itemViewType == AZU_VIEW_HEADER) return
         if (!activity.isDestroyed) {
             Glide.with(activity).clear(bindItem(holder.itemView).dirThumbnail)
         }
@@ -289,6 +391,7 @@ class DirectoryAdapter(
             dirs.add(0, tempItem)
         }
 
+        azuRebuildRows()
         notifyDataSetChanged()
     }
 
@@ -300,6 +403,7 @@ class DirectoryAdapter(
             dirs.add(dirs.size, tempItem)
         }
 
+        azuRebuildRows()
         notifyDataSetChanged()
     }
 
@@ -486,12 +590,18 @@ class DirectoryAdapter(
                 } as ArrayList<Directory>
 
                 activity.runOnUiThread {
-                    affectedPositions.sortedDescending().forEach {
-                        notifyItemRemoved(it)
-                    }
-
                     currentDirectoriesHash = newDirs.hashCode()
-                    dirs = newDirs
+                    if (azuRows != null) {
+                        // 有分區時列的位置跟 dirs 對不上，整個重畫
+                        dirs = newDirs
+                        azuRebuildRows()
+                        notifyDataSetChanged()
+                    } else {
+                        affectedPositions.sortedDescending().forEach {
+                            notifyItemRemoved(it)
+                        }
+                        dirs = newDirs
+                    }
 
                     finishActMode()
                     listener?.updateDirectories(newDirs)
@@ -580,6 +690,7 @@ class DirectoryAdapter(
 
     private fun changeOrder() {
         isDragAndDropping = true
+        azuRebuildRows() // 拖曳排序時不分區，拖的是 dirs 本身的順序
         notifyDataSetChanged()
         actMode?.invalidate()
 
@@ -847,6 +958,8 @@ class DirectoryAdapter(
             currentDirectoriesHash = directories.hashCode()
             dirs = directories
             fillLockedFolders()
+            pinnedFolders = config.pinnedFolders
+            azuRebuildRows()
             notifyDataSetChanged()
             finishActMode()
         }
@@ -1014,7 +1127,10 @@ class DirectoryAdapter(
         swipeRefreshLayout?.isEnabled = activity.config.enablePullToRefresh
     }
 
-    override fun onChange(position: Int) = dirs.getOrNull(position)?.getBubbleText(directorySorting, activity, dateFormat, timeFormat) ?: ""
+    override fun onChange(position: Int): String {
+        (azuRows?.getOrNull(position) as? org.fossify.gallery.azu.AzuFolderSections.Header)?.let { return it.title }
+        return azuDirAt(position)?.getBubbleText(directorySorting, activity, dateFormat, timeFormat) ?: ""
+    }
 
     private fun bindItem(view: View): DirectoryItemBinding {
         return when {
@@ -1022,5 +1138,9 @@ class DirectoryAdapter(
             folderStyle == FOLDER_STYLE_SQUARE -> DirectoryItemGridSquareBinding.bind(view).toItemBinding()
             else -> DirectoryItemGridRoundedCornersBinding.bind(view).toItemBinding()
         }
+    }
+
+    private companion object {
+        const val AZU_VIEW_HEADER = 1
     }
 }

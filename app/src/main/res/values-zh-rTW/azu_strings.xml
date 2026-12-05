@@ -1,6 +1,40 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- 阿梓相簿新增的文字（繁體中文，台灣用語） -->
 <resources>
+    <!-- 統計 -->
+    <string name="azu_stats">統計</string>
+    <string name="azu_stats_loading">正在計算…</string>
+    <string name="azu_stats_empty">還沒有照片或影片</string>
+    <string name="azu_stats_overview">總覽</string>
+    <string name="azu_stats_photos">照片</string>
+    <string name="azu_stats_videos">影片</string>
+    <string name="azu_stats_gifs">GIF 動圖</string>
+    <string name="azu_stats_favorites">我的最愛</string>
+    <string name="azu_stats_total_size">總共佔用</string>
+    <string name="azu_stats_video_length">影片總長度</string>
+    <string name="azu_stats_date_range">最早～最新</string>
+    <string name="azu_stats_by_year">每年幾張（點一下看那一年）</string>
+    <string name="azu_stats_formats">檔案格式</string>
+    <string name="azu_stats_other_formats">其他格式</string>
+    <string name="azu_stats_top_folders">照片最多的資料夾（點一下打開）</string>
+    <string name="azu_stats_top_tags">最常用的標籤（點一下搜尋）</string>
+    <string name="azu_stats_hours_minutes">%1$d 小時 %2$d 分</string>
+    <string name="azu_stats_minutes">%d 分鐘</string>
+    <string name="azu_stats_note">只算 App 裡看得到的照片和影片（上鎖、隱藏、排除的資料夾不算）。日期用拍攝日期，沒有就用檔案時間。不讀位置、不讀相機型號。</string>
+    <!-- 資料夾分區 -->
+    <string name="azu_sections">資料夾分區</string>
+    <string name="azu_sections_none">不分區</string>
+    <string name="azu_sections_type">照類型（相機、App 存的、其他）</string>
+    <string name="azu_sections_storage">照儲存位置（手機、記憶卡）</string>
+    <string name="azu_section_pinned">釘選與特殊</string>
+    <string name="azu_section_camera">相機與截圖</string>
+    <string name="azu_section_apps">App 存的</string>
+    <string name="azu_section_other">其他</string>
+    <string name="azu_section_phone">手機</string>
+    <string name="azu_section_sd">記憶卡</string>
+    <string name="azu_section_usb">USB</string>
+    <string name="azu_section_collapse">%1$s，%2$d 個資料夾，點一下收起來</string>
+    <string name="azu_section_expand">%1$s，%2$d 個資料夾，已收起來，點一下展開</string>
     <string name="azu_read_as_book">當成一本書看</string>
     <string name="azu_no_images_in_folder">這個資料夾裡沒有圖片</string>
     <string name="azu_mode_scroll">模式：捲動</string>
@@ -204,4 +238,23 @@
     <string name="azu_tidy_bin_off">回收桶目前關著。「整理」只會把照片丟進回收桶，請先到設定打開回收桶。</string>
     <string name="azu_tidy_moved">已把 %d 個檔案丟進回收桶</string>
     <string name="azu_tidy_missing">有 %d 個檔案已經不在原處（可能在別的地方刪掉或改名了），已從清單拿掉</string>
+    <!-- 主畫面搜尋（AzuMainSearch）：常用條件要是 AzuSearch 認得的詞 -->
+    <string name="azu_main_search_files">符合的檔案（%d 個）</string>
+    <string name="azu_main_search_no_files">沒有符合的檔案</string>
+    <string name="azu_main_search_see_all">看全部 %d 個符合的檔案</string>
+    <string name="azu_main_search_no_folders">沒有名稱符合的資料夾</string>
+    <string name="azu_hint_videos">影片</string>
+    <string name="azu_hint_screenshots">截圖</string>
+    <string name="azu_hint_favorites">最愛</string>
+    <string name="azu_hint_this_year">今年</string>
+    <string name="azu_hint_on_this_day">去年今天</string>
+    <string name="azu_hint_recent_edits">最近編輯</string>
+    <!-- 標籤匯出／匯入 -->
+    <string name="azu_tags_export_import">匯出／匯入</string>
+    <string name="azu_tags_export">匯出標籤到「下載」資料夾</string>
+    <string name="azu_tags_import">從檔案匯入標籤（只加不刪）</string>
+    <string name="azu_tags_exported">已匯出到 %s\n換手機時把這個檔案搬過去再匯入</string>
+    <string name="azu_tags_export_failed">匯出失敗，請確認手機還有空間</string>
+    <string name="azu_tags_imported">已幫 %1$d 個檔案加上標籤；%2$d 個檔案找不到（可能路徑不一樣）略過</string>
+    <string name="azu_tags_import_failed">這個檔案不是阿梓相簿匯出的標籤檔</string>
 </resources>

@@ -1,6 +1,40 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Azu 相簿新增的文字（英文預設）。繁中在 values-zh-rTW/azu_strings.xml -->
 <resources>
+    <!-- Statistics -->
+    <string name="azu_stats">Statistics</string>
+    <string name="azu_stats_loading">Calculating…</string>
+    <string name="azu_stats_empty">No photos or videos yet</string>
+    <string name="azu_stats_overview">Overview</string>
+    <string name="azu_stats_photos">Photos</string>
+    <string name="azu_stats_videos">Videos</string>
+    <string name="azu_stats_gifs">GIFs</string>
+    <string name="azu_stats_favorites">Favorites</string>
+    <string name="azu_stats_total_size">Total size</string>
+    <string name="azu_stats_video_length">Total video length</string>
+    <string name="azu_stats_date_range">Oldest – newest</string>
+    <string name="azu_stats_by_year">Per year (tap to see that year)</string>
+    <string name="azu_stats_formats">File formats</string>
+    <string name="azu_stats_other_formats">Other formats</string>
+    <string name="azu_stats_top_folders">Biggest folders (tap to open)</string>
+    <string name="azu_stats_top_tags">Most used tags (tap to search)</string>
+    <string name="azu_stats_hours_minutes">%1$d h %2$d min</string>
+    <string name="azu_stats_minutes">%d min</string>
+    <string name="azu_stats_note">Only counts photos and videos you can see in the app (locked, hidden and excluded folders are left out). Uses the date taken, or the file time if there is none. Does not read locations or camera models.</string>
+    <!-- Folder sections -->
+    <string name="azu_sections">Folder sections</string>
+    <string name="azu_sections_none">No sections</string>
+    <string name="azu_sections_type">By type (camera, apps, other)</string>
+    <string name="azu_sections_storage">By storage (phone, SD card)</string>
+    <string name="azu_section_pinned">Pinned &amp; special</string>
+    <string name="azu_section_camera">Camera &amp; screenshots</string>
+    <string name="azu_section_apps">Saved by apps</string>
+    <string name="azu_section_other">Other</string>
+    <string name="azu_section_phone">Phone</string>
+    <string name="azu_section_sd">SD card</string>
+    <string name="azu_section_usb">USB</string>
+    <string name="azu_section_collapse">%1$s, %2$d folders, tap to collapse</string>
+    <string name="azu_section_expand">%1$s, %2$d folders, collapsed, tap to expand</string>
     <string name="azu_read_as_book">Read as a book</string>
     <string name="azu_no_images_in_folder">No images in this folder</string>
     <string name="azu_mode_scroll">Mode: Scroll</string>
@@ -206,4 +240,23 @@
     <string name="azu_tidy_bin_off">The recycle bin is turned off. Tidy up only moves photos to the recycle bin, so please turn on the recycle bin in Settings first.</string>
     <string name="azu_tidy_moved">Moved %d items to the recycle bin</string>
     <string name="azu_tidy_missing">%d items were no longer there (deleted or renamed elsewhere) and were removed from the list</string>
+    <!-- Main screen search (AzuMainSearch): hint words must be words AzuSearch understands -->
+    <string name="azu_main_search_files">Matching files (%d)</string>
+    <string name="azu_main_search_no_files">No matching files</string>
+    <string name="azu_main_search_see_all">See all %d matching files</string>
+    <string name="azu_main_search_no_folders">No folder names match</string>
+    <string name="azu_hint_videos">videos</string>
+    <string name="azu_hint_screenshots">screenshots</string>
+    <string name="azu_hint_favorites">favorites</string>
+    <string name="azu_hint_this_year">today</string>
+    <string name="azu_hint_on_this_day">yesterday</string>
+    <string name="azu_hint_recent_edits">edited</string>
+    <!-- Tags export / import -->
+    <string name="azu_tags_export_import">Export / import</string>
+    <string name="azu_tags_export">Export tags to Downloads</string>
+    <string name="azu_tags_import">Import tags from a file (adds only)</string>
+    <string name="azu_tags_exported">Exported to %s\nMove this file to your new phone and import it there</string>
+    <string name="azu_tags_export_failed">Export failed. Please check free space</string>
+    <string name="azu_tags_imported">Tagged %1$d files; skipped %2$d files that were not found (paths may differ)</string>
+    <string name="azu_tags_import_failed">This is not a tags file exported by Azu Gallery</string>
 </resources>

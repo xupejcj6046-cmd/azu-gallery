@@ -132,7 +132,10 @@ class MediaAdapter(
     var timeFormat = activity.getTimeFormat()
 
     // 阿梓相簿：多選時畫面下方的「分享 N 項」按鈕（挑選照片給別的 App 時不顯示）
-    private val azuShareBar = if (isAGetIntent) null else org.fossify.gallery.azu.AzuSelectionShareBar(activity, recyclerView) { shareMedia() }
+    private val azuShareBar = if (isAGetIntent) null else org.fossify.gallery.azu.AzuSelectionShareBar(
+        activity, recyclerView,
+        onTags = { org.fossify.gallery.azu.AzuTags.showEditDialog(activity, getSelectedPaths()) { finishActMode() } }
+    ) { shareMedia() }
 
     init {
         setupDragListener(true)

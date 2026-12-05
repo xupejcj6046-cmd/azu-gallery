@@ -58,6 +58,133 @@ object AzuTags {
     /** 這張有沒有哪個標籤包含這個詞（word 要先轉小寫） */
     fun anyTagContains(context: Context, path: String, word: String) = tagsOf(context, path).any { it.lowercase().contains(word) }
 
+    /** 有標籤的檔案路徑（給「標籤」虛擬資料夾用） */
+    fun taggedPaths(context: Context): List<String> = synchronized(lock) { map(context).keys.toList() }
+
+    // ---- 匯出／匯入（標籤只存在 App 裡，換手機、重裝前可以先匯出） ----
+
+    private const val EXPORT_FORMAT = "azu-gallery-tags"
+    private const val MAX_IMPORT_BYTES = 20L * 1024 * 1024
+    private const val MAX_IMPORT_FILES = 200_000
+    private const val MAX_IMPORT_TAGS_PER_FILE = 100
+    private const val MAX_TAG_LENGTH = 100
+
+    /** 寫成 JSON：{"format":…, "version":1, "tags":{"路徑":["標籤",…]}}。回傳寫了幾個檔案的標籤 */
+    fun exportTo(context: Context, out: java.io.OutputStream): Int {
+        val snapshot = synchronized(lock) { HashMap(map(context)) }
+        val tags = org.json.JSONObject()
+        snapshot.toSortedMap().forEach { (path, list) -> tags.put(path, org.json.JSONArray(list)) }
+        val root = org.json.JSONObject()
+            .put("format", EXPORT_FORMAT)
+            .put("version", 1)
+            .put("tags", tags)
+        out.write(root.toString(1).toByteArray(Charsets.UTF_8))
+        out.flush()
+        return snapshot.size
+    }
+
+    /**
+     * 讀匯出的 JSON，只加不刪：檔案還在的把標籤加上去，找不到的檔案略過。
+     * 回傳 (加了幾個檔案, 略過幾個)；格式不對就丟例外。
+     */
+    fun importFrom(context: Context, file: File): Pair<Int, Int> {
+        require(file.length() in 1..MAX_IMPORT_BYTES)
+        val root = org.json.JSONObject(file.readText(Charsets.UTF_8))
+        require(root.optString("format") == EXPORT_FORMAT)
+        val tags = root.getJSONObject("tags")
+        var skipped = 0
+        val entries = LinkedHashMap<String, List<String>>()
+        val keys = tags.keys()
+        while (keys.hasNext()) {
+            val path = keys.next()
+            val array = tags.optJSONArray(path) ?: continue
+            val list = (0 until minOf(array.length(), MAX_IMPORT_TAGS_PER_FILE)).map { array.optString(it).take(MAX_TAG_LENGTH) }
+                .flatMap { parseInput(it) }   // 跟手打一樣的規則（不能有空白、拿掉開頭的 #）
+            if (list.isEmpty()) continue
+            // 只收一般的絕對路徑、而且檔案現在還在（換手機後路徑對不上的就略過）
+            if (!path.startsWith("/") || "/../" in "$path/" || entries.size >= MAX_IMPORT_FILES || !File(path).isFile) {
+                skipped++
+                continue
+            }
+            entries[path] = list
+        }
+        // 一次寫進去（一個一個加的話，每加一個都要把全部標籤掃一遍、存一次，幾千張會很慢）
+        addEach(context, entries)
+        return entries.size to skipped
+    }
+
+    /** 匯出到「下載」資料夾，回傳給使用者看的位置；失敗回傳 null */
+    private fun exportToDownloads(context: Context): String? {
+        val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US).format(java.util.Date())
+        val name = "azu-tags-$stamp.json"
+        return try {
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                val values = android.content.ContentValues().apply {
+                    put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, name)
+                    put(android.provider.MediaStore.MediaColumns.MIME_TYPE, "application/json")
+                    put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, android.os.Environment.DIRECTORY_DOWNLOADS)
+                }
+                val resolver = context.contentResolver
+                val uri = resolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return null
+                try {
+                    resolver.openOutputStream(uri)?.use { exportTo(context, it) } ?: throw java.io.IOException()
+                } catch (e: Exception) {
+                    resolver.delete(uri, null, null)
+                    throw e
+                }
+            } else {
+                val dir = android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS)
+                dir.mkdirs()
+                File(dir, name).outputStream().use { exportTo(context, it) }
+            }
+            "${android.os.Environment.DIRECTORY_DOWNLOADS}/$name"
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    private fun showExportImport(activity: Activity, onImported: () -> Unit) {
+        val items = arrayOf(activity.getString(R.string.azu_tags_export), activity.getString(R.string.azu_tags_import))
+        activity.getAlertDialogBuilder()
+            .setTitle(R.string.azu_tags_export_import)
+            .setItems(items) { _, which ->
+                if (which == 0) {
+                    ensureBackgroundThread {
+                        val where = if (isEmpty(activity)) null else exportToDownloads(activity)
+                        activity.runOnUiThread {
+                            when {
+                                isEmpty(activity) -> activity.toast(R.string.azu_tags_browse_empty)
+                                where == null -> activity.toast(R.string.azu_tags_export_failed)
+                                else -> activity.toast(activity.getString(R.string.azu_tags_exported, where), android.widget.Toast.LENGTH_LONG)
+                            }
+                        }
+                    }
+                } else {
+                    val base = activity as? org.fossify.commons.activities.BaseSimpleActivity ?: return@setItems
+                    val start = android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS).absolutePath
+                    org.fossify.commons.dialogs.FilePickerDialog(base, start, pickFile = true) { path ->
+                        ensureBackgroundThread {
+                            val result = try {
+                                importFrom(activity, File(path))
+                            } catch (e: Exception) {
+                                null
+                            }
+                            activity.runOnUiThread {
+                                if (result == null) {
+                                    activity.toast(R.string.azu_tags_import_failed)
+                                } else {
+                                    activity.toast(activity.getString(R.string.azu_tags_imported, result.first, result.second), android.widget.Toast.LENGTH_LONG)
+                                    onImported()
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .setNegativeButton(org.fossify.commons.R.string.cancel, null)
+            .show()
+    }
+
     /** 所有標籤和各有幾個檔案（只算檔案還在的），照名稱排 */
     fun allTags(context: Context): List<Pair<String, Int>> {
         val snapshot = synchronized(lock) { HashMap(map(context)) }
@@ -79,14 +206,20 @@ object AzuTags {
             .distinctBy { it.lowercase() }
 
     /** 幫這些檔案加上／拿掉標籤 */
-    fun apply(context: Context, paths: List<String>, add: Collection<String>, remove: Collection<String>) = synchronized(lock) {
+    fun apply(context: Context, paths: List<String>, add: Collection<String>, remove: Collection<String>) =
+        change(context, paths.associateWith { add }, remove)
+
+    /** 匯入用：每個檔案加各自的標籤，整批只掃一次、存一次 */
+    private fun addEach(context: Context, entries: Map<String, Collection<String>>) = change(context, entries, emptyList())
+
+    private fun change(context: Context, adds: Map<String, Collection<String>>, remove: Collection<String>) = synchronized(lock) {
         val map = map(context)
         val editor = prefs(context).edit()
         // 已經有同名（不分大小寫）的標籤就用原本的寫法
         val existing = HashMap<String, String>()
         map.values.forEach { tags -> tags.forEach { existing.putIfAbsent(it.lowercase(), it) } }
         val removeKeys = remove.map { it.lowercase() }.toSet()
-        paths.forEach { path ->
+        adds.forEach { (path, add) ->
             val tags = map[path].orEmpty().filter { it.lowercase() !in removeKeys }.toMutableList()
             add.forEach { raw ->
                 val tag = existing.getOrPut(raw.lowercase()) { raw }
@@ -140,8 +273,12 @@ object AzuTags {
     fun showEditDialog(activity: Activity, paths: List<String>, onDone: () -> Unit = {}) {
         if (paths.isEmpty()) return
         ensureBackgroundThread {
-            val all = allTags(activity)
             val perPath = paths.map { tagsOf(activity, it).map { tag -> tag.lowercase() }.toSet() }
+            // 學 Aves：這幾張已經有的標籤排最上面，其他照常用程度（張數多的）排
+            val all = allTags(activity).sortedWith(
+                compareByDescending<Pair<String, Int>> { (tag, _) -> perPath.count { tag.lowercase() in it } }
+                    .thenByDescending { it.second }
+            )
             activity.runOnUiThread {
                 if (activity.isDestroyed || activity.isFinishing) return@runOnUiThread
                 val pad = dp(activity, 24)
@@ -242,6 +379,10 @@ object AzuTags {
                 val scroll = ScrollView(activity).apply { addView(column) }
                 activity.getAlertDialogBuilder()
                     .setPositiveButton(org.fossify.commons.R.string.ok, null)
+                    // 標籤只存在 App 裡：換手機、重裝前可以先匯出
+                    .setNeutralButton(R.string.azu_tags_export_import) { _, _ ->
+                        showExportImport(activity) { showBrowseDialog(activity) }
+                    }
                     .apply {
                         activity.setupDialogStuff(scroll, this, titleText = activity.getString(R.string.azu_tags)) { dialog = it }
                     }

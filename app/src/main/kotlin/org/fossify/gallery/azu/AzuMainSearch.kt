@@ -1,0 +1,238 @@
+package org.fossify.gallery.azu
+
+import android.app.Activity
+import android.content.Intent
+import android.graphics.drawable.GradientDrawable
+import android.os.Handler
+import android.os.Looper
+import android.util.TypedValue
+import android.view.View
+import android.view.ViewGroup
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.TextView
+import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.RecyclerView
+import com.bumptech.glide.Glide
+import com.bumptech.glide.load.engine.DiskCacheStrategy
+import com.bumptech.glide.signature.ObjectKey
+import org.fossify.commons.extensions.beGone
+import org.fossify.commons.extensions.beVisible
+import org.fossify.commons.extensions.beVisibleIf
+import org.fossify.commons.extensions.getProperPrimaryColor
+import org.fossify.commons.extensions.getProperTextColor
+import org.fossify.commons.helpers.ensureBackgroundThread
+import org.fossify.gallery.R
+import org.fossify.gallery.activities.ViewPagerActivity
+import org.fossify.gallery.extensions.getCachedMedia
+import org.fossify.gallery.helpers.PATH
+import org.fossify.gallery.helpers.SHOW_ALL
+import org.fossify.gallery.models.Medium
+import java.util.concurrent.atomic.AtomicInteger
+
+/**
+ * Azu 相簿：主畫面搜尋框不用再按「搜尋所有檔案」——打字時資料夾清單上面直接列出符合的檔案（前 30 個），
+ * 搜尋框空白時列出常用條件（影片、截圖、最愛…、常用標籤），點一下就填進去（學 Aves 搜尋框空白時的小卡）。
+ *
+ * 搜尋規則跟「搜尋所有檔案」一樣（AzuSearch），上鎖的資料夾不列（getCachedMedia 本來就排除）。
+ * 只讀資料庫裡已經有的清單，不重新掃描檔案；打字停 250 毫秒才搜，在背景跑，只顯示最後一次的結果。
+ */
+class AzuMainSearch(
+    private val activity: Activity,
+    private val holder: View,
+    private val hints: LinearLayout,
+    private val hintsScroll: View,
+    private val label: TextView,
+    private val strip: RecyclerView,
+    private val setQuery: (String) -> Unit,
+    private val onCount: (Int) -> Unit,
+) {
+    private val handler = Handler(Looper.getMainLooper())
+    private val seq = AtomicInteger()
+    @Volatile
+    private var allMedia: List<Medium>? = null
+    private var loading = false
+    private var pendingText = ""
+    private var open = false
+    private val adapter = StripAdapter()
+
+    init {
+        strip.layoutManager = LinearLayoutManager(activity, LinearLayoutManager.HORIZONTAL, false)
+        strip.adapter = adapter
+        label.setTextColor(activity.getProperTextColor())
+    }
+
+    /** 搜尋框打開了（空白）：顯示常用條件，順便在背景載入所有檔案 */
+    fun onOpened() {
+        open = true
+        allMedia = null
+        load()
+        showHints()
+        onTextChanged("")
+    }
+
+    fun onClosed() {
+        open = false
+        seq.incrementAndGet()
+        handler.removeCallbacksAndMessages(null)
+        holder.beGone()
+        adapter.submit(emptyList())
+        allMedia = null
+    }
+
+    fun onTextChanged(text: String) {
+        if (!open && text.isEmpty()) return
+        open = true
+        pendingText = text
+        handler.removeCallbacksAndMessages(null)
+        if (text.isBlank()) {
+            seq.incrementAndGet()
+            adapter.submit(emptyList())
+            label.beGone()
+            strip.beGone()
+            hintsScroll.beVisible()
+            holder.beVisible()
+            onCount(0)
+            return
+        }
+        hintsScroll.beGone()
+        handler.postDelayed({ search(text) }, 250)
+    }
+
+    private fun load() {
+        if (loading || allMedia != null) return
+        loading = true
+        activity.applicationContext.getCachedMedia("") { items ->
+            allMedia = items.filterIsInstance<Medium>()
+            loading = false
+            activity.runOnUiThread {
+                if (open && pendingText.isNotBlank()) search(pendingText)
+            }
+        }
+    }
+
+    private fun search(text: String) {
+        val media = allMedia
+        if (media == null) {
+            load()
+            return
+        }
+        val mySeq = seq.incrementAndGet()
+        val app = activity.applicationContext
+        ensureBackgroundThread {
+            val found = try {
+                val query = AzuSearch.parse(app, text)
+                media.filter { AzuSearch.matches(query, it, includeFolder = true) }
+                    .sortedBy { !it.name.startsWith(text, true) }
+            } catch (e: Exception) {
+                emptyList()
+            }
+            activity.runOnUiThread {
+                if (mySeq != seq.get() || !open || activity.isFinishing) return@runOnUiThread
+                adapter.submit(found.take(LIMIT))
+                label.text = if (found.isEmpty()) {
+                    activity.getString(R.string.azu_main_search_no_files)
+                } else {
+                    activity.getString(R.string.azu_main_search_files, found.size)
+                }
+                label.beVisible()
+                strip.beVisibleIf(found.isNotEmpty())
+                holder.beVisible()
+                onCount(found.size)
+            }
+        }
+    }
+
+    private fun showHints() {
+        hints.removeAllViews()
+        val words = arrayListOf(
+            activity.getString(R.string.azu_hint_videos),
+            activity.getString(R.string.azu_hint_screenshots),
+            activity.getString(R.string.azu_hint_favorites),
+            activity.getString(R.string.azu_hint_this_year),
+            activity.getString(R.string.azu_hint_on_this_day),
+            activity.getString(R.string.azu_hint_recent_edits),
+        )
+        val app = activity.applicationContext
+        ensureBackgroundThread {
+            val tags = try {
+                AzuTags.allTags(app).take(8).map { "#${it.first}" }
+            } catch (e: Exception) {
+                emptyList()
+            }
+            activity.runOnUiThread {
+                if (activity.isFinishing) return@runOnUiThread
+                (words + tags).forEach { hints.addView(chip(it)) }
+            }
+        }
+    }
+
+    private fun chip(word: String): TextView {
+        val density = activity.resources.displayMetrics.density
+        val primary = activity.getProperPrimaryColor()
+        return TextView(activity).apply {
+            text = word
+            setTextColor(primary)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            val h = (14 * density).toInt()
+            val v = (8 * density).toInt()
+            setPadding(h, v, h, v)
+            background = GradientDrawable().apply {
+                cornerRadius = 18 * density
+                setStroke((1 * density).toInt().coerceAtLeast(1), primary)
+            }
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                marginEnd = (8 * density).toInt()
+            }
+            setOnClickListener { setQuery(word) }
+        }
+    }
+
+    private fun openFile(path: String) {
+        Intent(activity, ViewPagerActivity::class.java).apply {
+            putExtra(PATH, path)
+            putExtra(SHOW_ALL, false)
+            activity.startActivity(this)
+        }
+    }
+
+    private inner class StripAdapter : RecyclerView.Adapter<StripAdapter.Holder>() {
+        private var items: List<Medium> = emptyList()
+
+        fun submit(list: List<Medium>) {
+            items = list
+            notifyDataSetChanged()
+        }
+
+        inner class Holder(val image: ImageView) : RecyclerView.ViewHolder(image)
+
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder {
+            val density = parent.resources.displayMetrics.density
+            val size = (88 * density).toInt()
+            val image = ImageView(parent.context).apply {
+                layoutParams = RecyclerView.LayoutParams(size, size).apply { marginEnd = (4 * density).toInt() }
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                isFocusable = true
+            }
+            return Holder(image)
+        }
+
+        override fun onBindViewHolder(holder: Holder, position: Int) {
+            val medium = items[position]
+            holder.image.contentDescription = medium.name
+            holder.image.setOnClickListener { openFile(medium.path) }
+            Glide.with(activity)
+                .load(medium.path)
+                .signature(ObjectKey("${medium.path}-${medium.modified}"))
+                .diskCacheStrategy(DiskCacheStrategy.RESOURCE)
+                .centerCrop()
+                .into(holder.image)
+        }
+
+        override fun getItemCount() = items.size
+    }
+
+    private companion object {
+        const val LIMIT = 30
+    }
+}

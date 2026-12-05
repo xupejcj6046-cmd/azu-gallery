@@ -28,6 +28,7 @@ class ManageBottomActionsDialog(val activity: BaseSimpleActivity, val callback: 
             manageBottomActionsCopy.isChecked = actions and BOTTOM_ACTION_COPY != 0
             manageBottomActionsMove.isChecked = actions and BOTTOM_ACTION_MOVE != 0
             manageBottomActionsResize.isChecked = actions and BOTTOM_ACTION_RESIZE != 0
+            manageBottomActionsAzuTags.isChecked = actions and BOTTOM_ACTION_AZU_TAGS != 0 // Azu 相簿
         }
 
         activity.getAlertDialogBuilder()
@@ -71,6 +72,8 @@ class ManageBottomActionsDialog(val activity: BaseSimpleActivity, val callback: 
                 result += BOTTOM_ACTION_MOVE
             if (manageBottomActionsResize.isChecked)
                 result += BOTTOM_ACTION_RESIZE
+            if (manageBottomActionsAzuTags.isChecked)
+                result += BOTTOM_ACTION_AZU_TAGS // Azu 相簿
         }
 
         activity.config.visibleBottomActions = result

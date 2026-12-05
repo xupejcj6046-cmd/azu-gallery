@@ -16,6 +16,7 @@ import androidx.recyclerview.widget.RecyclerView
 import org.fossify.commons.extensions.ensureBasePadding
 import org.fossify.commons.extensions.getContrastColor
 import org.fossify.commons.extensions.getProperPrimaryColor
+import org.fossify.commons.extensions.toast
 import org.fossify.gallery.R
 
 /**
@@ -28,10 +29,15 @@ import org.fossify.gallery.R
 class AzuSelectionShareBar(
     private val activity: Activity,
     private val list: View,
+    private val onTags: (() -> Unit)? = null,
     private val onShare: () -> Unit
 ) {
     private var bar: FrameLayout? = null
     private var label: TextView? = null
+
+    /** 阿梓相簿：右邊的「標籤」小鈕（學 Aves 把標籤從「⋮」裡拿出來） */
+    private val tagsButton: android.widget.ImageView?
+        get() = bar?.findViewWithTag(TAGS_BUTTON_TAG)
 
     /**
      * 橫向捲動的格子不能用：格子大小是照清單高度算的，清單底部一加留白，所有縮圖會一起縮小、位置往前擠，
@@ -50,6 +56,10 @@ class AzuSelectionShareBar(
 
         val view = bar ?: create() ?: return
         view.setOnClickListener { onShare() }
+        tagsButton?.apply {
+            visibility = if (onTags != null) View.VISIBLE else View.GONE
+            setOnClickListener { onTags?.invoke() }
+        }
         label?.text = activity.getString(R.string.azu_share_selected, count)
         view.contentDescription = label?.text
         if (view.visibility != View.VISIBLE) {
@@ -101,6 +111,15 @@ class AzuSelectionShareBar(
             isFocusable = true
             visibility = View.GONE
             addView(text, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(BAR_HEIGHT_DP), Gravity.CENTER_HORIZONTAL or Gravity.TOP))
+            val borderless = TypedValue().also { activity.theme.resolveAttribute(android.R.attr.selectableItemBackgroundBorderless, it, true) }
+            addView(android.widget.ImageView(activity).apply {
+                tag = TAGS_BUTTON_TAG
+                setImageResource(R.drawable.ic_azu_tag_vector)
+                scaleType = android.widget.ImageView.ScaleType.CENTER
+                contentDescription = activity.getString(R.string.azu_tags)
+                if (borderless.resourceId != 0) background = ContextCompat.getDrawable(activity, borderless.resourceId)
+                setOnLongClickListener { activity.toast(R.string.azu_tags); true }
+            }, FrameLayout.LayoutParams(dp(BAR_HEIGHT_DP), dp(BAR_HEIGHT_DP), Gravity.END or Gravity.TOP))
         }
 
         // 底下墊的高度跟清單一樣（導覽列或鍵盤，取高的那個），鍵盤彈出時整條跟著往上移
@@ -124,6 +143,7 @@ class AzuSelectionShareBar(
             val icon = ContextCompat.getDrawable(activity, org.fossify.commons.R.drawable.ic_share_vector)?.mutate()?.apply { setTint(fg) }
             setCompoundDrawablesRelativeWithIntrinsicBounds(icon, null, null, null)
         }
+        tagsButton?.setColorFilter(fg)
     }
 
     private fun applyInsets(view: View, insets: WindowInsetsCompat?) {
@@ -166,5 +186,6 @@ class AzuSelectionShareBar(
 
     private companion object {
         const val BAR_HEIGHT_DP = 56
+        const val TAGS_BUTTON_TAG = "azu_tags_button"
     }
 }

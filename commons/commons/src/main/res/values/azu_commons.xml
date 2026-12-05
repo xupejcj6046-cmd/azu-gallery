@@ -10,4 +10,22 @@
     <string name="azu_about_check_update">Check for updates</string>
     <string name="azu_about_whats_new">What’s new in this version</string>
     <string name="azu_about_report_problem">Report a problem</string>
+    <!-- 批量改名：插入欄位、預覽 -->
+    <string name="azu_rename_pattern_help" formatted="false">%Y year, %M month, %D day, %h hour, %m minute, %s second (date taken, or file time if missing)\n%i counter, %n original name, %f folder, %x width x height, %t tags</string>
+    <string name="azu_rename_field_date">Date</string>
+    <string name="azu_rename_field_name">Original name</string>
+    <string name="azu_rename_field_number">Counter</string>
+    <string name="azu_rename_field_folder">Folder</string>
+    <string name="azu_rename_field_size">Width x height</string>
+    <string name="azu_rename_field_tags">Tags</string>
+    <string name="azu_rename_insert_field">Insert %s</string>
+    <string name="azu_rename_preview">Preview</string>
+    <string name="azu_rename_more">…and %d more</string>
+    <string name="azu_rename_same">(unchanged)</string>
+    <string name="azu_rename_skip_taken">(a file with this name exists, skipped)</string>
+    <string name="azu_rename_skip_unreadable">(cannot work out a name, skipped)</string>
+    <string name="azu_rename_too_long">(name too long, skipped)</string>
+    <string name="azu_rename_need_name">Type a name pattern, or tap a field below</string>
+    <string name="azu_rename_need_text">Type the text to add</string>
+    <string name="azu_rename_bad_chars">Names cannot contain / \\ : * ? \" &lt; &gt; | or `</string>
 </resources>

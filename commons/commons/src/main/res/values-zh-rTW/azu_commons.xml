@@ -3,4 +3,22 @@
     <string name="azu_about_check_update">檢查新版本</string>
     <string name="azu_about_whats_new">這版更新了什麼</string>
     <string name="azu_about_report_problem">回報問題</string>
+    <!-- 批量改名：插入欄位、預覽 -->
+    <string name="azu_rename_pattern_help" formatted="false">%Y 年、%M 月、%D 日、%h 時、%m 分、%s 秒（拍攝時間，沒有就用檔案時間）\n%i 流水號、%n 原檔名、%f 資料夾名稱、%x 寬x高、%t 標籤</string>
+    <string name="azu_rename_field_date">日期</string>
+    <string name="azu_rename_field_name">原檔名</string>
+    <string name="azu_rename_field_number">流水號</string>
+    <string name="azu_rename_field_folder">資料夾</string>
+    <string name="azu_rename_field_size">寬x高</string>
+    <string name="azu_rename_field_tags">標籤</string>
+    <string name="azu_rename_insert_field">插入「%s」</string>
+    <string name="azu_rename_preview">預覽</string>
+    <string name="azu_rename_more">…還有 %d 個</string>
+    <string name="azu_rename_same">（不變）</string>
+    <string name="azu_rename_skip_taken">（已經有同名的檔案，這張不改）</string>
+    <string name="azu_rename_skip_unreadable">（算不出新檔名，這張不改）</string>
+    <string name="azu_rename_too_long">（檔名太長，這張不改）</string>
+    <string name="azu_rename_need_name">請輸入檔名格式，或點下面的欄位</string>
+    <string name="azu_rename_need_text">請輸入要加的字</string>
+    <string name="azu_rename_bad_chars">檔名不能有 / \\ : * ? \" &lt; &gt; | `</string>
 </resources>

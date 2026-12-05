@@ -380,6 +380,7 @@ open class PhotoVideoActivity : BaseViewerActivity(), ViewPagerFragment.Fragment
             binding.bottomActions.bottomCopy,
             binding.bottomActions.bottomMove,
             binding.bottomActions.bottomResize,
+            binding.bottomActions.bottomAzuTags, // Azu 相簿：從別的 App 打開的單張不給標籤
         ).forEach {
             it.beGone()
         }

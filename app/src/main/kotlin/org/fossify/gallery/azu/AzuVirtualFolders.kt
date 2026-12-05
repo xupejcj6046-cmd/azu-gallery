@@ -21,6 +21,9 @@ object AzuVirtualFolders {
     const val RECENT_EDITS = "azu_recent_edits"
     const val ON_THIS_DAY = "azu_on_this_day"
 
+    /** 標籤：有標籤的照片都算在這格；點下去不是看照片，是列出每個標籤（見 MainActivity.itemClicked） */
+    const val TAGS = "azu_tags"
+
     /** 看圖頁要知道是從哪個虛擬資料夾點進來的（左右滑才會照同一個清單） */
     const val EXTRA_DIRECTORY = "azu_virtual_directory"
 
@@ -30,12 +33,14 @@ object AzuVirtualFolders {
     private const val SETTINGS = "azu_settings"
     private const val SHOW_ON_THIS_DAY = "show_on_this_day"
     private const val PINNED_ONCE = "virtual_folders_pinned"
+    private const val TAGS_PINNED_ONCE = "tags_folder_pinned"
 
-    fun isVirtual(path: String?) = path == RECENT_EDITS || path == ON_THIS_DAY
+    fun isVirtual(path: String?) = path == RECENT_EDITS || path == ON_THIS_DAY || path == TAGS
 
     fun name(context: Context, path: String): String? = when (path) {
         RECENT_EDITS -> context.getString(R.string.azu_recent_edits)
         ON_THIS_DAY -> context.getString(R.string.azu_on_this_day)
+        TAGS -> context.getString(R.string.azu_tags)
         else -> null
     }
 
@@ -49,15 +54,22 @@ object AzuVirtualFolders {
     /** 第一次有這兩個資料夾時，跟「我的最愛」一樣釘在最上面（之後使用者可以自己取消釘選） */
     fun pinOnce(context: Context) {
         val prefs = context.applicationContext.getSharedPreferences(SETTINGS, Context.MODE_PRIVATE)
-        if (prefs.getBoolean(PINNED_ONCE, false)) return
-        context.config.addPinnedFolders(hashSetOf(RECENT_EDITS, ON_THIS_DAY))
-        prefs.edit().putBoolean(PINNED_ONCE, true).apply()
+        if (!prefs.getBoolean(PINNED_ONCE, false)) {
+            context.config.addPinnedFolders(hashSetOf(RECENT_EDITS, ON_THIS_DAY))
+            prefs.edit().putBoolean(PINNED_ONCE, true).apply()
+        }
+        // 「標籤」是 12/05 才加的，舊使用者另外釘一次
+        if (!prefs.getBoolean(TAGS_PINNED_ONCE, false)) {
+            context.config.addPinnedFolders(hashSetOf(TAGS))
+            prefs.edit().putBoolean(TAGS_PINNED_ONCE, true).apply()
+        }
     }
 
     /** 虛擬資料夾裡的檔案（給 MediaFetcher 用；還要再經過一般的類型篩選） */
     fun files(context: Context, path: String): ArrayList<File> = when (path) {
         RECENT_EDITS -> ArrayList(recentEdits(context).map { File(it.first) })
         ON_THIS_DAY -> if (showOnThisDay(context)) ArrayList(onThisDay(context).map { File(it) }) else ArrayList()
+        TAGS -> ArrayList(AzuTags.taggedPaths(context).filter { visible(context, it) && File(it).isFile }.map { File(it) })
         else -> ArrayList()
     }
 

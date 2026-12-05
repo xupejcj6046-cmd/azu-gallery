@@ -324,7 +324,9 @@ class ViewPagerActivity : BaseViewerActivity(), ViewPager.OnPageChangeListener, 
                     currentMedium.isFavorite && visibleBottomActions and BOTTOM_ACTION_TOGGLE_FAVORITE == 0 && !currentMedium.getIsInRecycleBin()
 
                 findItem(R.id.menu_restore_file).isVisible = currentMedium.path.startsWith(recycleBinPath)
-                findItem(R.id.menu_azu_tags).isVisible = !currentMedium.getIsInRecycleBin() // Azu 相簿
+                // Azu 相簿：下排已經有標籤鈕就不用在「⋮」裡再放一次
+                findItem(R.id.menu_azu_tags).isVisible = !currentMedium.getIsInRecycleBin() &&
+                    visibleBottomActions and org.fossify.gallery.helpers.BOTTOM_ACTION_AZU_TAGS == 0
                 // Azu 相簿：動態相片多一顆「播放」。還沒查過的先不顯示，背景查完再更新一次
                 val motionPath = currentMedium.path
                 val isMotion = org.fossify.gallery.azu.AzuMotionPhoto.known(motionPath)
@@ -1020,6 +1022,15 @@ class ViewPagerActivity : BaseViewerActivity(), ViewPager.OnPageChangeListener, 
         binding.bottomActions.bottomFavorite.setOnLongClickListener { toast(R.string.toggle_favorite); true }
         binding.bottomActions.bottomFavorite.setOnClickListener {
             toggleFavorite()
+        }
+
+        // Azu 相簿：標籤
+        binding.bottomActions.bottomAzuTags.beVisibleIf(
+            visibleBottomActions and org.fossify.gallery.helpers.BOTTOM_ACTION_AZU_TAGS != 0 && currentMedium?.getIsInRecycleBin() == false
+        )
+        binding.bottomActions.bottomAzuTags.setOnLongClickListener { toast(R.string.azu_tags); true }
+        binding.bottomActions.bottomAzuTags.setOnClickListener {
+            org.fossify.gallery.azu.AzuTags.showEditDialog(this, listOf(getCurrentPath()))
         }
 
         binding.bottomActions.bottomEdit.beVisibleIf(visibleBottomActions and BOTTOM_ACTION_EDIT != 0 && currentMedium?.isSVG() == false)

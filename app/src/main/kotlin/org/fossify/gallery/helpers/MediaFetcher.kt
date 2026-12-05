@@ -313,7 +313,7 @@ class MediaFetcher(val context: Context) {
         val files = when (folder) {
             FAVORITES -> favoritePaths.filter { showHidden || !it.contains("/.") }.map { File(it) }.toMutableList() as ArrayList<File>
             RECYCLE_BIN -> deletedMedia.map { File(it.path) }.toMutableList() as ArrayList<File>
-            AzuVirtualFolders.RECENT_EDITS, AzuVirtualFolders.ON_THIS_DAY -> AzuVirtualFolders.files(context, folder) // Azu 相簿
+            AzuVirtualFolders.RECENT_EDITS, AzuVirtualFolders.ON_THIS_DAY, AzuVirtualFolders.TAGS -> AzuVirtualFolders.files(context, folder) // Azu 相簿
             else -> File(folder).listFiles()?.toMutableList() ?: return media
         }
 

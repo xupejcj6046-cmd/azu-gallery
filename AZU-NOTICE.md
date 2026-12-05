@@ -92,6 +92,11 @@
 | `azu/AzuQuickEdit.kt`（新增）、`activities/EditActivity.kt`、`menu/menu_editor.xml` | 編輯器「傳送」鍵：另存一張（原圖不動、日期照抄）、不跳存檔選項和另存對話框，存好直接跳分享選單；編輯器的分享也照設定去掉位置（走 `azu/AzuShareClean.kt`）；記住上次用的工具（只存在這台手機） |
 
 | `fragments/PhotoFragment.kt`、`fragments/ViewPagerFragment.kt`、`layout/activity_medium.xml`、`views/AzuViewPager.kt`（新增） | 看圖手勢：雙擊放大到剛好塞進畫面的 2.5 倍（長截圖改成填滿寬度）；最大倍率依照片大小算；中高密度螢幕放大後的分塊圖跟螢幕一樣清楚；兩根手指碰過的那次手勢不換張；往下滑關閉每次按下重新判斷 |
+| `commons/` 的 `dialogs/RenameDialog.kt`、`views/RenamePatternTab.kt`、`views/RenameSimpleTab.kt`、`adapters/RenameAdapter.kt`、`interfaces/RenameTab.kt`、`helpers/AzuRenameHooks.kt`（新增）、`layout/dialog_rename.xml`；`App.kt` | 一次改多個檔名：下面即時預覽前 20 個（不變、略過、太長都標出來），一排按鈕插入日期、原檔名、流水號、資料夾、寬x高、標籤；格式錯誤時「確定」變淡按不了；改好的檔案標籤、我的最愛跟著走 |
+| `azu/AzuMainSearch.kt`（新增）、`activities/MainActivity.kt`、`layout/activity_main.xml` | 主畫面搜尋框直接列出符合的檔案（前 30 個）和「看全部」；空白時列常用條件和常用標籤；修掉搜尋資料夾找不到後來才出現的資料夾 |
+| `azu/AzuFolderSections.kt`（新增）、`adapters/DirectoryAdapter.kt`、`activities/MainActivity.kt`、`menu/menu_main.xml` | 主畫面「⋮」→「資料夾分區」：不分（預設）／照類型（釘選與特殊、相機與截圖、App 存的、其他）／照儲存位置；標題點一下收合；搜尋、拖曳排序時不分區 |
+| `layout/bottom_actions.xml`、`dialogs/ManageBottomActionsDialog.kt`、`azu/AzuSelectionShareBar.kt`、`azu/AzuVirtualFolders.kt`、`azu/AzuTags.kt`、`helpers/MediaFetcher.kt`、`drawable/ic_azu_tag_vector.xml`（新增，Material Icons，Apache-2.0） | 標籤拿出來：看圖頁下排「標籤」鈕、多選時分享條旁的標籤鈕、資料夾清單的「標籤」虛擬資料夾（點進去列出每個標籤）；標籤匯出成 JSON 到「下載」、從檔案匯入（只加不刪） |
+| `azu/AzuStatsActivity.kt`（新增）、`foss/AndroidManifest.xml`、`menu/menu_main.xml` | 主畫面「⋮」→「統計」：總數、佔用空間、影片長度、每年幾張、檔案格式、照片最多的資料夾、常用標籤；上鎖、隱藏、排除的資料夾不算 |
 | `.github/dependabot.yml`（刪除） | 避免自動開一堆更新請求 |
 | `commons/` 的 `views/MyRecyclerView.kt`；`azu/AzuSelectionShareBar.kt`、`res/values*/azu_multiselect.xml`（新增）、`adapters/MediaAdapter.kt` | 拖曳多選：手指停在上下緣也一路選、拖出清單外照樣捲、感應區扣掉留白、不被下拉重新整理搶走；多選時畫面下方「分享 N 項」按鈕 |
 

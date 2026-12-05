@@ -9,6 +9,8 @@ import org.fossify.commons.R
 import org.fossify.commons.activities.BaseSimpleActivity
 import org.fossify.commons.databinding.TabRenameSimpleBinding
 import org.fossify.commons.extensions.*
+import org.fossify.commons.helpers.AzuRenameHooks
+import org.fossify.commons.interfaces.AzuRenamePreview
 import org.fossify.commons.interfaces.RenameTab
 import org.fossify.commons.models.Android30RenameFormat
 import org.fossify.commons.models.FileDirItem
@@ -31,6 +33,42 @@ class RenameSimpleTab(context: Context, attrs: AttributeSet) : RelativeLayout(co
     override fun initTab(activity: BaseSimpleActivity, paths: ArrayList<String>) {
         this.activity = activity
         this.paths = paths
+    }
+
+    override fun azuWatch(onChanged: () -> Unit) {
+        binding.renameSimpleValue.onTextChangeListener { onChanged() }
+        binding.renameSimpleRadioGroup.setOnCheckedChangeListener { _, _ -> onChanged() }
+    }
+
+    // Azu 相簿：跟下面真的改名同一套規則（新名字已經有檔案、或是同一批別張原本的名字 → 這張不改）
+    override fun azuPreviewTask(useMediaFileExtension: Boolean, limit: Int): (() -> AzuRenamePreview)? {
+        val valueToAdd = binding.renameSimpleValue.text.toString()
+        val append = binding.renameSimpleRadioGroup.checkedRadioButtonId == binding.renameSimpleRadioAppend.id
+        val all = ArrayList(paths)
+        return task@{
+            if (valueToAdd.isEmpty()) return@task AzuRenamePreview(emptyList(), all.size, R.string.azu_rename_need_text)
+            if (!valueToAdd.isAValidFilename()) return@task AzuRenamePreview(emptyList(), all.size, R.string.azu_rename_bad_chars)
+            val oldPaths = all.mapTo(HashSet()) { it.lowercase() }
+            val rows = all.take(limit).map { path ->
+                val fullName = path.getFilenameFromPath()
+                val newName = azuSimpleName(fullName, append, valueToAdd)
+                val newPath = "${path.getParentPath()}/$newName"
+                when {
+                    context.getDoesFilePathExist(newPath) || newPath.lowercase() in oldPaths ->
+                        AzuRenamePreview.Row(fullName, null, R.string.azu_rename_skip_taken)
+                    newName.toByteArray().size > 255 -> AzuRenamePreview.Row(fullName, null, R.string.azu_rename_too_long)
+                    else -> AzuRenamePreview.Row(fullName, newName)
+                }
+            }
+            AzuRenamePreview(rows, all.size)
+        }
+    }
+
+    private fun azuSimpleName(fullName: String, append: Boolean, valueToAdd: String): String {
+        val dotAt = fullName.lastIndexOf(".").let { if (it == -1) fullName.length else it }
+        val name = fullName.substring(0, dotAt)
+        val extension = if (fullName.contains(".")) ".${fullName.getFilenameExtension()}" else ""
+        return if (append) "$name$valueToAdd$extension" else "$valueToAdd$fullName"
     }
 
     override fun dialogConfirmed(useMediaFileExtension: Boolean, callback: (success: Boolean) -> Unit) {
@@ -102,6 +140,7 @@ class RenameSimpleTab(context: Context, attrs: AttributeSet) : RelativeLayout(co
 
                     activity?.renameFile(path, newPath, true) { success, android30Format ->
                         if (success) {
+                            AzuRenameHooks.renamed(context, path, newPath)
                             pathsCnt--
                             if (pathsCnt == 0) {
                                 callback(true)
@@ -172,6 +211,7 @@ class RenameSimpleTab(context: Context, attrs: AttributeSet) : RelativeLayout(co
                                     activity.contentResolver.delete(uri, null)
                                     activity.updateInMediaStore(path, newPath)
                                     activity.scanPathsRecursively(arrayListOf(newPath))
+                                    AzuRenameHooks.renamed(context, path, newPath)
                                 }
                             }
 
@@ -179,7 +219,9 @@ class RenameSimpleTab(context: Context, attrs: AttributeSet) : RelativeLayout(co
                                 val values = ContentValues().apply {
                                     put(MediaStore.Images.Media.DISPLAY_NAME, newName)
                                 }
-                                context.contentResolver.update(uri, values, null, null)
+                                if (context.contentResolver.update(uri, values, null, null) > 0) {
+                                    AzuRenameHooks.renamed(context, path, "${path.getParentPath()}/$newName")
+                                }
                             }
 
                             Android30RenameFormat.NONE -> {

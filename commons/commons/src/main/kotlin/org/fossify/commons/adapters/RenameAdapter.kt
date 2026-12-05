@@ -17,8 +17,17 @@ class RenameAdapter(val activity: BaseSimpleActivity, val paths: ArrayList<Strin
         container.addView(view)
         tabs.put(position, view as RenameTab)
         (view as RenameTab).initTab(activity, paths)
+        azuOnChanged?.let { onChanged ->
+            view.azuWatch(onChanged)
+            onChanged()
+        }
         return view
     }
+
+    /** Azu 相簿：分頁的輸入一改就通知對話框更新預覽 */
+    var azuOnChanged: (() -> Unit)? = null
+
+    fun azuTab(position: Int): RenameTab? = tabs[position]
 
     override fun destroyItem(container: ViewGroup, position: Int, item: Any) {
         tabs.remove(position)

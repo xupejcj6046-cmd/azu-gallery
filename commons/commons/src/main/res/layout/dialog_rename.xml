@@ -32,5 +32,48 @@
             android:layout_height="wrap_content"
             android:layout_below="@+id/dialog_tab_layout" />
 
+        <!-- Azu 相簿：「格式」分頁的插入欄位按鈕、兩個分頁共用的預覽 -->
+        <HorizontalScrollView
+            android:id="@+id/rename_azu_fields_scroll"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_below="@+id/dialog_tab_view_pager"
+            android:scrollbars="none"
+            android:visibility="gone">
+
+            <LinearLayout
+                android:id="@+id/rename_azu_fields"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal"
+                android:paddingStart="@dimen/activity_margin"
+                android:paddingEnd="@dimen/activity_margin" />
+
+        </HorizontalScrollView>
+
+        <org.fossify.commons.views.MyTextView
+            android:id="@+id/rename_azu_preview_label"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_below="@+id/rename_azu_fields_scroll"
+            android:paddingStart="@dimen/activity_margin"
+            android:paddingTop="@dimen/activity_margin"
+            android:paddingEnd="@dimen/activity_margin"
+            android:text="@string/azu_rename_preview"
+            android:textSize="@dimen/bigger_text_size"
+            android:textStyle="bold" />
+
+        <org.fossify.commons.views.MyTextView
+            android:id="@+id/rename_azu_preview"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_below="@+id/rename_azu_preview_label"
+            android:lineSpacingExtra="2dp"
+            android:paddingStart="@dimen/activity_margin"
+            android:paddingTop="@dimen/small_margin"
+            android:paddingEnd="@dimen/activity_margin"
+            android:paddingBottom="@dimen/activity_margin"
+            android:textSize="@dimen/normal_text_size" />
+
     </RelativeLayout>
 </org.fossify.commons.views.MyScrollView>

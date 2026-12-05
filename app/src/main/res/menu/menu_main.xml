@@ -68,6 +68,11 @@
         android:icon="@drawable/ic_column_count_vector"
         android:title="@string/column_count"
         app:showAsAction="ifRoom" />
+    <!-- Azu 相簿：資料夾分區（不分／照類型／照儲存位置） -->
+    <item
+        android:id="@+id/azu_sections"
+        android:title="@string/azu_sections"
+        app:showAsAction="never" />
     <!-- Azu 相簿：打開 zip／cbz 漫畫檔 -->
     <item
         android:id="@+id/azu_open_book"
@@ -77,6 +82,11 @@
     <item
         android:id="@+id/azu_tidy"
         android:title="@string/azu_tidy"
+        app:showAsAction="never" />
+    <!-- Azu 相簿：統計 -->
+    <item
+        android:id="@+id/azu_stats"
+        android:title="@string/azu_stats"
         app:showAsAction="never" />
     <!-- Azu 相簿：所有標籤 -->
     <item

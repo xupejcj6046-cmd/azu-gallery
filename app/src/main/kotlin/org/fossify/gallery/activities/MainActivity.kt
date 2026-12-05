@@ -228,6 +228,30 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
     private var mStoredStyleString = ""
     private val binding by viewBinding(ActivityMainBinding::inflate)
 
+    // Azu 相簿：搜尋框打字時直接列出符合的檔案、空白時列出常用條件
+    private val azuMainSearch by lazy {
+        org.fossify.gallery.azu.AzuMainSearch(
+            activity = this,
+            holder = binding.azuSearchExtra,
+            hints = binding.azuSearchHints,
+            hintsScroll = binding.azuSearchHintsScroll,
+            label = binding.azuSearchFilesLabel,
+            strip = binding.azuSearchFiles,
+            setQuery = { word ->
+                binding.mainMenu.binding.topToolbarSearch.setText(word)
+                binding.mainMenu.binding.topToolbarSearch.setSelection(word.length)
+            },
+            onCount = { count ->
+                binding.directoriesSwitchSearching.text = if (count > 0) {
+                    getString(R.string.azu_main_search_see_all, count)
+                } else {
+                    getString(R.string.switch_to_file_search)
+                }
+                binding.directoriesSwitchSearching.beVisibleIf(binding.mainMenu.getCurrentQuery().isNotEmpty() && count > 0)
+            }
+        )
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(binding.root)
@@ -521,14 +545,22 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
         binding.mainMenu.onSearchOpenListener = {
             if (config.searchAllFilesByDefault) {
                 launchSearchActivity()
+            } else {
+                azuMainSearch.onOpened()
             }
+        }
+
+        binding.mainMenu.onSearchClosedListener = {
+            azuMainSearch.onClosed()
         }
 
         binding.mainMenu.onSearchTextChangedListener = { text ->
             setupAdapter(mDirsIgnoringSearch, text)
             binding.directoriesRefreshLayout.isEnabled =
                 text.isEmpty() && config.enablePullToRefresh
-            binding.directoriesSwitchSearching.beVisibleIf(text.isNotEmpty())
+            // Azu 相簿：「看全部」等找到檔案才出現（AzuMainSearch 的 onCount）
+            if (text.isEmpty()) binding.directoriesSwitchSearching.beGone()
+            azuMainSearch.onTextChanged(text)
         }
 
         binding.mainMenu.requireToolbar().setOnMenuItemClickListener { menuItem ->
@@ -548,6 +580,10 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
                 R.id.set_as_default_folder -> setAsDefaultFolder()
                 R.id.more_apps_from_us -> launchMoreAppsFromUsIntent()
                 R.id.azu_tags -> org.fossify.gallery.azu.AzuTags.showBrowseDialog(this) // Azu 相簿
+                R.id.azu_stats -> startActivity(Intent(this, org.fossify.gallery.azu.AzuStatsActivity::class.java))
+                R.id.azu_sections -> org.fossify.gallery.azu.AzuFolderSections.showChooser(this) {
+                    getRecyclerAdapter()?.azuRefreshSections()
+                }
                 R.id.azu_tidy -> org.fossify.gallery.azu.AzuTidyActivity.showChooser(this) // Azu 相簿：整理
                 R.id.azu_open_book -> AzuRecentBooks.show(this) { azuPickBook() } // Azu 相簿：先列最近看過的
                 R.id.settings -> launchSettings()
@@ -681,6 +717,9 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
     private fun launchSearchActivity() {
         hideKeyboard()
         Intent(this, SearchActivity::class.java).apply {
+            // Azu 相簿：「看全部」帶著已經打的字過去，不用再打一次
+            val query = binding.mainMenu.getCurrentQuery()
+            if (query.isNotBlank()) putExtra(org.fossify.gallery.azu.AzuTags.EXTRA_QUERY, query)
             startActivity(this)
         }
 
@@ -905,6 +944,11 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
         }
 
         layoutManager.spanCount = config.dirColumnCnt
+        // Azu 相簿：分區標題佔滿一整列
+        layoutManager.spanSizeLookup = object : androidx.recyclerview.widget.GridLayoutManager.SpanSizeLookup() {
+            override fun getSpanSize(position: Int) =
+                if (getRecyclerAdapter()?.azuIsHeader(position) == true) layoutManager.spanCount else 1
+        }
     }
 
     private fun setupListLayoutManager() {
@@ -1130,6 +1174,12 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
     }
 
     private fun itemClicked(path: String) {
+        // Azu 相簿：「標籤」這格點下去列出每個標籤（點標籤再看那個標籤的照片）；
+        // 別的 App 叫我們選照片時照一般資料夾打開（裡面是所有有標籤的照片），才選得回去
+        if (path == AzuVirtualFolders.TAGS && !mIsThirdPartyIntent) {
+            org.fossify.gallery.azu.AzuTags.showBrowseDialog(this)
+            return
+        }
         handleLockedFolderOpening(path) { success ->
             if (success) {
                 Intent(this, MediaActivity::class.java).apply {
@@ -1354,6 +1404,7 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
         foldersToScan.add(0, FAVORITES)
         // Azu 相簿：最近編輯、去年今天（沒有照片時 getFilesFrom 是空的，就不會出現）
         foldersToScan.removeAll { AzuVirtualFolders.isVirtual(it) }
+        foldersToScan.add(0, AzuVirtualFolders.TAGS)
         foldersToScan.add(0, AzuVirtualFolders.ON_THIS_DAY)
         foldersToScan.add(0, AzuVirtualFolders.RECENT_EDITS)
         if (config.showRecycleBinAtFolders) {
@@ -1506,8 +1557,9 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
         binding.directoriesEmptyPlaceholder2.beVisibleIf(dirs.isEmpty() && mLoadedInitialPhotos)
 
         if (binding.mainMenu.isSearchOpen) {
+            // Azu 相簿：上面還會列出符合的檔案，這裡只說資料夾
             binding.directoriesEmptyPlaceholder.text =
-                getString(org.fossify.commons.R.string.no_items_found)
+                getString(R.string.azu_main_search_no_folders)
             binding.directoriesEmptyPlaceholder2.beGone()
         } else if (dirs.isEmpty() && config.filterMedia == getDefaultFileFilter()) {
             if (isRPlus() && !isExternalStorageManager()) {
@@ -1551,6 +1603,9 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
             return
         }
         val currAdapter = binding.directoriesGrid.adapter
+        // Azu 相簿：搜尋資料夾要用最新的完整清單。以前只在第一次建清單時記，
+        // 之後掃到的新資料夾（例如後來才放進去的 Trip）搜尋都找不到。呼叫這裡的都是傳完整清單。
+        mDirsIgnoringSearch = dirs
         val distinctDirs = dirs
             .distinctBy { it.path.getDistinctPath() }
             .toMutableList() as ArrayList<Directory>
@@ -1563,7 +1618,6 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
         ).clone() as ArrayList<Directory>
 
         if (currAdapter == null || forceRecreate) {
-            mDirsIgnoringSearch = dirs
             initZoomListener()
             DirectoryAdapter(
                 this,
@@ -1586,6 +1640,7 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
                 }
             }.apply {
                 setupZoomListener(mZoomListener)
+                azuSectionsAllowed = textToSearch.isEmpty() // Azu 相簿：搜尋中不分區
                 runOnUiThread {
                     binding.directoriesGrid.adapter = this
                     setupScrollDirection()
@@ -1605,7 +1660,10 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
                 }
                 checkPlaceholderVisibility(dirsToShow)
 
-                (binding.directoriesGrid.adapter as? DirectoryAdapter)?.updateDirs(dirsToShow)
+                (binding.directoriesGrid.adapter as? DirectoryAdapter)?.apply {
+                    azuSectionsAllowed = textToSearch.isEmpty() // Azu 相簿：搜尋中不分區
+                    updateDirs(dirsToShow)
+                }
             }
         }
 
