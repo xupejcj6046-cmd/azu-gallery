@@ -16,6 +16,7 @@ import org.fossify.commons.views.MyEditText
 import org.fossify.commons.views.MyTextView
 import org.fossify.gallery.R
 import org.fossify.gallery.activities.SearchActivity
+import org.fossify.gallery.extensions.config
 import java.io.File
 import kotlin.math.roundToInt
 
@@ -69,9 +70,17 @@ object AzuTags {
     private const val MAX_IMPORT_TAGS_PER_FILE = 100
     private const val MAX_TAG_LENGTH = 100
 
-    /** 寫成 JSON：{"format":…, "version":1, "tags":{"路徑":["標籤",…]}}。回傳寫了幾個檔案的標籤 */
-    fun exportTo(context: Context, out: java.io.OutputStream): Int {
+    /** 這張照片在上鎖的資料夾裡（上鎖是一個資料夾一個資料夾設的，看它所在的資料夾） */
+    private fun isInLockedFolder(context: Context, path: String) =
+        context.config.isFolderProtected(path.substringBeforeLast('/'))
+
+    /**
+     * 寫成 JSON：{"format":…, "version":1, "tags":{"路徑":["標籤",…]}}。回傳寫了幾個檔案的標籤。
+     * includeLocked = false 時，上鎖資料夾裡照片的標籤不寫進去（匯出的檔案放在「下載」，別的 App 也看得到）。
+     */
+    fun exportTo(context: Context, out: java.io.OutputStream, includeLocked: Boolean): Int {
         val snapshot = synchronized(lock) { HashMap(map(context)) }
+        if (!includeLocked) snapshot.keys.removeAll { isInLockedFolder(context, it) }
         val tags = org.json.JSONObject()
         snapshot.toSortedMap().forEach { (path, list) -> tags.put(path, org.json.JSONArray(list)) }
         val root = org.json.JSONObject()
@@ -114,7 +123,7 @@ object AzuTags {
     }
 
     /** 匯出到「下載」資料夾，回傳給使用者看的位置；失敗回傳 null */
-    private fun exportToDownloads(context: Context): String? {
+    private fun exportToDownloads(context: Context, includeLocked: Boolean): String? {
         val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US).format(java.util.Date())
         val name = "azu-tags-$stamp.json"
         return try {
@@ -127,7 +136,7 @@ object AzuTags {
                 val resolver = context.contentResolver
                 val uri = resolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return null
                 try {
-                    resolver.openOutputStream(uri)?.use { exportTo(context, it) } ?: throw java.io.IOException()
+                    resolver.openOutputStream(uri)?.use { exportTo(context, it, includeLocked) } ?: throw java.io.IOException()
                 } catch (e: Exception) {
                     resolver.delete(uri, null, null)
                     throw e
@@ -135,11 +144,68 @@ object AzuTags {
             } else {
                 val dir = android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS)
                 dir.mkdirs()
-                File(dir, name).outputStream().use { exportTo(context, it) }
+                File(dir, name).outputStream().use { exportTo(context, it, includeLocked) }
             }
             "${android.os.Environment.DIRECTORY_DOWNLOADS}/$name"
         } catch (e: Exception) {
             null
+        }
+    }
+
+    /**
+     * 匯出前先問：要不要包含上鎖資料夾裡照片的標籤（預設不勾）。
+     * 匯出的檔案在「下載」資料夾，別的 App 讀得到，所以上鎖的預設不放進去。
+     */
+    private fun confirmExport(activity: Activity) {
+        ensureBackgroundThread {
+            val paths = taggedPaths(activity)
+            val lockedCount = paths.count { isInLockedFolder(activity, it) }
+            activity.runOnUiThread {
+                if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
+                if (paths.isEmpty()) {
+                    activity.toast(R.string.azu_tags_browse_empty)
+                    return@runOnUiThread
+                }
+                val pad = dp(activity, 24)
+                val holder = LinearLayout(activity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(pad, dp(activity, 8), pad, 0)
+                }
+                holder.addView(MyTextView(activity).apply {
+                    text = activity.getString(R.string.azu_tags_export_message, paths.size)
+                })
+                val checkbox = MyAppCompatCheckbox(activity).apply {
+                    text = activity.getString(R.string.azu_tags_export_include_locked, lockedCount)
+                    isChecked = false
+                    isEnabled = lockedCount > 0
+                    alpha = if (lockedCount > 0) 1f else 0.5f
+                    minimumHeight = dp(activity, 44)
+                }
+                holder.addView(checkbox, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = dp(activity, 12)
+                })
+                activity.getAlertDialogBuilder()
+                    .setPositiveButton(R.string.azu_tags_export_button) { _, _ ->
+                        val includeLocked = checkbox.isChecked
+                        // 全部都在上鎖資料夾又沒勾：不要寫一個空檔案還說「已匯出」
+                        if (!includeLocked && lockedCount == paths.size) {
+                            activity.toast(R.string.azu_tags_export_nothing, android.widget.Toast.LENGTH_LONG)
+                            return@setPositiveButton
+                        }
+                        ensureBackgroundThread {
+                            val where = exportToDownloads(activity, includeLocked)
+                            activity.runOnUiThread {
+                                if (where == null) {
+                                    activity.toast(R.string.azu_tags_export_failed)
+                                } else {
+                                    activity.toast(activity.getString(R.string.azu_tags_exported, where), android.widget.Toast.LENGTH_LONG)
+                                }
+                            }
+                        }
+                    }
+                    .setNegativeButton(org.fossify.commons.R.string.cancel, null)
+                    .apply { activity.setupDialogStuff(holder, this, titleText = activity.getString(R.string.azu_tags_export)) }
+            }
         }
     }
 
@@ -149,16 +215,7 @@ object AzuTags {
             .setTitle(R.string.azu_tags_export_import)
             .setItems(items) { _, which ->
                 if (which == 0) {
-                    ensureBackgroundThread {
-                        val where = if (isEmpty(activity)) null else exportToDownloads(activity)
-                        activity.runOnUiThread {
-                            when {
-                                isEmpty(activity) -> activity.toast(R.string.azu_tags_browse_empty)
-                                where == null -> activity.toast(R.string.azu_tags_export_failed)
-                                else -> activity.toast(activity.getString(R.string.azu_tags_exported, where), android.widget.Toast.LENGTH_LONG)
-                            }
-                        }
-                    }
+                    confirmExport(activity)
                 } else {
                     val base = activity as? org.fossify.commons.activities.BaseSimpleActivity ?: return@setItems
                     val start = android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS).absolutePath

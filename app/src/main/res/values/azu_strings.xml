@@ -131,7 +131,7 @@
     <string name="azu_save_to_gallery">Save to gallery (as a new photo)</string>
     <string name="azu_save_to_gallery_and_share">Save to gallery and share</string>
     <string name="azu_whats_new_title">Updated to %s</string>
-    <string name="azu_whats_new_text">• Now called “阿梓相簿” (data and settings unchanged); add text to photos with size, rotation, bold and italic\n• “Send” in the editor shares your edit right away; originals and their dates are kept\n• Viewer: double tap to zoom in, again to go back; buttons stay visible on white photos\n• Long press and drag down to select and share; new “Recently edited” and “On this day” folders; “Tidy up” finds similar photos\n• You’re asked first when a location can’t be removed before sharing; “Report a problem” on the About page</string>
+    <string name="azu_whats_new_text">• Now called “阿梓相簿” (data and settings unchanged); add text in the editor, “Send” shares right away, saved photos keep their dates\n• Double tap to zoom in, again to go back; long press and drag to select; new “Recently edited” and “On this day” folders\n• New: tag photos (tag button in the viewer), a “Tags” folder on the main screen, export / import\n• New: search lists matching photos; batch rename shows a preview; folders can be grouped by type or storage\n• New: “Statistics” in the top menu shows counts, sizes and photos per year; “Report a problem” on the About page</string>
     <string name="azu_got_it">Got it</string>
     <string name="azu_update_title">New version available</string>
     <string name="azu_update_message">Azu Gallery %1$s is available (you have %2$s).\n\nTap "Download" to download the installer in your browser, then open it to update. Your data and settings are kept.</string>
@@ -257,6 +257,10 @@
     <string name="azu_tags_import">Import tags from a file (adds only)</string>
     <string name="azu_tags_exported">Exported to %s\nMove this file to your new phone and import it there</string>
     <string name="azu_tags_export_failed">Export failed. Please check free space</string>
+    <string name="azu_tags_export_message">%d files have tags. The exported file goes to Downloads, where other apps can read it.</string>
+    <string name="azu_tags_export_include_locked">Include tags of photos in locked folders (%d)</string>
+    <string name="azu_tags_export_button">Export</string>
+    <string name="azu_tags_export_nothing">All tagged photos are in locked folders. Tick “Include locked” to export them</string>
     <string name="azu_tags_imported">Tagged %1$d files; skipped %2$d files that were not found (paths may differ)</string>
     <string name="azu_tags_import_failed">This is not a tags file exported by Azu Gallery</string>
 </resources>
