@@ -93,6 +93,7 @@
 
 | `fragments/PhotoFragment.kt`、`fragments/ViewPagerFragment.kt`、`layout/activity_medium.xml`、`views/AzuViewPager.kt`（新增） | 看圖手勢：雙擊放大到剛好塞進畫面的 2.5 倍（長截圖改成填滿寬度）；最大倍率依照片大小算；中高密度螢幕放大後的分塊圖跟螢幕一樣清楚；兩根手指碰過的那次手勢不換張；往下滑關閉每次按下重新判斷 |
 | `.github/dependabot.yml`（刪除） | 避免自動開一堆更新請求 |
+| `commons/` 的 `views/MyRecyclerView.kt`；`azu/AzuSelectionShareBar.kt`、`res/values*/azu_multiselect.xml`（新增）、`adapters/MediaAdapter.kt` | 拖曳多選：手指停在上下緣也一路選、拖出清單外照樣捲、感應區扣掉留白、不被下拉重新整理搶走；多選時畫面下方「分享 N 項」按鈕 |
 
 ## 怎麼編譯
 

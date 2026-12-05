@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 阿梓相簿：多選時畫面下方的分享按鈕。繁中在 values-zh-rTW/azu_multiselect.xml -->
+<resources>
+    <item name="azu_selection_share_bar" type="id" />
+    <string name="azu_share_selected">Share (%d)</string>
+</resources>
