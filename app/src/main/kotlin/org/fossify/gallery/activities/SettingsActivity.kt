@@ -278,6 +278,8 @@ class SettingsActivity : SimpleActivity() {
             binding.azuSettingsUpdateCheck.toggle()
             org.fossify.gallery.azu.AzuUpdates.setCheckEnabled(this, binding.azuSettingsUpdateCheck.isChecked)
         }
+        // 回報問題：跟「關於」頁的同一個
+        binding.azuSettingsReportHolder.setOnClickListener { org.fossify.gallery.azu.AzuReport.show(this) }
     }
 
     private fun setupLanguage() {

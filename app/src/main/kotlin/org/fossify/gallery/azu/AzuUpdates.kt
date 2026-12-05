@@ -62,6 +62,11 @@ object AzuUpdates {
     /** 主畫面（資料夾或「顯示全部」）回到前景時呼叫 */
     fun onMainScreenResumed(activity: Activity) {
         if (dialogShowing || activity.isFinishing) return
+        // 上次閃退了：先問要不要把錯誤紀錄傳給開發者（每次閃退只問一次），這次就不再跳別的
+        if (AzuReport.maybeAskAboutCrash(activity) { dialogShowing = false }) {
+            dialogShowing = true
+            return
+        }
         if (shouldShowWhatsNew(activity)) {
             showWhatsNew(activity, markSeen = true)
             return

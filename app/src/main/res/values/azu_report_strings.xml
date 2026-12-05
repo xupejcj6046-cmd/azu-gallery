@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Azu Gallery: "Report a problem" in settings and the question after a crash -->
+    <string name="azu_report_setting_summary">Collect phone info and the crash record; review and edit before sending</string>
+    <string name="azu_report_send">Send</string>
+    <string name="azu_report_subject">Azu Gallery %s problem report</string>
+    <string name="azu_crash_ask_title">The app crashed last time</string>
+    <string name="azu_crash_ask_message">Send the error record to the developer?\n\nNothing is sent automatically: View lets you read and edit it first (it may contain file names), then Send opens the report form (Google Forms, no sign-in needed). Opening the form already hands the filled-in content to Google; it only reaches the report list when you press Submit.</string>
+    <string name="azu_crash_ask_view">View…</string>
+    <string name="azu_crash_ask_no">No</string>
+    <string name="azu_crash_report_heading">[Crash report] (optional: what were you doing before the crash)</string>
+    <string name="azu_report_form_truncated">Too long for the form, so only the first part was filled in. The full text was copied; you can paste it into the form</string>
+</resources>
