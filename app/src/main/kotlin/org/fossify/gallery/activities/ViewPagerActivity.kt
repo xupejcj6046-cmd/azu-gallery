@@ -549,9 +549,11 @@ class ViewPagerActivity : BaseViewerActivity(), ViewPager.OnPageChangeListener, 
 
         val isShowingFavorites = intent.getBooleanExtra(SHOW_FAVORITES, false)
         val isShowingRecycleBin = intent.getBooleanExtra(SHOW_RECYCLE_BIN, false)
+        val azuVirtual = intent.getStringExtra(org.fossify.gallery.azu.AzuVirtualFolders.EXTRA_DIRECTORY) // Azu 相簿：最近編輯、去年今天
         mDirectory = when {
             isShowingFavorites -> FAVORITES
             isShowingRecycleBin -> RECYCLE_BIN
+            org.fossify.gallery.azu.AzuVirtualFolders.isVirtual(azuVirtual) -> azuVirtual!!
             else -> mPath.getParentPath()
         }
         binding.mediumViewerToolbar.title = mPath.getFilenameFromPath()

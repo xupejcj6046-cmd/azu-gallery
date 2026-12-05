@@ -69,6 +69,7 @@ import org.fossify.gallery.adapters.FiltersAdapter
 import org.fossify.gallery.azu.AzuAdjust
 import org.fossify.gallery.azu.AzuAdjustParams
 import org.fossify.gallery.azu.AzuGeometryView
+import org.fossify.gallery.azu.AzuKeepDates
 import org.fossify.gallery.azu.AzuMarkupView
 import org.fossify.gallery.azu.AzuOriginals
 import org.fossify.gallery.azu.azuIsShrunkForEdit
@@ -146,6 +147,8 @@ class EditActivity : BaseCropActivity() {
     private val azuToolRipples = HashMap<android.widget.ImageView, android.graphics.drawable.Drawable?>()
     private var wasDrawCanvasPositioned = false
     private var azuDraggingWidth = false
+
+    private var azuSourceLastModified = 0L
     private var oldExif: ExifInterface? = null
     private var filterInitialBitmap: Bitmap? = null
     private var originalUri: Uri? = null
@@ -287,6 +290,9 @@ class EditActivity : BaseCropActivity() {
             else -> uri!!
         }
         azuSourceUri = uri
+        // Azu 相簿：記下原檔的修改時間，存檔後（覆蓋或另存）改回這個時間，相簿才不會把它排到「今天」
+        // （別的 App 丟進來的 content:// 網址也查得到：文件提供者或媒體庫記的時間）
+        azuSourceLastModified = AzuKeepDates.sourceTime(this, uri)
         azuClearChainFiles()
         azuHistory.clear()
         azuHistory.add(uri!!)
@@ -1245,7 +1251,9 @@ class EditActivity : BaseCropActivity() {
             }
         }
 
-        writeExif(oldExif, file.toUri())
+        // Azu 相簿：記憶卡這類要走 SAF 的資料夾，用路徑寫 EXIF 會失敗，改用 SAF 的文件網址寫
+        AzuKeepDates.writeExif(this, oldExif, file.absolutePath)
+        azuRestoreSourceDate(file)
         setResult(RESULT_OK, intent)
         scanFinalPath(file.absolutePath)
     }
@@ -1279,6 +1287,12 @@ class EditActivity : BaseCropActivity() {
                 bitmap.compress(getCompressionFormatFromUri(uri), quality, out)
                 out.flush()
                 writeExif(oldExif, uri)
+                // Azu 相簿：存回原本那張（不是別的 App 指定的輸出位置）時，把修改時間改回原檔的
+                if (!isCropCommit && !isCropIntent && uri == azuSourceUri) {
+                    out.close()
+                    out = null
+                    AzuKeepDates.restoreContentUri(this, uri, azuSourceLastModified)
+                }
 
                 runOnUiThread {
                     if (isCropCommit) {
@@ -1297,6 +1311,17 @@ class EditActivity : BaseCropActivity() {
         }
     }
 
+    /**
+     * Azu 相簿：硬規則「絕對不能破壞照片原日期」。EXIF 的拍攝日期（含時區）上面 writeExif 已經照抄，
+     * 這裡把檔案修改時間改回原檔的。要在寫完 EXIF 之後做（寫 EXIF 會再改一次檔案），也要在重新掃描之前做。
+     */
+    private fun azuRestoreSourceDate(file: File) {
+        val time = azuSourceLastModified
+        if (time <= 0L || isCropIntent) return
+        // 檔案本身改不了（走 SAF 的記憶卡）時，至少把媒體庫的日期改回去；重新掃描後還會再補一次（scanFinalPath）
+        AzuKeepDates.restore(this, file.absolutePath, time)
+    }
+
     private fun editWith() {
         openEditor(uri.toString(), true)
         isEditingWithThirdParty = true
@@ -1306,8 +1331,12 @@ class EditActivity : BaseCropActivity() {
         val paths = arrayListOf(path)
         rescanPaths(paths) {
             fixDateTaken(paths, false)
+            // Azu 相簿：掃描會照檔案時間重寫媒體庫日期；檔案時間改不了（SAF）時再改回原檔的
+            if (!isCropIntent) AzuKeepDates.afterRescan(this, path, azuSourceLastModified)
             // Azu 相簿：記下存好之後的檔案大小和時間（之後改名、搬走才認得回來）
             AzuOriginals.cleanupInBackground(this)
+            // Azu 相簿：「最近編輯」只在 App 裡另外記編輯時間，照片本身的日期不動
+            if (!isCropIntent) ensureBackgroundThread { org.fossify.gallery.azu.AzuVirtualFolders.recordEdit(this, path) }
             setResult(RESULT_OK, intent)
             toast(org.fossify.commons.R.string.file_saved)
             if (azuShareAfterSave) azuShareSavedAndFinish(path, null) else finish()
@@ -1600,6 +1629,7 @@ class EditActivity : BaseCropActivity() {
         filterInitialBitmap = null
         azuFilteredPreview = null
         azuAdjust.reset()
+        azuBeforeAuto = null
         updateAzuAdjustUi()
         binding.bottomEditorFilterActions.bottomActionsFilterList.adapter = null
 
@@ -1763,11 +1793,14 @@ class EditActivity : BaseCropActivity() {
         }
         actions.azuAdjReset.setOnClickListener {
             azuAdjust.reset()
+            azuBeforeAuto = null
             updateAzuAdjustUi()
             azuRefreshAdjustPreview()
         }
+        actions.azuAdjAuto.setOnClickListener { azuAutoAdjust() }
         actions.azuAdjSeekbar.onSeekBarChangeListener { progress ->
             if (azuAdjustUpdatingUi) return@onSeekBarChangeListener
+            azuBeforeAuto = null   // 自己動過滑桿，就不再提供「退回自動調整」
             val value = if (azuAdjustIsOneSided(azuAdjustKey)) progress else progress - 100
             azuSetAdjustValue(azuAdjustKey, value)
             actions.azuAdjValue.text = azuAdjustLabel(value)
@@ -1778,6 +1811,58 @@ class EditActivity : BaseCropActivity() {
 
     private fun azuAdjustLabel(value: Int) = if (value > 0) "+$value" else value.toString()
 
+    /** 自動調整之前的數值；不是 null 表示現在是自動調整的結果，再點一次「自動」會退回 */
+    private var azuBeforeAuto: AzuAdjustParams? = null
+
+    /** 自動調整正在算（大圖要一點時間），這時再按「自動」不理它 */
+    private var azuAutoBusy = false
+
+    /** 一鍵自動調整：看預覽圖的亮度分布算亮度、對比、飽和度、色溫（銳利度、暗角不動）。再點一次退回 */
+    private fun azuAutoAdjust() {
+        azuBeforeAuto?.let { before ->
+            azuApplyAdjustValues(before)
+            azuBeforeAuto = null
+            toast(R.string.azu_adj_auto_undone)
+            return
+        }
+        if (azuAutoBusy) return
+        val base = azuFilteredPreview ?: filterInitialBitmap ?: return
+        val before = azuAdjust.copy()
+        azuAutoBusy = true
+        ensureBackgroundThread {
+            val auto = try {
+                AzuAdjust.auto(base)
+            } catch (e: Exception) {
+                null
+            }
+            runOnUiThread {
+                azuAutoBusy = false
+                if (auto == null || isDestroyed || isFinishing) return@runOnUiThread
+                // 算的時候使用者已經按了「重設」或動了滑桿：以使用者的為準，不蓋掉
+                if (!azuAdjust.sameAs(before)) return@runOnUiThread
+                azuApplyAdjustValues(before.copy().also {
+                    it.brightness = auto.brightness
+                    it.contrast = auto.contrast
+                    it.saturation = auto.saturation
+                    it.warmth = auto.warmth
+                })
+                azuBeforeAuto = before
+                toast(R.string.azu_adj_auto_done)
+            }
+        }
+    }
+
+    private fun azuApplyAdjustValues(values: AzuAdjustParams) {
+        azuAdjust.brightness = values.brightness
+        azuAdjust.contrast = values.contrast
+        azuAdjust.saturation = values.saturation
+        azuAdjust.warmth = values.warmth
+        azuAdjust.sharpness = values.sharpness
+        azuAdjust.vignette = values.vignette
+        updateAzuAdjustUi()
+        azuRefreshAdjustPreview()
+    }
+
     private fun updateAzuAdjustUi() {
         val actions = binding.azuEditorAdjustActions
         val primary = getProperPrimaryColor()
@@ -1785,6 +1870,7 @@ class EditActivity : BaseCropActivity() {
             chip.setTextColor(if (index == azuAdjustKey) primary else azuTopRowColor())
         }
         actions.azuAdjReset.setTextColor(azuTopRowColor())
+        actions.azuAdjAuto.setTextColor(getProperPrimaryColor())
         actions.azuAdjValue.setTextColor(azuTopRowColor())
         val value = azuAdjustValue(azuAdjustKey)
         azuAdjustUpdatingUi = true

@@ -169,6 +169,22 @@
 
             </RelativeLayout>
 
+            <!-- Azu 相簿：資料夾清單顯示「去年今天」 -->
+            <RelativeLayout
+                android:id="@+id/azu_settings_on_this_day_holder"
+                style="@style/SettingsHolderSwitchStyle"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content">
+
+                <org.fossify.commons.views.MyMaterialSwitch
+                    android:id="@+id/azu_settings_on_this_day"
+                    style="@style/SettingsSwitchStyle"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="@string/azu_show_on_this_day" />
+
+            </RelativeLayout>
+
             <!-- Azu 相簿：AI 看圖搜尋（實驗功能），下面的小字是目前狀態／掃描進度 -->
             <RelativeLayout
                 android:id="@+id/azu_settings_ai_search_holder"

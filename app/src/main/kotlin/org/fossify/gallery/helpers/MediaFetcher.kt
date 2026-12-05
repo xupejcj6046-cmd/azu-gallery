@@ -14,6 +14,7 @@ import android.text.format.DateFormat
 import org.fossify.commons.extensions.*
 import org.fossify.commons.helpers.*
 import org.fossify.gallery.R
+import org.fossify.gallery.azu.AzuVirtualFolders
 import org.fossify.gallery.extensions.*
 import org.fossify.gallery.models.Medium
 import org.fossify.gallery.models.ThumbnailItem
@@ -43,7 +44,7 @@ class MediaFetcher(val context: Context) {
                 curMedia.addAll(newMedia)
             }
         } else {
-            if (curPath != FAVORITES && curPath != RECYCLE_BIN && isRPlus() && !isExternalStorageManager()) {
+            if (curPath != FAVORITES && curPath != RECYCLE_BIN && !AzuVirtualFolders.isVirtual(curPath) && isRPlus() && !isExternalStorageManager()) {
                 if (android11Files?.containsKey(curPath.lowercase(Locale.getDefault())) == true) {
                     curMedia.addAll(android11Files[curPath.lowercase(Locale.getDefault())]!!)
                 } else if (android11Files == null) {
@@ -78,6 +79,11 @@ class MediaFetcher(val context: Context) {
         }
 
         sortMedia(curMedia, context.config.getFolderSorting(curPath))
+        // Azu 相簿：「最近編輯」照編輯時間排，最新編輯的在最前面
+        if (curPath == AzuVirtualFolders.RECENT_EDITS) {
+            val times = AzuVirtualFolders.recentEdits(context).toMap()
+            curMedia.sortByDescending { times[it.path] ?: 0L }
+        }
         return curMedia
     }
 
@@ -307,6 +313,7 @@ class MediaFetcher(val context: Context) {
         val files = when (folder) {
             FAVORITES -> favoritePaths.filter { showHidden || !it.contains("/.") }.map { File(it) }.toMutableList() as ArrayList<File>
             RECYCLE_BIN -> deletedMedia.map { File(it.path) }.toMutableList() as ArrayList<File>
+            AzuVirtualFolders.RECENT_EDITS, AzuVirtualFolders.ON_THIS_DAY -> AzuVirtualFolders.files(context, folder) // Azu 相簿
             else -> File(folder).listFiles()?.toMutableList() ?: return media
         }
 
@@ -802,7 +809,7 @@ class MediaFetcher(val context: Context) {
     fun groupMedia(media: ArrayList<Medium>, path: String): ArrayList<ThumbnailItem> {
         val pathToCheck = if (path.isEmpty()) SHOW_ALL else path
         val currentGrouping = context.config.getFolderGrouping(pathToCheck)
-        if (currentGrouping and GROUP_BY_NONE != 0) {
+        if (currentGrouping and GROUP_BY_NONE != 0 || path == AzuVirtualFolders.RECENT_EDITS) { // Azu 相簿：最近編輯不分組，照編輯時間排
             return media as ArrayList<ThumbnailItem>
         }
 

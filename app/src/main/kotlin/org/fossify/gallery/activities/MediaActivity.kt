@@ -356,7 +356,7 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
             findItem(R.id.open_camera).isVisible = mShowAll
             findItem(R.id.about).isVisible = mShowAll
             findItem(R.id.create_new_folder).isVisible =
-                !mShowAll && mPath != RECYCLE_BIN && mPath != FAVORITES
+                !mShowAll && mPath != RECYCLE_BIN && mPath != FAVORITES && !org.fossify.gallery.azu.AzuVirtualFolders.isVirtual(mPath)
             findItem(R.id.open_recycle_bin).isVisible = config.useRecycleBin && mPath != RECYCLE_BIN
             findItem(R.id.azu_tags).isVisible = mShowAll // Azu 相簿
             findItem(R.id.azu_favorites_only).apply { // Azu 相簿
@@ -506,7 +506,7 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
                 FAVORITES -> getString(org.fossify.commons.R.string.favorites)
                 RECYCLE_BIN -> getString(org.fossify.commons.R.string.recycle_bin)
                 config.OTGPath -> getString(org.fossify.commons.R.string.usb)
-                else -> getHumanizedFilename(mPath)
+                else -> org.fossify.gallery.azu.AzuVirtualFolders.name(this, mPath) ?: getHumanizedFilename(mPath)
             }
 
             val searchHint = if (mShowAll) {
@@ -746,6 +746,8 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
                             if (mPath == FAVORITES && getDoesFilePathExist(it.path)) {
                                 favoritesDB.deleteFavoritePath(it.path)
                                 mediaDB.updateFavorite(it.path, false)
+                            } else if (org.fossify.gallery.azu.AzuVirtualFolders.isVirtual(mPath)) {
+                                // Azu 相簿：只是不在最近編輯／去年今天清單裡了，照片本身還在
                             } else {
                                 mediaDB.deleteMediumPath(it.path)
                             }
@@ -760,9 +762,15 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
 
     private fun isDirEmpty(): Boolean {
         return if (mMedia.isEmpty() && config.filterMedia > 0) {
-            if (mPath != FAVORITES && mPath != RECYCLE_BIN) {
+            if (mPath != FAVORITES && mPath != RECYCLE_BIN && !org.fossify.gallery.azu.AzuVirtualFolders.isVirtual(mPath)) {
                 deleteDirectoryIfEmpty()
                 deleteDBDirectory()
+            }
+
+            if (org.fossify.gallery.azu.AzuVirtualFolders.isVirtual(mPath)) {
+                ensureBackgroundThread {
+                    directoryDB.deleteDirPath(mPath)
+                }
             }
 
             if (mPath == FAVORITES) {
@@ -1081,6 +1089,7 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
             putExtra(SHOW_ALL, mShowAll)
             putExtra(SHOW_FAVORITES, mPath == FAVORITES)
             putExtra(SHOW_RECYCLE_BIN, mPath == RECYCLE_BIN)
+            if (org.fossify.gallery.azu.AzuVirtualFolders.isVirtual(mPath)) putExtra(org.fossify.gallery.azu.AzuVirtualFolders.EXTRA_DIRECTORY, mPath) // Azu 相簿
             putExtra(IS_FROM_GALLERY, true)
             startActivity(this)
         }

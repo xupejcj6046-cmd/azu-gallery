@@ -20,6 +20,7 @@ import android.provider.Settings
 import android.util.DisplayMetrics
 import androidx.appcompat.app.AppCompatActivity
 import androidx.exifinterface.media.ExifInterface
+import org.fossify.gallery.azu.AzuKeepDates
 import com.bumptech.glide.Glide
 import com.bumptech.glide.load.DecodeFormat
 import com.bumptech.glide.load.engine.DiskCacheStrategy
@@ -372,6 +373,11 @@ fun BaseSimpleActivity.movePathsInRecycleBin(paths: ArrayList<String>, callback:
                     }
 
                     out?.flush()
+                    // Azu 相簿：回收桶那份改成原檔的修改時間，還原時才會回到原本的日期
+                    out?.close()
+                    out = null
+                    val sourceTime = fileDocument.lastModified()
+                    if (sourceTime > 0L) File(destination).setLastModified(sourceTime)
 
                     if (fileDocument.getItemSize(true) == copiedSize && getDoesFilePathExist(destination)) {
                         mediaDB.updateDeleted("$RECYCLE_BIN$source", System.currentTimeMillis(), source)
@@ -379,6 +385,8 @@ fun BaseSimpleActivity.movePathsInRecycleBin(paths: ArrayList<String>, callback:
                     }
                 } catch (e: Exception) {
                     showErrorToast(e)
+                    // Azu 相簿：出錯也要回呼，不然呼叫的畫面會一直等（「整理」的按鈕會卡住）
+                    callback?.invoke(false)
                     return@ensureBackgroundThread
                 } finally {
                     inputStream?.close()
@@ -400,6 +408,7 @@ fun BaseSimpleActivity.movePathsInRecycleBin(paths: ArrayList<String>, callback:
                     }
                 } catch (e: Exception) {
                     showErrorToast(e)
+                    callback?.invoke(false)
                     return@ensureBackgroundThread
                 }
             }
@@ -708,6 +717,12 @@ fun BaseSimpleActivity.saveRotatedImageToFile(oldPath: String, newPath: String, 
             }
 
             val oldLastModified = File(oldPath).lastModified()
+            // Azu 相簿：不是 JPG 的會重新存一次圖，原本的 EXIF（拍攝日期、時區）先讀起來，存完再寫回去
+            val oldExif = if (oldPath.isJpg()) null else try {
+                ExifInterface(oldPath)
+            } catch (_: Exception) {
+                null
+            }
             if (oldPath.isJpg()) {
                 copyFile(oldPath, tmpPath)
                 saveExifRotation(ExifInterface(tmpPath), newDegrees)
@@ -718,8 +733,12 @@ fun BaseSimpleActivity.saveRotatedImageToFile(oldPath: String, newPath: String, 
             }
 
             copyFile(tmpPath, newPath)
-            rescanPaths(arrayListOf(newPath))
+            if (oldExif != null) {
+                AzuKeepDates.writeExif(this, oldExif, newPath)
+            }
             fileRotatedSuccessfully(newPath, oldLastModified)
+            // 掃描會照檔案時間重寫媒體庫日期；記憶卡上檔案時間改不了時，掃完再改回原檔的
+            rescanPaths(arrayListOf(newPath)) { AzuKeepDates.afterRescan(this, newPath, oldLastModified) }
 
             it.flush()
             it.close()
@@ -851,7 +870,8 @@ fun BaseSimpleActivity.launchResizeImageDialog(path: String, callback: (() -> Un
     ResizeWithPathDialog(this, originalSize, path) { newSize, newPath ->
         ensureBackgroundThread {
             val file = File(newPath)
-            val pathLastModifiedMap = mapOf(file.absolutePath to file.lastModified())
+            // Azu 相簿：記原檔的時間。另存新檔名時新檔還不存在，讀新路徑會拿到 0，修改時間就變今天
+            val pathLastModifiedMap = mapOf(file.absolutePath to File(path).lastModified())
             try {
                 resizeImage(path, newPath, newSize) { success ->
                     if (success) {
@@ -890,14 +910,12 @@ fun BaseSimpleActivity.resizeImage(oldPath: String, newPath: String, size: Point
             out.use {
                 try {
                     newBitmap.compress(newFile.absolutePath.getCompressionFormat(), 90, out)
-
-                    val newExif = ExifInterface(newFile.absolutePath)
-                    oldExif.copyNonDimensionAttributesTo(newExif)
                 } catch (ignored: Exception) {
                 }
-
-                callback(true)
             }
+            // Azu 相簿：關檔之後才抄 EXIF（原本在還沒關檔時寫）；記憶卡走 SAF 時路徑寫不進去，會改用 SAF 寫
+            AzuKeepDates.writeExif(this, oldExif, newFile.absolutePath)
+            callback(true)
         } else {
             callback(false)
         }

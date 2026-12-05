@@ -365,7 +365,7 @@ fun Context.getDirectParentSubfolders(
     val foldersWithoutMediaFiles = ArrayList<String>()
 
     for (path in folders) {
-        if (path == RECYCLE_BIN || path == FAVORITES) {
+        if (path == RECYCLE_BIN || path == FAVORITES || org.fossify.gallery.azu.AzuVirtualFolders.isVirtual(path)) {
             continue
         }
 
@@ -431,6 +431,11 @@ fun Context.getDirectParentSubfolders(
 
     if (currentPathPrefix.isEmpty() && folders.contains(FAVORITES)) {
         currentPaths.add(FAVORITES)
+    }
+
+    // Azu 相簿：最近編輯、去年今天
+    if (currentPathPrefix.isEmpty()) {
+        folders.filter { org.fossify.gallery.azu.AzuVirtualFolders.isVirtual(it) }.forEach { currentPaths.add(it) }
     }
 
     if (folders.size == currentPaths.size) {
@@ -596,7 +601,7 @@ fun Context.getFolderNameFromPath(path: String): String {
         otgPath -> getString(org.fossify.commons.R.string.usb)
         FAVORITES -> getString(org.fossify.commons.R.string.favorites)
         RECYCLE_BIN -> getString(org.fossify.commons.R.string.recycle_bin)
-        else -> path.getFilenameFromPath()
+        else -> org.fossify.gallery.azu.AzuVirtualFolders.name(this, path) ?: path.getFilenameFromPath()
     }
 }
 
