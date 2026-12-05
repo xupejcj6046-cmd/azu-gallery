@@ -857,6 +857,11 @@ fun Context.getCachedDirectories(
             directories.removeAll { it.isRecycleBin() }
         }
 
+        // Azu 相簿：設定關掉「去年今天」後，快取裡那一筆不要先冒出來再被掃描拿掉（會閃一下）
+        if (!org.fossify.gallery.azu.AzuVirtualFolders.showOnThisDay(this)) {
+            directories.removeAll { it.path == org.fossify.gallery.azu.AzuVirtualFolders.ON_THIS_DAY }
+        }
+
         val shouldShowHidden = config.shouldShowHidden || forceShowHidden
         val excludedPaths = if (config.temporarilyShowExcluded || forceShowExcluded) {
             HashSet()
