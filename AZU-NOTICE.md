@@ -90,6 +90,8 @@
 | `azu/AzuAdjust.kt`、`activities/EditActivity.kt`、`layout/azu_editor_adjust_actions.xml` | 編輯器「調整」多一顆「自動」：看直方圖算亮度、對比、飽和度、色溫，再點一次退回 |
 | `azu/AzuTidyActivity.kt`（新增）、`menu/menu_main.xml`、`activities/MainActivity.kt`、`foss/AndroidManifest.xml`、`extensions/Activity.kt` | 主畫面選單「整理」：相似照片清理（縮圖明暗特徵比對連拍、重複的檔）、截圖整理（超過 30 天的先勾）；一律丟進回收桶，回收桶關著時不讓刪 |
 | `azu/AzuQuickEdit.kt`（新增）、`activities/EditActivity.kt`、`menu/menu_editor.xml` | 編輯器「傳送」鍵：另存一張（原圖不動、日期照抄）、不跳存檔選項和另存對話框，存好直接跳分享選單；編輯器的分享也照設定去掉位置（走 `azu/AzuShareClean.kt`）；記住上次用的工具（只存在這台手機） |
+
+| `fragments/PhotoFragment.kt`、`fragments/ViewPagerFragment.kt`、`layout/activity_medium.xml`、`views/AzuViewPager.kt`（新增） | 看圖手勢：雙擊放大到剛好塞進畫面的 2.5 倍（長截圖改成填滿寬度）；最大倍率依照片大小算；中高密度螢幕放大後的分塊圖跟螢幕一樣清楚；兩根手指碰過的那次手勢不換張；往下滑關閉每次按下重新判斷 |
 | `.github/dependabot.yml`（刪除） | 避免自動開一堆更新請求 |
 
 ## 怎麼編譯

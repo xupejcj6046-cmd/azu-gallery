@@ -163,6 +163,8 @@ abstract class ViewPagerFragment : Fragment() {
                 mTouchDownTime = System.currentTimeMillis()
                 mTouchDownX = event.rawX
                 mTouchDownY = event.rawY
+                // Azu：每次新的手勢都重新算，上一次兩指縮放留下的狀態不帶過來
+                mIgnoreCloseDown = false
             }
 
             MotionEvent.ACTION_POINTER_DOWN -> mIgnoreCloseDown = true
@@ -176,6 +178,8 @@ abstract class ViewPagerFragment : Fragment() {
                     activity?.overridePendingTransition(0, org.fossify.commons.R.anim.slide_down)
                 }
                 mIgnoreCloseDown = false
+                // Azu：放手後作廢這次的按下時間，避免下一個沒經過這裡的手勢（例如放大中按下、縮回後才放手）拿舊資料誤關看圖畫面
+                mTouchDownTime = 0L
             }
         }
     }
