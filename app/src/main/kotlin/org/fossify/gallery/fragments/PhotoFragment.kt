@@ -764,7 +764,9 @@ class PhotoFragment : ViewPagerFragment() {
             maxScale = 10f
             beVisible()
             rotationEnabled = config.allowRotatingWithGestures
-            isOneToOneZoomEnabled = config.allowOneToOneZoom
+            // Azu：開著的話雙擊會變成「放大 → 1:1 → 回原尺寸」三段，中間那段常常幾乎看不出變化；
+            // 一律只留兩段，跟一般圖（gestures_view）一樣
+            isOneToOneZoomEnabled = false
             orientation = newOrientation
             setImage(getFilePathToShow())
 

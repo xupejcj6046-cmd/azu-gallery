@@ -740,7 +740,8 @@ class SettingsActivity : SimpleActivity() {
     private fun updateDeepZoomToggleButtons() {
         binding.settingsAllowRotatingWithGesturesHolder.beVisibleIf(config.allowZoomingImages)
         binding.settingsShowHighestQualityHolder.beVisibleIf(config.allowZoomingImages)
-        binding.settingsAllowOneToOneZoomHolder.beVisibleIf(config.allowZoomingImages)
+        // Azu：雙擊一律只有「放大／回原尺寸」兩段（使用者 12/05 實機回報第三段像沒反應），1:1 那段的開關沒作用了，就不顯示
+        binding.settingsAllowOneToOneZoomHolder.beGone()
     }
 
     private fun setupShowHighestQuality() {

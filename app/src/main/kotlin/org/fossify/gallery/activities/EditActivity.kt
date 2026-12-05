@@ -793,7 +793,7 @@ class EditActivity : BaseCropActivity() {
                     canvas.toolActive = false
                     if (!azuToolOffHintShown) {
                         azuToolOffHintShown = true
-                        toast(R.string.azu_tool_off_hint, android.widget.Toast.LENGTH_LONG)
+                        AzuQuickEdit.showToolOffHintIfNeeded(this)
                     }
                 } else {
                     if (tool == AzuMarkupView.Tool.TEXT && canvas.tool != tool && !azuTextHintShown) {

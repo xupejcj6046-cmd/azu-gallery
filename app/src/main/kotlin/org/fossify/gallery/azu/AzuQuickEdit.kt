@@ -1,6 +1,13 @@
 package org.fossify.gallery.azu
 
+import android.app.Activity
 import android.content.Context
+import android.widget.LinearLayout
+import org.fossify.commons.extensions.getAlertDialogBuilder
+import org.fossify.commons.extensions.setupDialogStuff
+import org.fossify.commons.views.MyAppCompatCheckbox
+import org.fossify.commons.views.MyTextView
+import org.fossify.gallery.R
 import org.fossify.commons.extensions.getFilenameFromPath
 import org.fossify.commons.extensions.getParentPath
 import org.fossify.commons.extensions.getPicturesDirectoryPath
@@ -17,6 +24,7 @@ object AzuQuickEdit {
     private const val FILE = "azu_editor"
     private const val LAST_ACTION = "last_action"
     private const val LAST_DRAW_TOOL = "last_draw_tool"
+    private const val TOOL_OFF_HINT_OFF = "tool_off_hint_off"
 
     /** 跟另存對話框一樣的預設位置：受限資料夾改放「圖片」，檔名加 _1、_2… 找一個還沒用過的 */
     fun copyPath(context: Context, path: String, append: Boolean): String {
@@ -50,5 +58,33 @@ object AzuQuickEdit {
 
     fun setLastDrawTool(context: Context, tool: AzuMarkupView.Tool) {
         prefs(context).edit().putString(LAST_DRAW_TOOL, tool.name).apply()
+    }
+
+    /**
+     * 第一次把畫圖工具關掉時說明關掉之後怎麼操作。
+     * 原本是 toast，實機上會蓋住底下的編輯按鈕（12/05 使用者回報），改成對話框；
+     * 勾「下次不再提醒」就永遠不再跳，沒勾的話下次進編輯器第一次關工具還會再跳一次
+     */
+    fun showToolOffHintIfNeeded(activity: Activity) {
+        if (prefs(activity).getBoolean(TOOL_OFF_HINT_OFF, false)) return
+        if (activity.isFinishing || activity.isDestroyed) return
+        val pad = (20 * activity.resources.displayMetrics.density).toInt()
+        val box = MyAppCompatCheckbox(activity).apply { text = activity.getString(R.string.azu_tool_off_hint_never) }
+        val column = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, pad / 2, pad, 0)
+            addView(MyTextView(activity).apply {
+                text = activity.getString(R.string.azu_tool_off_hint)
+                textSize = 16f
+                setPadding(0, 0, 0, pad / 2)
+            })
+            addView(box)
+        }
+        activity.getAlertDialogBuilder()
+            .setPositiveButton(R.string.azu_got_it, null)
+            .setOnDismissListener {
+                if (box.isChecked) prefs(activity).edit().putBoolean(TOOL_OFF_HINT_OFF, true).apply()
+            }
+            .apply { activity.setupDialogStuff(column, this, R.string.azu_tool_off_hint_title) }
     }
 }
