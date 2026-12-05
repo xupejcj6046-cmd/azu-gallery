@@ -385,6 +385,8 @@ fun BaseSimpleActivity.movePathsInRecycleBin(paths: ArrayList<String>, callback:
                     }
                 } catch (e: Exception) {
                     showErrorToast(e)
+                    // Azu 相簿：出錯也要回呼，不然呼叫的畫面會一直等（「整理」的按鈕會卡住）
+                    callback?.invoke(false)
                     return@ensureBackgroundThread
                 } finally {
                     inputStream?.close()
@@ -406,6 +408,7 @@ fun BaseSimpleActivity.movePathsInRecycleBin(paths: ArrayList<String>, callback:
                     }
                 } catch (e: Exception) {
                     showErrorToast(e)
+                    callback?.invoke(false)
                     return@ensureBackgroundThread
                 }
             }

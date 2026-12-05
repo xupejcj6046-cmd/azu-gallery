@@ -31,6 +31,9 @@ class AzuAdjustParams {
         brightness = 0; contrast = 0; saturation = 0; warmth = 0; sharpness = 0; vignette = 0
     }
 
+    fun sameAs(o: AzuAdjustParams) = brightness == o.brightness && contrast == o.contrast && saturation == o.saturation &&
+        warmth == o.warmth && sharpness == o.sharpness && vignette == o.vignette
+
     fun copy() = AzuAdjustParams().also {
         it.brightness = brightness; it.contrast = contrast; it.saturation = saturation
         it.warmth = warmth; it.sharpness = sharpness; it.vignette = vignette

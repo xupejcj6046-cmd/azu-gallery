@@ -1714,6 +1714,9 @@ class EditActivity : BaseCropActivity() {
     /** 自動調整之前的數值；不是 null 表示現在是自動調整的結果，再點一次「自動」會退回 */
     private var azuBeforeAuto: AzuAdjustParams? = null
 
+    /** 自動調整正在算（大圖要一點時間），這時再按「自動」不理它 */
+    private var azuAutoBusy = false
+
     /** 一鍵自動調整：看預覽圖的亮度分布算亮度、對比、飽和度、色溫（銳利度、暗角不動）。再點一次退回 */
     private fun azuAutoAdjust() {
         azuBeforeAuto?.let { before ->
@@ -1722,16 +1725,21 @@ class EditActivity : BaseCropActivity() {
             toast(R.string.azu_adj_auto_undone)
             return
         }
+        if (azuAutoBusy) return
         val base = azuFilteredPreview ?: filterInitialBitmap ?: return
         val before = azuAdjust.copy()
+        azuAutoBusy = true
         ensureBackgroundThread {
             val auto = try {
                 AzuAdjust.auto(base)
             } catch (e: Exception) {
                 null
-            } ?: return@ensureBackgroundThread
+            }
             runOnUiThread {
-                if (isDestroyed || isFinishing) return@runOnUiThread
+                azuAutoBusy = false
+                if (auto == null || isDestroyed || isFinishing) return@runOnUiThread
+                // 算的時候使用者已經按了「重設」或動了滑桿：以使用者的為準，不蓋掉
+                if (!azuAdjust.sameAs(before)) return@runOnUiThread
                 azuApplyAdjustValues(before.copy().also {
                     it.brightness = auto.brightness
                     it.contrast = auto.contrast

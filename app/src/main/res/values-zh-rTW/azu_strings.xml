@@ -206,4 +206,5 @@
     <string name="azu_tidy_confirm_whole_group">注意：有一組的照片全部都勾了，那一組不會留下任何一張。</string>
     <string name="azu_tidy_bin_off">回收桶目前關著。「整理」只會把照片丟進回收桶，請先到設定打開回收桶。</string>
     <string name="azu_tidy_moved">已把 %d 個檔案丟進回收桶</string>
+    <string name="azu_tidy_missing">有 %d 個檔案已經不在原處（可能在別的地方刪掉或改名了），已從清單拿掉</string>
 </resources>

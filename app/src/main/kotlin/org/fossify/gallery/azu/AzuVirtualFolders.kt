@@ -1,6 +1,8 @@
 package org.fossify.gallery.azu
 
 import android.content.Context
+import android.os.Environment
+import android.os.SystemClock
 import android.provider.MediaStore
 import org.fossify.gallery.R
 import org.fossify.gallery.extensions.config
@@ -111,6 +113,9 @@ object AzuVirtualFolders {
             val value = raw as? String ?: continue
             if (File(path).isFile) {
                 result.add(path to editTime(value))
+            } else if (!volumeMounted(path)) {
+                // 記憶卡暫時拔掉、還沒掛上：紀錄留著，只是這次不列出來（插回去就會再出現）
+                continue
             } else {
                 (missing ?: HashMap<String, String>().also { missing = it })[path] = value
             }
@@ -128,6 +133,14 @@ object AzuVirtualFolders {
         }
         if (changed) editor.apply()
         return result.filter { visible(context, it.first) }.sortedByDescending { it.second }
+    }
+
+    /** 照片所在的儲存空間（內部、記憶卡、隨身碟）現在有沒有掛上 */
+    private fun volumeMounted(path: String): Boolean = try {
+        val state = Environment.getExternalStorageState(File(path))
+        state == Environment.MEDIA_MOUNTED || state == Environment.MEDIA_MOUNTED_READ_ONLY
+    } catch (e: Exception) {
+        false
     }
 
     /** 在系統媒體庫找大小和修改時間都一樣的檔（只有一個才算） */
@@ -160,9 +173,6 @@ object AzuVirtualFolders {
     /** 往年的今天（同月同日、年份比今年早）拍的照片和影片 */
     fun onThisDay(context: Context, now: Long = System.currentTimeMillis()): List<String> {
         val today = Calendar.getInstance().apply { timeInMillis = now }
-        val month = today.get(Calendar.MONTH)
-        val day = today.get(Calendar.DAY_OF_MONTH)
-        val year = today.get(Calendar.YEAR)
         val result = ArrayList<Pair<String, Long>>()
         val c = Calendar.getInstance()
         try {
@@ -182,7 +192,7 @@ object AzuVirtualFolders {
                     if (taken <= 0L) taken = cursor.getLong(2) * 1000L
                     if (taken <= 0L) continue
                     c.timeInMillis = taken
-                    if (c.get(Calendar.MONTH) != month || c.get(Calendar.DAY_OF_MONTH) != day || c.get(Calendar.YEAR) >= year) continue
+                    if (!isOnThisDay(c, today)) continue
                     result.add(path to taken)
                 }
             }
@@ -195,16 +205,56 @@ object AzuVirtualFolders {
             .map { it.first }
     }
 
+    /**
+     * 「去年今天」：同月同日、年份比今年早。
+     * 2/29 拍的照片在不是閏年的 2/28 也算，不然要等四年才看得到。
+     */
+    fun isOnThisDay(taken: Calendar, today: Calendar): Boolean {
+        if (taken.get(Calendar.YEAR) >= today.get(Calendar.YEAR)) return false
+        val month = taken.get(Calendar.MONTH)
+        val day = taken.get(Calendar.DAY_OF_MONTH)
+        if (month == today.get(Calendar.MONTH) && day == today.get(Calendar.DAY_OF_MONTH)) return true
+        return month == Calendar.FEBRUARY && day == 29 &&
+            today.get(Calendar.MONTH) == Calendar.FEBRUARY && today.get(Calendar.DAY_OF_MONTH) == 28 &&
+            today.getActualMaximum(Calendar.DAY_OF_MONTH) == 28
+    }
+
     // ===== 共用 =====
 
     /** 「整理」也用：上鎖、隱藏、排除的資料夾裡的照片不列出 */
     fun isVisiblePath(context: Context, path: String) = visible(context, path)
 
+    private val nomediaCache = HashMap<String, Boolean>()
+    private var nomediaCacheTime = 0L
+
+    /**
+     * 這個資料夾或它上面任何一層有 .nomedia（被隱藏）。跟原本相簿的判斷一樣：
+     * 自己或上層被「加入」的資料夾不算隱藏。結果記 10 秒，一次列很多張照片時不用重複看檔案。
+     */
+    @Synchronized
+    private fun inNomediaFolder(dir: String, included: Set<String>): Boolean {
+        if (included.any { dir == it || dir.startsWith("$it/") }) return false
+        val now = SystemClock.elapsedRealtime()
+        if (now - nomediaCacheTime > 10_000L) {
+            nomediaCache.clear()
+            nomediaCacheTime = now
+        }
+        return hasNomedia(dir)
+    }
+
+    private fun hasNomedia(dir: String): Boolean {
+        nomediaCache[dir]?.let { return it }
+        val parent = File(dir).parent
+        val hidden = File(dir, ".nomedia").exists() || (parent != null && parent.length > 1 && hasNomedia(parent))
+        nomediaCache[dir] = hidden
+        return hidden
+    }
+
     /** 上鎖、隱藏、排除的資料夾裡的照片不列出 */
     private fun visible(context: Context, path: String): Boolean {
         val config = context.config
         val parent = File(path).parent ?: return false
-        if (!config.shouldShowHidden && (path.contains("/.") || File(parent, ".nomedia").exists())) return false
+        if (!config.shouldShowHidden && (path.contains("/.") || inNomediaFolder(parent, config.includedFolders))) return false
         if (config.isFolderProtected(parent)) return false
         if (config.excludedFolders.any { parent == it || parent.startsWith("$it/") }) return false
         if (parent.startsWith(context.filesDir.parent ?: context.filesDir.path)) return false   // 回收桶、App 自己的資料

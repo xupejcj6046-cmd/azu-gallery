@@ -105,11 +105,7 @@ object AzuSearch {
                 val today = Calendar.getInstance().apply { timeInMillis = now }
                 return { m ->
                     val t = time(m)
-                    t > 0L && Calendar.getInstance().apply { timeInMillis = t }.let {
-                        it.get(Calendar.MONTH) == today.get(Calendar.MONTH) &&
-                            it.get(Calendar.DAY_OF_MONTH) == today.get(Calendar.DAY_OF_MONTH) &&
-                            it.get(Calendar.YEAR) < today.get(Calendar.YEAR)
-                    }
+                    t > 0L && AzuVirtualFolders.isOnThisDay(Calendar.getInstance().apply { timeInMillis = t }, today)
                 }
             }
             in FAVORITE -> return { it.isFavorite }

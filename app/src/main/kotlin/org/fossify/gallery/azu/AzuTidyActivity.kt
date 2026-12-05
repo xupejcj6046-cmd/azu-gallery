@@ -23,6 +23,11 @@ import com.bumptech.glide.request.RequestOptions
 import org.fossify.commons.dialogs.ConfirmationDialog
 import org.fossify.commons.extensions.deleteFiles
 import org.fossify.commons.extensions.getFilenameFromPath
+import org.fossify.commons.extensions.getParentPath
+import org.fossify.commons.extensions.isGif
+import org.fossify.commons.extensions.isRawFast
+import org.fossify.commons.extensions.isSvg
+import org.fossify.commons.extensions.recycleBinPath
 import org.fossify.commons.extensions.getProperBackgroundColor
 import org.fossify.commons.extensions.getProperPrimaryColor
 import org.fossify.commons.extensions.getProperTextColor
@@ -33,8 +38,15 @@ import org.fossify.gallery.R
 import org.fossify.gallery.activities.SimpleActivity
 import org.fossify.gallery.activities.ViewPagerActivity
 import org.fossify.gallery.extensions.config
+import org.fossify.gallery.extensions.getFavoritePaths
+import org.fossify.gallery.extensions.mediaDB
 import org.fossify.gallery.extensions.movePathsInRecycleBin
 import org.fossify.gallery.helpers.PATH
+import org.fossify.gallery.helpers.TYPE_GIFS
+import org.fossify.gallery.helpers.TYPE_IMAGES
+import org.fossify.gallery.helpers.TYPE_RAWS
+import org.fossify.gallery.helpers.TYPE_SVGS
+import org.fossify.gallery.models.Medium
 import java.io.File
 import kotlin.math.abs
 
@@ -57,6 +69,12 @@ class AzuTidyActivity : SimpleActivity() {
         /** 連拍：前後兩張相差幾毫秒內、明暗特徵（共 128 個位元）差幾個以內算同一組 */
         private const val BURST_GAP_MS = 15 * 60 * 1000L
         private const val BURST_BITS = 20
+
+        /** 一組連拍從第一張到最後一張最多相隔多久（不然慢慢變化的一串照片會一路串成一大組） */
+        private const val BURST_SPAN_MS = 30 * 60 * 1000L
+
+        /** 一組連拍在這個時間內拍完才幫忙預先勾選；拍得比較久的（例如活動現場）讓使用者自己挑 */
+        private const val PRESELECT_SPAN_MS = 5 * 60 * 1000L
 
         /** 不管拍攝時間，幾乎一模一樣（重複存的檔）算同一組 */
         private const val DUPLICATE_BITS = 6
@@ -88,7 +106,7 @@ class AzuTidyActivity : SimpleActivity() {
         }
     }
 
-    private class Photo(val path: String, val time: Long, val size: Long, val pixels: Long)
+    private class Photo(val path: String, val time: Long, val size: Long, val pixels: Long, val favorite: Boolean)
 
     /** 縮圖特徵：左右相鄰比亮暗 64 位元、上下相鄰比亮暗 64 位元、平均亮度、明暗起伏 */
     private class Sig(val h: Long, val v: Long, val mean: Int, val contrast: Int) {
@@ -124,6 +142,9 @@ class AzuTidyActivity : SimpleActivity() {
     private val rows = ArrayList<Row>()
     private val groups = ArrayList<List<Photo>>()
     private val selected = LinkedHashSet<String>()
+
+    /** 不預先勾選的組（拍了比較久的連拍）：用 identity 比，同內容的兩組也分得開 */
+    private val manualGroups = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<List<Photo>, Boolean>())
     private var loading = true
     private var deleting = false
 
@@ -228,6 +249,11 @@ class AzuTidyActivity : SimpleActivity() {
     /** 系統媒體庫裡的照片（不含上鎖、隱藏、排除的資料夾）。where 是額外條件 */
     private fun queryPhotos(where: String?, args: Array<String>?, limit: Int): List<Photo> {
         val photos = ArrayList<Photo>()
+        val favorites = try {
+            getFavoritePaths().map { it.lowercase() }.toHashSet()
+        } catch (e: Exception) {
+            HashSet()
+        }
         val columns = arrayOf(
             MediaStore.Images.Media.DATA, MediaStore.Images.Media.DATE_TAKEN, MediaStore.Images.Media.DATE_MODIFIED,
             MediaStore.Images.Media.SIZE, MediaStore.Images.Media.WIDTH, MediaStore.Images.Media.HEIGHT
@@ -241,7 +267,7 @@ class AzuTidyActivity : SimpleActivity() {
                 var time = if (c.isNull(1)) 0L else c.getLong(1)
                 if (time <= 0L) time = c.getLong(2) * 1000L
                 val pixels = c.getLong(4) * c.getLong(5)
-                photos.add(Photo(path, time, file.length(), pixels))
+                photos.add(Photo(path, time, file.length(), pixels, path.lowercase() in favorites))
             }
         }
         return photos
@@ -278,20 +304,28 @@ class AzuTidyActivity : SimpleActivity() {
         val result = ArrayList<List<Photo>>()
         val grouped = HashSet<String>()
 
-        // 1. 連拍：照時間排，前後兩張時間接近、樣子接近就放同一組
+        // 1. 連拍：照時間排，跟上一張時間接近、而且跟「這組第一張」樣子接近才放同一組，整組最多 30 分鐘。
+        //    只跟上一張比的話，慢慢變化的一串照片會一路串下去，第一張和最後一張根本不像
         var current = ArrayList<Photo>()
+        fun closeGroup() {
+            if (current.size < 2) return
+            result.add(current)
+            if (current.last().time - current.first().time > PRESELECT_SPAN_MS) manualGroups.add(current)
+        }
         for (photo in sorted) {
+            val first = current.firstOrNull()
             val last = current.lastOrNull()
-            if (last != null && abs(photo.time - last.time) <= BURST_GAP_MS &&
-                hashes[photo.path]!!.distance(hashes[last.path]!!) <= BURST_BITS
+            if (first != null && last != null && abs(photo.time - last.time) <= BURST_GAP_MS &&
+                abs(photo.time - first.time) <= BURST_SPAN_MS &&
+                hashes[photo.path]!!.distance(hashes[first.path]!!) <= BURST_BITS
             ) {
                 current.add(photo)
             } else {
-                if (current.size >= 2) result.add(current)
+                closeGroup()
                 current = arrayListOf(photo)
             }
         }
-        if (current.size >= 2) result.add(current)
+        closeGroup()
         result.forEach { g -> g.forEach { grouped.add(it.path) } }
 
         // 2. 重複的檔：不管時間，幾乎一模一樣的
@@ -389,19 +423,29 @@ class AzuTidyActivity : SimpleActivity() {
 
     // ===== 顯示 =====
 
-    private fun showGroups(result: List<List<Photo>>) {
+    /**
+     * keepSelection：不是 null 時保留使用者原本的勾選（丟完一批、照片在別處被刪掉之後重畫清單用），不重新預先勾選。
+     */
+    private fun showGroups(result: List<List<Photo>>, keepSelection: Set<String>? = null) {
         groups.clear()
         rows.clear()
         selected.clear()
+        if (keepSelection != null) {
+            val present = result.flatten().map { it.path }.toHashSet()
+            selected.addAll(keepSelection.filter { it in present })
+        }
+        val preselect = keepSelection == null
         if (mode == MODE_SIMILAR) {
             result.forEachIndexed { index, group ->
                 groups.add(group)
-                // 每組留一張：解析度最高的，一樣的話留檔案最大的；其他先勾起來
-                val keep = group.maxWith(compareBy<Photo> { it.pixels }.thenBy { it.size })
+                // 每組留一張：「我的最愛」優先，再來是解析度最高的，一樣的話留檔案最大的；其他先勾起來。
+                // 最愛一律不預先勾；拍了比較久的連拍整組都不預先勾，讓使用者自己挑
+                val keep = group.maxWith(compareBy<Photo> { it.favorite }.thenBy { it.pixels }.thenBy { it.size })
+                val auto = preselect && group !in manualGroups
                 rows.add(Row(getString(R.string.azu_tidy_group_title, group.size), null, index))
                 group.forEach { photo ->
                     rows.add(Row(null, photo, index))
-                    if (photo !== keep) selected.add(photo.path)
+                    if (auto && photo !== keep && !photo.favorite) selected.add(photo.path)
                 }
             }
             status.text = if (groups.isEmpty()) getString(R.string.azu_tidy_similar_none) else getString(R.string.azu_tidy_similar_found, groups.size)
@@ -412,7 +456,8 @@ class AzuTidyActivity : SimpleActivity() {
             groups.add(recent)
             if (old.isNotEmpty()) {
                 rows.add(Row(getString(R.string.azu_tidy_screenshots_old, OLD_SCREENSHOT_DAYS, old.size), null, 0))
-                old.forEach { rows.add(Row(null, it, 0)); selected.add(it.path) }
+                // 舊截圖先勾起來（我的最愛除外）
+                old.forEach { rows.add(Row(null, it, 0)); if (preselect && !it.favorite) selected.add(it.path) }
             }
             if (recent.isNotEmpty()) {
                 rows.add(Row(getString(R.string.azu_tidy_screenshots_recent, OLD_SCREENSHOT_DAYS, recent.size), null, 1))
@@ -465,33 +510,88 @@ class AzuTidyActivity : SimpleActivity() {
     }
 
     private fun moveToBin() {
-        val paths = ArrayList(selected)
+        val chosen = ArrayList(selected)
+        val photos = groups.flatten().associateBy { it.path }
         deleting = true
         updateAction()
-        movePathsInRecycleBin(paths) { copied ->
-            if (!copied) {
-                runOnUiThread {
-                    deleting = false
-                    updateAction()
-                    toast(org.fossify.commons.R.string.unknown_error_occurred)
-                }
-                return@movePathsInRecycleBin
+        ensureBackgroundThread {
+            // 清單載入之後，照片可能已經在別的地方被刪掉、改名：只處理還在的，其他從清單拿掉
+            val paths = ArrayList(chosen.filter { File(it).isFile })
+            val missing = chosen.filter { it !in paths }.toHashSet()
+            // 回收桶畫面只列相簿資料庫裡有紀錄的照片。整理是直接從系統媒體庫抓的，沒有紀錄的先補一筆，丟進去之後才看得到、救得回來
+            val known = HashMap<String, Set<String>>()
+            paths.forEach { ensureMediaRecord(it, photos[it], known) }
+            if (paths.isEmpty()) {
+                runOnUiThread { finishMove(emptyList(), missing, false) }
+                return@ensureBackgroundThread
             }
-            val items = paths.map { FileDirItem(it, it.getFilenameFromPath()) }
-            deleteFiles(items) { ok ->
-                runOnUiThread {
-                    deleting = false
-                    if (!ok) {
-                        updateAction()
-                        toast(org.fossify.commons.R.string.unknown_error_occurred)
-                        return@runOnUiThread
-                    }
-                    toast(getString(R.string.azu_tidy_moved, paths.size))
-                    val gone = paths.toHashSet()
-                    val left = groups.map { g -> g.filter { it.path !in gone } }
-                    showGroups(if (mode == MODE_SIMILAR) left.filter { it.size >= 2 } else left)
+            movePathsInRecycleBin(paths) { allCopied ->
+                // 只刪「回收桶裡已經有完整一份」的原檔；複製失敗的原檔不動，不會變成半刪
+                val copied = paths.filter { inRecycleBin(it) }
+                if (copied.isEmpty()) {
+                    runOnUiThread { finishMove(emptyList(), missing, true) }
+                    return@movePathsInRecycleBin
+                }
+                deleteFiles(copied.map { FileDirItem(it, it.getFilenameFromPath()) }) { ok ->
+                    val moved = copied.filter { !File(it).exists() }
+                    runOnUiThread { finishMove(moved, missing, !allCopied || !ok || moved.size < copied.size) }
                 }
             }
+        }
+    }
+
+    private fun finishMove(moved: List<String>, missing: Set<String>, failed: Boolean) {
+        if (isDestroyed) return
+        deleting = false
+        if (moved.isNotEmpty()) toast(getString(R.string.azu_tidy_moved, moved.size))
+        if (missing.isNotEmpty()) toast(getString(R.string.azu_tidy_missing, missing.size))
+        if (failed) toast(org.fossify.commons.R.string.unknown_error_occurred)
+        removeFromList(moved.toHashSet() + missing)
+    }
+
+    /** 把這些照片從清單拿掉，其他照片的勾選照舊 */
+    private fun removeFromList(gone: Set<String>) {
+        val left = groups.map { g -> g.filter { it.path !in gone } }
+        showGroups(if (mode == MODE_SIMILAR) left.filter { it.size >= 2 } else left, selected - gone)
+    }
+
+    /** 回收桶裡已經有一份大小一樣的 */
+    private fun inRecycleBin(path: String): Boolean {
+        val copy = File(recycleBinPath, path)
+        return copy.isFile && copy.length() == File(path).length()
+    }
+
+    /** 相簿資料庫沒有這張照片的紀錄就補一筆（known：每個資料夾已經有紀錄的路徑，查過就記著） */
+    private fun ensureMediaRecord(path: String, photo: Photo?, known: HashMap<String, Set<String>>) {
+        try {
+            val parent = path.getParentPath()
+            val inFolder = known.getOrPut(parent) { mediaDB.getMediaFromPath(parent).map { it.path.lowercase() }.toHashSet() }
+            if (path.lowercase() in inFolder) return
+            val file = File(path)
+            val type = when {
+                path.isRawFast() -> TYPE_RAWS
+                path.isSvg() -> TYPE_SVGS
+                path.isGif() -> TYPE_GIFS
+                else -> TYPE_IMAGES
+            }
+            mediaDB.insert(
+                Medium(
+                    null, file.name, path, parent, file.lastModified(), photo?.time ?: file.lastModified(),
+                    file.length(), type, 0, photo?.favorite == true, 0L, 0L
+                )
+            )
+        } catch (ignored: Exception) {
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // 從這裡點進看圖頁，可能在那邊刪掉、改名了：回來時把不在的照片從清單拿掉
+        if (loading || deleting || groups.isEmpty()) return
+        val paths = groups.flatten().map { it.path }
+        ensureBackgroundThread {
+            val gone = paths.filter { !File(it).isFile }.toHashSet()
+            if (gone.isNotEmpty()) runOnUiThread { if (!isDestroyed && !deleting) removeFromList(gone) }
         }
     }
 

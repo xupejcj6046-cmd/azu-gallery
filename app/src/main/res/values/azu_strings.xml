@@ -207,4 +207,5 @@
     <string name="azu_tidy_confirm_whole_group">Note: every photo of at least one group is checked, so none of that group will be left.</string>
     <string name="azu_tidy_bin_off">The recycle bin is turned off. Tidy up only moves photos to the recycle bin, so please turn on the recycle bin in Settings first.</string>
     <string name="azu_tidy_moved">Moved %d items to the recycle bin</string>
+    <string name="azu_tidy_missing">%d items were no longer there (deleted or renamed elsewhere) and were removed from the list</string>
 </resources>
