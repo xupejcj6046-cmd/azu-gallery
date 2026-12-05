@@ -76,6 +76,7 @@
     <string name="azu_collage_need_images">Select 2 to %d images</string>
     <string name="azu_discard_changes">Discard your changes?</string>
     <string name="azu_save">Save</string>
+    <string name="azu_send">Send (saves a copy, then share)</string>
     <string name="azu_save_keep_original">Save (keeps the original, revert later from the photo menu)</string>
     <string name="azu_save_overwrite">Save over the original</string>
     <string name="azu_save_copy">Save as copy (keeps the original untouched)</string>

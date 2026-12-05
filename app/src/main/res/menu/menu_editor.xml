@@ -12,6 +12,12 @@
         android:icon="@drawable/azu_ic_redo"
         android:title="@string/azu_history_redo"
         app:showAsAction="always" />
+    <!-- Azu 相簿：傳送＝另存一張再跳分享選單，跟儲存並排、不收進「更多選項」 -->
+    <item
+        android:id="@+id/share"
+        android:icon="@drawable/ic_share_vector"
+        android:title="@string/azu_send"
+        app:showAsAction="always" />
     <item
         android:id="@+id/save_as"
         android:icon="@drawable/ic_check_vector"
@@ -28,11 +34,6 @@
         android:icon="@drawable/ic_edit_vector"
         android:title="@string/edit_with"
         app:showAsAction="never" />
-    <item
-        android:id="@+id/share"
-        android:icon="@drawable/ic_share_vector"
-        android:title="@string/share"
-        app:showAsAction="ifRoom" />
     <item
         android:id="@+id/azu_reset"
         android:title="@string/azu_history_reset"

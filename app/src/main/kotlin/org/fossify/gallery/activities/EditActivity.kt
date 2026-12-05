@@ -3,6 +3,7 @@ package org.fossify.gallery.activities
 import android.content.ClipData
 import android.content.ComponentName
 import android.content.Intent
+import android.widget.Toast
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Point
@@ -71,6 +72,9 @@ import org.fossify.gallery.azu.AzuAdjustParams
 import org.fossify.gallery.azu.AzuGeometryView
 import org.fossify.gallery.azu.AzuKeepDates
 import org.fossify.gallery.azu.AzuMarkupView
+import org.fossify.gallery.azu.AzuPrefs
+import org.fossify.gallery.azu.AzuQuickEdit
+import org.fossify.gallery.azu.AzuShareClean
 import org.fossify.gallery.azu.AzuOriginals
 import org.fossify.gallery.azu.azuIsShrunkForEdit
 import org.fossify.gallery.azu.azuLoadEditableBitmap
@@ -87,7 +91,6 @@ import org.fossify.gallery.extensions.proposeNewFilePath
 import org.fossify.gallery.extensions.readExif
 import org.fossify.gallery.extensions.resolveUriScheme
 import org.fossify.gallery.extensions.showContentDescriptionOnLongClick
-import org.fossify.gallery.extensions.writeBitmapToCache
 import org.fossify.gallery.extensions.writeExif
 import org.fossify.gallery.helpers.ASPECT_RATIO_FOUR_THREE
 import org.fossify.gallery.helpers.ASPECT_RATIO_FREE
@@ -139,12 +142,12 @@ class EditActivity : BaseCropActivity() {
     private var currAspectRatio = ASPECT_RATIO_FREE
     private var isCropIntent = false
     private var isEditingWithThirdParty = false
-    private var isSharingBitmap = false
     private var azuSharedIn = false        // 從別的 App「分享」進來的照片（只能另存，不覆蓋）
     private var azuShareAfterSave = false  // 存好之後接著跳出分享選單
     private var azuTextHintShown = false   // 文字工具的用法提示，一次編輯只跳一次
     private var azuToolOffHintShown = false  // 工具關掉時的提示（單指移動、兩指縮放），一次編輯只跳一次
     private val azuToolRipples = HashMap<android.widget.ImageView, android.graphics.drawable.Drawable?>()
+    private var azuSendDirect = false      // 「傳送」：另存時不跳對話框，直接用預設的資料夾和檔名
     private var wasDrawCanvasPositioned = false
     private var azuDraggingWidth = false
 
@@ -236,7 +239,7 @@ class EditActivity : BaseCropActivity() {
                 R.id.azu_reset -> azuReset()
                 R.id.overwrite_original -> startSaveFlow(overwrite = true)
                 R.id.edit -> editWith()
-                R.id.share -> shareImage()
+                R.id.share -> azuSend()
                 else -> return@setOnMenuItemClickListener false
             }
             return@setOnMenuItemClickListener true
@@ -311,10 +314,12 @@ class EditActivity : BaseCropActivity() {
             binding.editorToolbar.menu.findItem(R.id.azu_undo).isVisible = false
             binding.editorToolbar.menu.findItem(R.id.azu_redo).isVisible = false
             binding.editorToolbar.menu.findItem(R.id.azu_reset).isVisible = false
+            binding.editorToolbar.menu.findItem(R.id.share).isVisible = false
         }
 
         loadDefaultImageView()
         setupBottomActions()
+        azuRestoreLastTool()
 
         if (config.lastEditorCropAspectRatio == ASPECT_RATIO_OTHER) {
             if (config.lastEditorCropOtherAspectRatioX == 0f) {
@@ -374,8 +379,11 @@ class EditActivity : BaseCropActivity() {
                     ColorModeHelper.setColorModeForImage(this@EditActivity, bitmap, config.ultraHdrRendering)
                     val currentFilter = getFiltersAdapter()?.getCurrentFilter()
                     if (filterInitialBitmap == null && !azuFirstLoadDone) {
-                        loadCropImageView()
-                        bottomCropRotateClicked()
+                        // Azu 相簿：有記住上次用的工具就直接打開它，沒記過才照原本先進「變形」
+                        if (!azuRestoreLastAction()) {
+                            loadCropImageView()
+                            bottomCropRotateClicked()
+                        }
                     }
                     azuFirstLoadDone = true
 
@@ -480,12 +488,6 @@ class EditActivity : BaseCropActivity() {
 
         setOldExif()
 
-        if (isSharingBitmap) {
-            isSharingBitmap = false
-            shareBitmap(bitmap)
-            return
-        }
-
         if (isCropIntent) {
             resolveUriScheme(
                 uri = saveUri,
@@ -543,44 +545,38 @@ class EditActivity : BaseCropActivity() {
         }
     }
 
-    private fun shareImage() {
-        ensureBackgroundThread {
-            // Azu 相簿：做不出要分享的圖（記憶體不夠、圖片讀不到）時只提示，不要閃退
-            try {
-                when {
-                    binding.defaultImageView.isVisible() -> {
-                        val currentFilter = getFiltersAdapter()?.getCurrentFilter()
-                        val originalBitmap = getOriginalBitmap()
-                        currentFilter?.filter?.processFilter(originalBitmap)
-                        shareBitmap(AzuAdjust.apply(originalBitmap, azuAdjust.copy()))
-                    }
-
-                    binding.cropImageView.isVisible() -> {
-                        isSharingBitmap = true
-                        runOnUiThread {
-                            cropImage()
-                        }
-                    }
-
-                    binding.editorDrawCanvas.isVisible() -> binding.editorDrawCanvas.render()?.let { shareBitmap(it) }
-                    binding.azuGeometryView.isVisible() -> binding.azuGeometryView.render()?.let { shareBitmap(it) }
-                }
-            } catch (_: OutOfMemoryError) {
-                toast(org.fossify.commons.R.string.out_of_memory_error)
-            } catch (e: Exception) {
-                showErrorToast(e)
-            }
+    /**
+     * Azu 相簿：「傳送」：另存一張（原圖不動，拍攝日期、檔案時間照抄原檔），存好直接跳出分享選單、
+     * 不問存檔方式也不跳另存對話框；分享出去的那份照設定去掉位置。分享進來的圖一樣另存到「圖片」。
+     */
+    /** Azu 相簿：打開編輯器時直接是上次用的工具（例如上次加字，這次一打開就是加字）。只記在這台手機 */
+    private fun azuRestoreLastTool() {
+        if (isCropIntent) return
+        AzuQuickEdit.lastDrawTool(this)?.let {
+            binding.editorDrawCanvas.tool = it
+            updateAzuMarkupButtons()
         }
     }
 
-    private fun shareBitmap(bitmap: Bitmap) {
-        writeBitmapToCache(saveUri, bitmap) {
-            if (it != null) {
-                sharePathIntent(it, BuildConfig.APPLICATION_ID)
-            } else {
-                toast(org.fossify.commons.R.string.unknown_error_occurred)
-            }
+    /** 圖第一次載入好時呼叫：打開上次用的那一類工具。回傳 false 表示沒記過（照原本的預設） */
+    private fun azuRestoreLastAction(): Boolean {
+        if (isCropIntent) return false
+        val action = AzuQuickEdit.lastAction(this)
+        val known = listOf(PRIMARY_ACTION_FILTER, PRIMARY_ACTION_CROP_ROTATE, PRIMARY_ACTION_DRAW, PRIMARY_ACTION_ADJUST, PRIMARY_ACTION_GEOMETRY)
+        if (action !in known) return false
+        currPrimaryAction = action
+        updatePrimaryActionButtons()
+        return true
+    }
+
+    private fun azuSend() {
+        if (azuChaining) {
+            toast(R.string.azu_loading_image)
+            return
         }
+        azuShareAfterSave = true
+        azuSendDirect = true
+        startSaveFlow(overwrite = false)
     }
 
     private fun getFiltersAdapter(): FiltersAdapter? {
@@ -800,6 +796,7 @@ class EditActivity : BaseCropActivity() {
                     }
                     canvas.tool = tool
                     canvas.toolActive = true
+                    AzuQuickEdit.setLastDrawTool(this, tool)
                 }
                 updateAzuMarkupButtons()
             }
@@ -935,6 +932,7 @@ class EditActivity : BaseCropActivity() {
         // Azu 相簿：換到別的模式前，先把目前的改動接下去
         if (azuMaybeChain()) return
         azuLastAction = currPrimaryAction
+        if (!isCropIntent) AzuQuickEdit.setLastAction(this, currPrimaryAction)
         if (binding.cropImageView.isGone() && currPrimaryAction == PRIMARY_ACTION_CROP_ROTATE) {
             loadCropImageView()
         } else if (binding.defaultImageView.isGone() && (currPrimaryAction == PRIMARY_ACTION_FILTER || currPrimaryAction == PRIMARY_ACTION_ADJUST)) {
@@ -943,8 +941,8 @@ class EditActivity : BaseCropActivity() {
             azuLoadGeometryView()
         } else if (binding.editorDrawCanvas.isGone() && currPrimaryAction == PRIMARY_ACTION_DRAW) {
             loadDrawCanvas()
-            // 每次進畫圖模式都預設開著手繪（進來就能畫）
-            binding.editorDrawCanvas.tool = AzuMarkupView.Tool.PEN
+            // 每次進畫圖模式都開著上次用的工具（沒記過是手繪），進來就能畫
+            binding.editorDrawCanvas.tool = AzuQuickEdit.lastDrawTool(this) ?: AzuMarkupView.Tool.PEN
             binding.editorDrawCanvas.toolActive = true
             updateAzuMarkupButtons()
         }
@@ -1148,18 +1146,26 @@ class EditActivity : BaseCropActivity() {
     }
 
     private fun resolveSaveAsPath(callback: (String) -> Unit) {
+        // Azu 相簿：「傳送」不跳對話框，直接用對話框本來會填的位置（檔名_1、_2…，不會蓋掉別的檔）
+        fun ask(path: String, append: Boolean) {
+            if (azuSendDirect) {
+                ensureWritablePath(targetPath = AzuQuickEdit.copyPath(this, path, append), confirmOverwrite = false) { callback(it) }
+            } else {
+                SaveAsDialog(this, path, append, callback = callback)
+            }
+        }
         runOnUiThread {
             resolveUriScheme(
                 uri = saveUri,
                 onPath = {
-                    SaveAsDialog(this, it, true, callback = callback)
+                    ask(it, true)
                 },
                 onContentUri = {
                     if (azuSharedIn) {
-                        SaveAsDialog(this, azuSharedInSavePath(it), true, callback = callback)
+                        ask(azuSharedInSavePath(it), true)
                     } else {
                         val (path, append) = proposeNewFilePath(it)
-                        SaveAsDialog(this, path, append, callback = callback)
+                        ask(path, append)
                     }
                 }
             )
@@ -1425,6 +1431,7 @@ class EditActivity : BaseCropActivity() {
             labels.add(getString(label))
             actions.add {
                 azuShareAfterSave = share
+                azuSendDirect = false
                 startSaveFlow(overwrite)
             }
         }
@@ -1460,6 +1467,27 @@ class EditActivity : BaseCropActivity() {
 
     /** 存好之後跳出分享選單（不列出本編輯器自己），然後關掉編輯器 */
     private fun azuShareSavedAndFinish(path: String?, contentUri: Uri?) {
+        // 跟看圖頁的分享一樣，照設定把位置拿掉（存在相簿裡的那張不動，分享的是去掉位置的複本）
+        ensureBackgroundThread {
+            val local = path ?: contentUri?.let { getRealPathFromURI(it) }
+            // 找不到實際路徑（別的 App 給的網址、覆蓋存回去）：沒辦法做複本，有位置資訊的話先提醒
+            val cannotStrip = local == null && contentUri != null && AzuPrefs.stripLocationOnShare(this) && try {
+                contentResolver.openInputStream(contentUri)?.use { AzuShareClean.hasLocation(ExifInterface(it)) } == true
+            } catch (_: Exception) {
+                false
+            }
+            runOnUiThread {
+                if (local != null) {
+                    AzuShareClean.prepare(this, arrayListOf(local)) { azuOpenShareAndFinish(it.first(), null) }
+                } else {
+                    if (cannotStrip) toast(getString(R.string.azu_share_location_failed, 1), Toast.LENGTH_LONG)
+                    azuOpenShareAndFinish(null, contentUri)
+                }
+            }
+        }
+    }
+
+    private fun azuOpenShareAndFinish(path: String?, contentUri: Uri?) {
         ensureBackgroundThread {
             val shareUri = contentUri ?: path?.let { getFinalUriFromPath(it, BuildConfig.APPLICATION_ID) }
             runOnUiThread {
