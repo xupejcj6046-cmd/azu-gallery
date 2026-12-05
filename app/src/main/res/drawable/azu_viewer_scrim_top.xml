@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Azu 相簿：看圖頁上方工具列（返回、檔名、選單）的底。原本從最上面 80% 黑淡到透明，
+     檔名和按鈕在偏下、很淡的那段，白色的圖上看不清楚。改成工具列那一段穩定的深色，只有最下面 12dp 淡出 -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:bottom="12dp">
+        <shape>
+            <gradient
+                android:angle="270"
+                android:endColor="#A6000000"
+                android:startColor="#CC000000" />
+        </shape>
+    </item>
+    <item
+        android:gravity="bottom"
+        android:height="12dp">
+        <shape>
+            <gradient
+                android:angle="270"
+                android:endColor="@android:color/transparent"
+                android:startColor="#A6000000" />
+        </shape>
+    </item>
+</layer-list>

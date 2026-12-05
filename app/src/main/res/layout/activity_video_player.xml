@@ -56,7 +56,7 @@
         android:layout_height="0dp"
         android:layout_alignBottom="@id/video_appbar"
         android:layout_alignParentTop="true"
-        android:background="@drawable/gradient_background_flipped"
+        android:background="@drawable/azu_viewer_scrim_top"
         android:contentDescription="@null"
         android:minHeight="@dimen/default_status_action_height" />
 
@@ -66,7 +66,7 @@
         android:layout_height="match_parent"
         android:layout_alignTop="@+id/video_time_holder"
         android:layout_alignParentBottom="true"
-        android:background="@drawable/gradient_background"
+        android:background="@drawable/azu_viewer_scrim_bottom"
         tools:ignore="UnknownIdInLayout" />
 
     <include

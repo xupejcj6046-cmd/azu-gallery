@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Azu 相簿：看圖頁下方按鈕列的底。原本是從最下面 80% 黑漸漸淡到透明，按鈕剛好落在很淡的那段，
+     白色的圖上看不清楚（12/05 使用者回報）。改成按鈕那一段穩定的深色，只有最上面 24dp 淡出 -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:top="24dp">
+        <shape>
+            <gradient
+                android:angle="90"
+                android:endColor="#A6000000"
+                android:startColor="#CC000000" />
+        </shape>
+    </item>
+    <item
+        android:gravity="top"
+        android:height="24dp">
+        <shape>
+            <gradient
+                android:angle="90"
+                android:endColor="@android:color/transparent"
+                android:startColor="#A6000000" />
+        </shape>
+    </item>
+</layer-list>

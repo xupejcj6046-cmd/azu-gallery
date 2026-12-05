@@ -8,6 +8,7 @@ import org.fossify.gallery.azu.AzuVirtualFolders
 import org.fossify.gallery.azu.openComicArchive
 import android.os.Bundle
 import android.os.Handler
+import android.os.Looper
 import android.provider.MediaStore
 import android.provider.MediaStore.Images
 import android.provider.MediaStore.Video
@@ -1542,6 +1543,13 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
         textToSearch: String = binding.mainMenu.getCurrentQuery(),
         forceRecreate: Boolean = false
     ) {
+        // Azu 相簿：背景掃描也會呼叫這裡；清單還沒建好時，背景和畫面執行緒會各建一個清單、先後換上去（多重畫一次）。
+        // 一律回到畫面執行緒做，第二次進來時就看得到第一次建好的清單，只更新內容
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            val copy = dirs.clone() as ArrayList<Directory>
+            runOnUiThread { if (!isDestroyed) setupAdapter(copy, textToSearch, forceRecreate) }
+            return
+        }
         val currAdapter = binding.directoriesGrid.adapter
         val distinctDirs = dirs
             .distinctBy { it.path.getDistinctPath() }

@@ -16,7 +16,7 @@
         android:layout_height="0dp"
         android:layout_alignBottom="@id/fragment_viewer_appbar"
         android:layout_alignParentTop="true"
-        android:background="@drawable/gradient_background_flipped"
+        android:background="@drawable/azu_viewer_scrim_top"
         android:contentDescription="@null" />
 
     <include

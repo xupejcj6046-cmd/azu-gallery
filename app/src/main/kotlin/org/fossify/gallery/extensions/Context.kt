@@ -1025,6 +1025,9 @@ fun Context.removeInvalidDBDirectories(dirs: ArrayList<Directory>? = null) {
     dirsToCheck.filter {
         !it.areFavorites()
                 && !it.isRecycleBin()
+                // Azu 相簿：最近編輯、去年今天不是真的資料夾，路徑本來就不存在；
+                // 以前每次讀快取都被這裡刪掉，打開資料夾畫面要等掃描完才補回最上面，整個清單往下擠一次（看起來像閃一下）
+                && !it.isAzuVirtual()
                 && !getDoesFilePathExist(it.path, OTGPath)
                 && it.path != config.tempFolderPath
     }.forEach {

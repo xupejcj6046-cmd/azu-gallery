@@ -21,7 +21,7 @@
         android:minHeight="@dimen/default_status_action_height"
         android:layout_alignBottom="@id/medium_viewer_appbar"
         android:layout_alignParentTop="true"
-        android:background="@drawable/gradient_background_flipped"
+        android:background="@drawable/azu_viewer_scrim_top"
         android:contentDescription="@null" />
 
     <com.google.android.material.appbar.AppBarLayout
