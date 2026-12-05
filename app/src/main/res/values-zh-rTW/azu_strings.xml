@@ -129,7 +129,7 @@
     <string name="azu_save_to_gallery">存到相簿（另存一張）</string>
     <string name="azu_save_to_gallery_and_share">存到相簿並分享</string>
     <string name="azu_whats_new_title">已更新到 %s</string>
-    <string name="azu_whats_new_text">• 改名「阿梓相簿」，資料和設定都沒變；編輯可以加字、按「傳送」直接分享，存檔保留原日期\n• 看圖雙擊放大、再雙擊回原尺寸；長按往下拖連選；新資料夾「最近編輯」「去年今天」\n• 新：照片可以加標籤（看圖下排的標籤按鈕），主畫面多一個「標籤」資料夾，可以匯出／匯入\n• 新：搜尋直接列出符合的照片；批次改名先看預覽；資料夾可以照類型或儲存位置分區\n• 新：右上選單「統計」看張數、大小、每年拍了多少；關於頁新增「回報問題」</string>
+    <string name="azu_whats_new_text">• 改名「阿梓相簿」，資料和設定都沒變；編輯可以加字、按「傳送」直接分享，存檔保留原日期\n• 看圖雙擊放大、再雙擊回原尺寸；長按往下拖連選；新資料夾「最近編輯」「去年今天」\n• 新：照片可以加標籤（看圖下排的標籤按鈕），主畫面多一個「標籤」資料夾；匯出時可選要不要含上鎖資料夾\n• 新：搜尋直接列出符合的照片；批次改名先看預覽；資料夾可以照類型或儲存位置分區\n• 新：右上選單「統計」看張數、大小、每年拍了多少；關於頁新增「回報問題」</string>
     <string name="azu_got_it">知道了</string>
     <string name="azu_update_title">有新版可以下載</string>
     <string name="azu_update_message">阿梓相簿有新版 %1$s（你目前是 %2$s）。\n\n按「下載」會用瀏覽器下載安裝檔，下載完在手機上開啟就會更新，資料和設定都會留著。</string>
