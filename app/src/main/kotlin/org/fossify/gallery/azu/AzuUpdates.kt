@@ -66,11 +66,44 @@ object AzuUpdates {
             dialogShowing = true
             return
         }
+        if (shouldWarnBeta(activity)) {
+            showBetaWarning(activity)
+            return
+        }
         if (shouldShowWhatsNew(activity)) {
             showWhatsNew(activity, markSeen = true)
             return
         }
         maybeCheckForUpdate(activity)
+    }
+
+    // ----- 測試版第一次打開：提醒先備份 -----
+
+    private const val KEY_BETA_WARNED = "beta_warned"
+
+    /** 版本名稱有「test／beta／試用／測試」的是給別人試的測試版 */
+    fun isBetaBuild(versionName: String = BuildConfig.VERSION_NAME) =
+        Regex("(?i)(test|beta|試用|測試)").containsMatchIn(versionName)
+
+    private fun shouldWarnBeta(activity: Activity) = isBetaBuild() && !prefs(activity).getBoolean(KEY_BETA_WARNED, false)
+
+    private fun showBetaWarning(activity: Activity) {
+        if (activity.isFinishing || activity.isDestroyed) return
+        dialogShowing = true
+        activity.getAlertDialogBuilder()
+            .setTitle(R.string.azu_beta_title)
+            .setMessage(R.string.azu_beta_text)
+            .setPositiveButton(R.string.azu_got_it) { _, _ ->
+                prefs(activity).edit().putBoolean(KEY_BETA_WARNED, true).apply()
+                // 第一次安裝不會有「這版更新了什麼」；這裡記下已看過，免得下一次打開又跳
+                if (prefs(activity).getInt(KEY_SEEN_CODE, -1) == -1 && !wasUpdated(activity)) {
+                    prefs(activity).edit().putInt(KEY_SEEN_CODE, BuildConfig.VERSION_CODE).apply()
+                }
+            }
+            // 一定要按「知道了」才會關，避免一閃就被點掉
+            .setCancelable(false)
+            .setOnDismissListener { dialogShowing = false }
+            .show()
     }
 
     // ----- 這版更新了什麼 -----

@@ -112,7 +112,6 @@
     <string name="azu_save">Save</string>
     <string name="azu_send">Send (saves a copy, then share)</string>
     <string name="azu_save_keep_original">Save (keeps the original, revert later from the photo menu)</string>
-    <string name="azu_save_overwrite">Save over the original</string>
     <string name="azu_save_copy">Save as copy (keeps the original untouched)</string>
     <string name="azu_backup_failed">Could not keep the original, please save as a copy</string>
     <string name="azu_revert_original">Revert to original</string>
@@ -127,11 +126,10 @@
     <string name="azu_history_reset_done">Back to the original. Use "Redo step" to bring changes back.</string>
     <string name="azu_edit_shared_label">Edit with Azu Gallery</string>
     <string name="azu_save_and_share">Save and share (keeps the original)</string>
-    <string name="azu_save_overwrite_and_share">Save and share</string>
     <string name="azu_save_to_gallery">Save to gallery (as a new photo)</string>
     <string name="azu_save_to_gallery_and_share">Save to gallery and share</string>
     <string name="azu_whats_new_title">Updated to %s</string>
-    <string name="azu_whats_new_text">• Now called “阿梓相簿” (data and settings unchanged); add text in the editor, “Send” shares right away, saved photos keep their dates\n• Double tap to zoom in, again to go back; long press and drag to select; new “Recently edited” and “On this day” folders\n• New: tag photos (tag button in the viewer), a “Tags” folder on the main screen, export / import\n• New: main screen search lists matching photos; batch rename shows a preview; folders can be grouped by type or storage\n• New: “Statistics” in the top menu; photos in locked folders no longer show up in Favorites; “Report a problem” in settings</string>
+    <string name="azu_whats_new_text">• Safer saving: edits, rotations and resizes are written and checked first, then swapped in; a crash or power loss mid-save no longer breaks the original\n• Rotating or resizing over a photo now keeps the original too; use “Restore original photo” in the photo menu\n• HEIC, AVIF, GIF and animated images can’t be saved back; they are saved as a .jpg copy and the original stays untouched\n• Move / copy no longer offers “Overwrite” for files with the same name; only skip or keep both</string>
     <string name="azu_got_it">Got it</string>
     <string name="azu_update_title">New version available</string>
     <string name="azu_update_message">Azu Gallery %1$s is available (you have %2$s).\n\nTap "Download" to download the installer in your browser, then open it to update. Your data and settings are kept.</string>
@@ -268,4 +266,8 @@
     <string name="azu_reset_hints">Show tips again</string>
     <string name="azu_reset_hints_summary">Tips you ticked “Don\'t show again” on will appear again</string>
     <string name="azu_reset_hints_done">Tips will appear again</string>
+    <string name="azu_rotate_unsupported">This format cannot be rotated in place (HEIC, AVIF, animated images…). Save a rotated copy as .jpg instead</string>
+    <string name="azu_resize_unsupported">This format cannot be resized in place (HEIC, AVIF, GIF, animated images…). The original was not changed</string>
+    <string name="azu_beta_title">This is a test version</string>
+    <string name="azu_beta_text">Azu Gallery is made by one person and this version is still being tested.\n\n• Before using it, please back up important photos (for example to Google Photos or a computer).\n• Deleted photos go to the recycle bin first and can be restored for 30 days by default.\n• When you save an edit, rotation or resize over a photo, the original is kept inside the app and can be brought back with “Restore original photo” in the photo menu. Uninstalling the app also removes these kept originals.\n• Found a problem? Main screen ⋮ → Settings → Report a problem. After a crash, the app also asks when you open it again.</string>
 </resources>

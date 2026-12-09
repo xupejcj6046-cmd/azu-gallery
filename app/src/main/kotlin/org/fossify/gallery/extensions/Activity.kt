@@ -21,6 +21,8 @@ import android.util.DisplayMetrics
 import androidx.appcompat.app.AppCompatActivity
 import androidx.exifinterface.media.ExifInterface
 import org.fossify.gallery.azu.AzuKeepDates
+import org.fossify.gallery.azu.AzuOriginals
+import org.fossify.gallery.azu.AzuSafeWrite
 import com.bumptech.glide.Glide
 import com.bumptech.glide.load.DecodeFormat
 import com.bumptech.glide.load.engine.DiskCacheStrategy
@@ -694,7 +696,15 @@ fun AppCompatActivity.fixDateTaken(
     }
 }
 
-fun BaseSimpleActivity.saveRotatedImageToFile(oldPath: String, newPath: String, degrees: Int, showToasts: Boolean, callback: () -> Unit) {
+/** Azu 相簿：[onFailure] 是沒存成功時呼叫（批次旋轉要靠它把計數減下來，不然整批卡在選取模式） */
+fun BaseSimpleActivity.saveRotatedImageToFile(
+    oldPath: String,
+    newPath: String,
+    degrees: Int,
+    showToasts: Boolean,
+    onFailure: () -> Unit = {},
+    callback: () -> Unit
+) {
     var newDegrees = degrees
     if (newDegrees < 0) {
         newDegrees += 360
@@ -706,55 +716,85 @@ fun BaseSimpleActivity.saveRotatedImageToFile(oldPath: String, newPath: String, 
         }
     }
 
-    val tmpPath = "$recycleBinPath/.tmp_${newPath.getFilenameFromPath()}"
-    val tmpFileDirItem = FileDirItem(tmpPath, tmpPath.getFilenameFromPath())
+    // Azu 相簿：不能用 EXIF 方向標記轉的（PNG、WebP，或存成另一個檔），要重新存一次圖。
+    // 要寫的檔存不回它的格式（HEIC、AVIF、BMP、會動的 PNG／WebP…）不做：寫回去會變成 JPG 內容配錯的副檔名、動畫只剩一格。
+    // （另存成新的 .jpg／.png 不受影響：原檔不動，會動的圖另存就是存第一格）
+    if (!AzuSafeWrite.canRewriteInPlace(newPath)) {
+        if (showToasts) toast(R.string.azu_rotate_unsupported)
+        onFailure()
+        return
+    }
+
+    // JPG 存成 JPG 才直接複製位元組、只改方向標記；JPG 另存成 .png／.webp 要重新存圖，不然會變成 JPG 內容配 .png 檔名
+    val copyJpg = oldPath.isJpg() && newPath.isJpg()
+    val oldLastModified = File(oldPath).lastModified()
+    // 要重新存圖的，原本的 EXIF（拍攝日期、時區）先讀起來，存完再寫回去
+    val oldExif = if (copyJpg) null else try {
+        ExifInterface(oldPath)
+    } catch (_: Exception) {
+        null
+    }
     try {
-        getFileOutputStream(tmpFileDirItem) {
-            if (it == null) {
-                if (showToasts) {
-                    toast(org.fossify.commons.R.string.unknown_error_occurred)
-                }
-                return@getFileOutputStream
-            }
-
-            val oldLastModified = File(oldPath).lastModified()
-            // Azu 相簿：不是 JPG 的會重新存一次圖，原本的 EXIF（拍攝日期、時區）先讀起來，存完再寫回去
-            val oldExif = if (oldPath.isJpg()) null else try {
-                ExifInterface(oldPath)
-            } catch (_: Exception) {
-                null
-            }
-            if (oldPath.isJpg()) {
-                copyFile(oldPath, tmpPath)
-                saveExifRotation(ExifInterface(tmpPath), newDegrees)
-            } else {
-                val inputstream = getFileInputStreamSync(oldPath)
-                val bitmap = BitmapFactory.decodeStream(inputstream)
-                saveFile(tmpPath, bitmap, it as FileOutputStream, newDegrees)
-            }
-
-            copyFile(tmpPath, newPath)
-            if (oldExif != null) {
-                AzuKeepDates.writeExif(this, oldExif, newPath)
-            }
-            fileRotatedSuccessfully(newPath, oldLastModified)
-            // 掃描會照檔案時間重寫媒體庫日期；記憶卡上檔案時間改不了時，掃完再改回原檔的
-            rescanPaths(arrayListOf(newPath)) { AzuKeepDates.afterRescan(this, newPath, oldLastModified) }
-
-            it.flush()
-            it.close()
-            callback.invoke()
+        // 要蓋掉已經存在的檔案（原地旋轉，或另存時選了已有的檔名）：先把它備份到 App 裡，之後可以「復原成原始照片」
+        if (File(newPath).exists() && !AzuOriginals.backup(this, newPath)) {
+            if (showToasts) toast(R.string.azu_backup_failed)
+            onFailure()
+            return
         }
+
+        val write: (OutputStream) -> Boolean = if (copyJpg) {
+            { out -> getFileInputStreamSync(oldPath)!!.use { it.copyTo(out) }; true }
+        } else {
+            { out ->
+                val bitmap = getFileInputStreamSync(oldPath).use { BitmapFactory.decodeStream(it) }
+                if (bitmap == null) false else {
+                    val matrix = Matrix().apply { postRotate(newDegrees.toFloat()) }
+                    val bmp = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+                    val (format, quality) = AzuSafeWrite.formatFor(newPath, File(oldPath))
+                    bmp.compress(format, quality, out)
+                }
+            }
+        }
+
+        // 方向標記、原本的 EXIF 都在暫存檔上改好，才換上去（不在原檔上原地改）
+        var result = AzuSafeWrite.replace(File(newPath), prepare = { tmp ->
+            if (copyJpg) {
+                saveExifRotation(ExifInterface(tmp.path), newDegrees)
+                true
+            } else {
+                AzuKeepDates.writeExif(this, oldExif, tmp.path)
+            }
+        }) { write(it) }
+        if (result == AzuSafeWrite.Result.NO_DIRECT_ACCESS) {
+            // 記憶卡這類只能走系統文件介面的位置：照原本的方式寫（要蓋掉的檔上面已經備份）
+            val out = getFileOutputStreamSync(newPath, newPath.getMimeType())
+            result = if (out == null) AzuSafeWrite.Result.FAILED else {
+                val ok = try { out.use { write(it) } } catch (e: Exception) { false }
+                if (ok) AzuSafeWrite.Result.OK else AzuSafeWrite.Result.FAILED
+            }
+            if (result == AzuSafeWrite.Result.OK) {
+                if (copyJpg) saveImageRotation(newPath, newDegrees) else AzuKeepDates.writeExif(this, oldExif, newPath)
+            }
+        }
+        if (result != AzuSafeWrite.Result.OK) {
+            if (showToasts) toast(R.string.image_editing_failed)
+            onFailure()
+            return
+        }
+        fileRotatedSuccessfully(newPath, oldLastModified)
+        // 掃描會照檔案時間重寫媒體庫日期；記憶卡上檔案時間改不了時，掃完再改回原檔的
+        rescanPaths(arrayListOf(newPath)) { AzuKeepDates.afterRescan(this, newPath, oldLastModified) }
+        callback.invoke()
     } catch (e: OutOfMemoryError) {
         if (showToasts) {
             toast(org.fossify.commons.R.string.out_of_memory_error)
         }
+        onFailure()
     } catch (e: Exception) {
         if (showToasts) {
             showErrorToast(e)
         }
-    } finally {
-        tryDeleteFileDirItem(tmpFileDirItem, false, true)
+        onFailure()
     }
 }
 
@@ -762,7 +802,15 @@ fun Activity.tryRotateByExif(path: String, degrees: Int, showToasts: Boolean, ca
     return try {
         val file = File(path)
         val oldLastModified = file.lastModified()
-        if (saveImageRotation(path, degrees)) {
+        // Azu 相簿：原本是直接在原檔上改方向標記（改到一半閃退，原檔就壞了）。
+        // 改成複製一份到同資料夾的暫存檔、在暫存檔上改、確認打得開再換上；記憶卡這類不能直接寫的才照原本的方式
+        // 這裡沒有先備份原檔，所以換不上去時不准用「複製蓋過去」：回傳 false，改走下面會先備份的重新寫檔路徑
+        val safe = AzuSafeWrite.replace(file, prepare = { tmp ->
+            saveExifRotation(ExifInterface(tmp.path), degrees)
+            true
+        }, allowCopyFallback = false) { out -> file.inputStream().use { it.copyTo(out) }; true }
+        if (safe == AzuSafeWrite.Result.FAILED) return false
+        if (safe == AzuSafeWrite.Result.OK || saveImageRotation(path, degrees)) {
             fileRotatedSuccessfully(path, oldLastModified)
             callback.invoke()
             if (showToasts) {
@@ -897,28 +945,47 @@ fun BaseSimpleActivity.launchResizeImageDialog(path: String, callback: (() -> Un
     }
 }
 
-fun BaseSimpleActivity.resizeImage(oldPath: String, newPath: String, size: Point, callback: (success: Boolean) -> Unit) {
-    var oldExif: ExifInterface?
-    val inputStream = contentResolver.openInputStream(Uri.fromFile(File(oldPath)))
-    oldExif = ExifInterface(inputStream!!)
+/** [quiet]：批次縮圖時不要每張不支援的都跳提示（最後會統一說幾張失敗） */
+fun BaseSimpleActivity.resizeImage(oldPath: String, newPath: String, size: Point, quiet: Boolean = false, callback: (success: Boolean) -> Unit) {
+    // Azu 相簿：要寫的檔存不回它的格式（HEIC、AVIF、GIF、會動的圖…）不縮：寫回去會變成 JPG 內容配錯的副檔名、動畫只剩一格
+    // （縮成另一個新的 .jpg／.png 檔不受影響，原檔不動）
+    if (!AzuSafeWrite.canRewriteInPlace(newPath)) {
+        if (!quiet) toast(R.string.azu_resize_unsupported)
+        callback(false)
+        return
+    }
+    val oldExif = contentResolver.openInputStream(Uri.fromFile(File(oldPath)))!!.use { ExifInterface(it) }
 
     val newBitmap = Glide.with(applicationContext).asBitmap().load(oldPath).submit(size.x, size.y).get()
 
     val newFile = File(newPath)
-    val newFileDirItem = FileDirItem(newPath, newPath.getFilenameFromPath())
-    getFileOutputStream(newFileDirItem, true) { out ->
-        if (out != null) {
-            out.use {
-                try {
-                    newBitmap.compress(newFile.absolutePath.getCompressionFormat(), 90, out)
-                } catch (ignored: Exception) {
+    // Azu 相簿：要蓋掉已經存在的檔案（同檔名縮小、多張一起縮）先備份到 App 裡，之後可以「復原成原始照片」；備份失敗就不縮
+    if (newFile.exists() && !AzuOriginals.backup(this, newPath)) {
+        toast(R.string.azu_backup_failed)
+        callback(false)
+        return
+    }
+    val (format, quality) = AzuSafeWrite.formatFor(newPath, File(oldPath))
+    // 先寫暫存檔、抄好 EXIF、確認打得開才換上；中途閃退或沒電原檔還是完整的
+    when (AzuSafeWrite.replace(newFile, prepare = { tmp -> AzuKeepDates.writeExif(this, oldExif, tmp.path) }) { newBitmap.compress(format, quality, it) }) {
+        AzuSafeWrite.Result.OK -> callback(true)
+        AzuSafeWrite.Result.FAILED -> callback(false)
+        AzuSafeWrite.Result.NO_DIRECT_ACCESS -> {
+            val newFileDirItem = FileDirItem(newPath, newPath.getFilenameFromPath())
+            getFileOutputStream(newFileDirItem, true) { out ->
+                if (out != null) {
+                    val ok = try {
+                        out.use { newBitmap.compress(format, quality, it) }
+                    } catch (ignored: Exception) {
+                        false
+                    }
+                    // 關檔之後才抄 EXIF；記憶卡走 SAF 時路徑寫不進去，會改用 SAF 寫
+                    if (ok) AzuKeepDates.writeExif(this, oldExif, newFile.absolutePath)
+                    callback(ok)
+                } else {
+                    callback(false)
                 }
             }
-            // Azu 相簿：關檔之後才抄 EXIF（原本在還沒關檔時寫）；記憶卡走 SAF 時路徑寫不進去，會改用 SAF 寫
-            AzuKeepDates.writeExif(this, oldExif, newFile.absolutePath)
-            callback(true)
-        } else {
-            callback(false)
         }
     }
 }

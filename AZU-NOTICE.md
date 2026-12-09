@@ -99,6 +99,7 @@
 | `azu/AzuStatsActivity.kt`（新增）、`foss/AndroidManifest.xml`、`menu/menu_main.xml` | 主畫面「⋮」→「統計」：總數、佔用空間、影片長度、每年幾張、檔案格式、照片最多的資料夾、常用標籤；上鎖、隱藏、排除的資料夾不算 |
 | `.github/dependabot.yml`（刪除） | 避免自動開一堆更新請求 |
 | `commons/` 的 `views/MyRecyclerView.kt`；`azu/AzuSelectionShareBar.kt`、`res/values*/azu_multiselect.xml`（新增）、`adapters/MediaAdapter.kt` | 拖曳多選：手指停在上下緣也一路選、拖出清單外照樣捲、感應區扣掉留白、不被下拉重新整理搶走；多選時畫面下方「分享 N 項」按鈕 |
+| `azu/AzuSafeWrite.kt`（新增）、`activities/EditActivity.kt`、`activities/ViewPagerActivity.kt`、`extensions/Activity.kt`、`adapters/MediaAdapter.kt`、`dialogs/ResizeMultipleImagesDialog.kt`、`azu/AzuKeepDates.kt`、`azu/AzuTempFiles.kt`、`azu/AzuUpdates.kt`、`commons/` 的 `CopyMoveTask.kt`、`BaseSimpleActivity.kt`、`FileConflictDialog.kt` | 存檔更安全：編輯、旋轉、調整尺寸、復原先寫暫存檔、確認打得開才換上原檔；HEIC、GIF、會動的圖等只能另存 .jpg；搬移、複製拿掉「覆蓋」；測試版第一次打開提醒先備份 |
 
 ## 怎麼編譯
 

@@ -41,6 +41,7 @@ import org.fossify.commons.extensions.isAStorageRootFolder
 import org.fossify.commons.extensions.isAccessibleWithSAFSdk30
 import org.fossify.commons.extensions.isExternalStorageManager
 import org.fossify.commons.extensions.isImageFast
+import org.fossify.commons.extensions.isJpg
 import org.fossify.commons.extensions.isPathOnOTG
 import org.fossify.commons.extensions.isRestrictedWithSAFSdk30
 import org.fossify.commons.extensions.needsStupidWritePermissions
@@ -442,24 +443,30 @@ class MediaAdapter(
         var fileCnt = paths.size
         rotatedImagePaths.clear()
         activity.toast(org.fossify.commons.R.string.saving)
+        // Azu 相簿：失敗的也要算一張，不然只要一張存不成功，整批就卡在選取模式、成功的也不更新
+        fun oneDone() {
+            fileCnt--
+            if (fileCnt == 0) {
+                activity.runOnUiThread {
+                    listener?.refreshItems()
+                    finishActMode()
+                }
+            }
+        }
         ensureBackgroundThread {
             paths.forEach {
                 rotatedImagePaths.add(it)
-                activity.saveRotatedImageToFile(it, it, degrees, true) {
-                    fileCnt--
-                    if (fileCnt == 0) {
-                        activity.runOnUiThread {
-                            listener?.refreshItems()
-                            finishActMode()
-                        }
-                    }
-                }
+                activity.saveRotatedImageToFile(it, it, degrees, true, onFailure = { oneDone() }) { oneDone() }
             }
         }
     }
 
     private fun rotateSelection(degrees: Int) {
-        val paths = getSelectedPaths().filter { it.isImageFast() }
+        val images = getSelectedPaths().filter { it.isImageFast() }
+        // Azu 相簿：JPG 只改方向標記；PNG、WebP 重新存圖。其他格式（HEIC、AVIF、會動的圖…）存回去會壞掉，跳過並提示
+        val paths = images.filter { it.isJpg() || org.fossify.gallery.azu.AzuSafeWrite.canRewriteInPlace(it) }
+        if (paths.size < images.size) activity.toast(R.string.azu_rotate_unsupported)
+        if (paths.isEmpty()) return
 
         if (paths.any { activity.needsStupidWritePermissions(it) }) {
             activity.handleSAFDialog(paths.first { activity.needsStupidWritePermissions(it) }) {

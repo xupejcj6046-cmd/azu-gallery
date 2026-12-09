@@ -75,6 +75,7 @@ import org.fossify.gallery.azu.AzuPrefs
 import org.fossify.gallery.azu.AzuQuickEdit
 import org.fossify.gallery.azu.AzuShareClean
 import org.fossify.gallery.azu.AzuOriginals
+import org.fossify.gallery.azu.AzuSafeWrite
 import org.fossify.gallery.azu.azuIsShrunkForEdit
 import org.fossify.gallery.azu.azuLoadEditableBitmap
 import org.fossify.gallery.databinding.ActivityEditBinding
@@ -449,13 +450,15 @@ class EditActivity : BaseCropActivity() {
             toast(R.string.azu_loading_image)
             return
         }
-        overwriteRequested = overwrite
+        // Azu 相簿：存不回原格式、或沒辦法先備份原圖的，任何入口要「覆蓋」都改成另存副本
+        val safeOverwrite = overwrite && (isCropIntent || azuCanOverwrite())
+        overwriteRequested = safeOverwrite
         setOldExif()
         when {
             binding.cropImageView.isVisible() -> cropImage()
             binding.editorDrawCanvas.isVisible() -> saveDrawnImage()
             binding.azuGeometryView.isVisible() -> azuSaveGeometryImage()
-            else -> saveFilteredImage(overwrite)
+            else -> saveFilteredImage(safeOverwrite)
         }
     }
 
@@ -1153,7 +1156,8 @@ class EditActivity : BaseCropActivity() {
 
     private fun resolveSaveAsPath(callback: (String) -> Unit) {
         // Azu 相簿：「傳送」不跳對話框，直接用對話框本來會填的位置（檔名_1、_2…，不會蓋掉別的檔）
-        fun ask(path: String, append: Boolean) {
+        fun ask(proposed: String, append: Boolean) {
+            val path = azuCopyTarget(proposed)
             if (azuSendDirect) {
                 ensureWritablePath(targetPath = AzuQuickEdit.copyPath(this, path, append), confirmOverwrite = false) { callback(it) }
             } else {
@@ -1225,46 +1229,72 @@ class EditActivity : BaseCropActivity() {
     }
 
     private fun saveBitmapToPath(bitmap: Bitmap, path: String, showSavingToast: Boolean) {
-        try {
-            ensureBackgroundThread {
+        ensureBackgroundThread {
+            try {
                 val file = File(path)
-                val fileDirItem = FileDirItem(path, path.getFilenameFromPath())
-                try {
-                    val out = FileOutputStream(file)
-                    saveBitmapToFile(file, bitmap, out, showSavingToast)
-                } catch (e: Exception) {
-                    getFileOutputStream(fileDirItem, true) {
-                        if (it != null) {
-                            saveBitmapToFile(file, bitmap, it, showSavingToast)
-                        } else {
-                            toast(R.string.image_editing_failed)
+                // Azu 相簿：要蓋掉一個已經存在的檔案（「儲存」覆蓋，或另存時選了已有的檔名）一律先備份，備份失敗就不寫
+                if (file.exists() && !AzuOriginals.backup(this, path)) {
+                    toast(R.string.azu_backup_failed)
+                    return@ensureBackgroundThread
+                }
+                if (showSavingToast) {
+                    toast(org.fossify.commons.R.string.saving)
+                }
+                // Azu 相簿：先寫到同資料夾的暫存檔、確認打得開，才一次換上；中途閃退或沒電，原檔還是完整的
+                // 原本的 EXIF（拍攝日期、時區）也在暫存檔上抄好才換上：換上之後再寫 EXIF 會整個檔重寫一次，那時閃退就壞了
+                when (AzuSafeWrite.replace(file, prepare = { tmp -> AzuKeepDates.writeExif(this, oldExif, tmp.path) }) { out ->
+                    azuCompressTo(bitmap, file, out)
+                }) {
+                    AzuSafeWrite.Result.OK -> azuAfterBitmapSaved(file, exifWritten = true)
+                    AzuSafeWrite.Result.FAILED -> toast(R.string.image_editing_failed)
+                    AzuSafeWrite.Result.NO_DIRECT_ACCESS -> {
+                        // 記憶卡這類只能走系統文件介面的位置：照原本的方式直接寫（要蓋掉的檔上面已經備份）
+                        val fileDirItem = FileDirItem(path, path.getFilenameFromPath())
+                        getFileOutputStream(fileDirItem, true) {
+                            if (it != null) {
+                                saveBitmapToFile(file, bitmap, it)
+                            } else {
+                                toast(R.string.image_editing_failed)
+                            }
                         }
                     }
                 }
+            } catch (e: OutOfMemoryError) {
+                toast(org.fossify.commons.R.string.out_of_memory_error)
+            } catch (e: Exception) {
+                showErrorToast(e)
             }
-        } catch (e: Exception) {
-            showErrorToast(e)
-        } catch (e: OutOfMemoryError) {
-            toast(org.fossify.commons.R.string.out_of_memory_error)
         }
     }
 
-    private fun saveBitmapToFile(file: File, bitmap: Bitmap, out: OutputStream, showSavingToast: Boolean) {
-        if (showSavingToast) {
-            toast(org.fossify.commons.R.string.saving)
+    /** Azu 相簿：照目標副檔名壓縮（原本是無損 WebP 就用無損），回傳壓縮有沒有成功 */
+    private fun azuCompressTo(bitmap: Bitmap, file: File, out: OutputStream): Boolean {
+        val (format, quality) = AzuSafeWrite.formatFor(file.absolutePath, azuSourceFile())
+        return if (resizeWidth > 0 && resizeHeight > 0) {
+            bitmap.scale(resizeWidth, resizeHeight, false).compress(format, quality, out)
+        } else {
+            bitmap.compress(format, quality, out)
         }
+    }
 
-        out.use {
-            if (resizeWidth > 0 && resizeHeight > 0) {
-                val resized = bitmap.scale(resizeWidth, resizeHeight, false)
-                resized.compress(file.absolutePath.getCompressionFormat(), 90, out)
-            } else {
-                bitmap.compress(file.absolutePath.getCompressionFormat(), 90, out)
-            }
+    private fun azuSourceFile(): File? = azuSourceUri?.takeIf { it.scheme == "file" }?.path?.let { File(it) }?.takeIf { it.isFile }
+
+    private fun saveBitmapToFile(file: File, bitmap: Bitmap, out: OutputStream) {
+        val ok = try {
+            out.use { azuCompressTo(bitmap, file, it) }
+        } catch (e: Exception) {
+            false
         }
+        if (!ok) {
+            toast(R.string.image_editing_failed)
+            return
+        }
+        azuAfterBitmapSaved(file)
+    }
 
+    private fun azuAfterBitmapSaved(file: File, exifWritten: Boolean = false) {
         // Azu 相簿：記憶卡這類要走 SAF 的資料夾，用路徑寫 EXIF 會失敗，改用 SAF 的文件網址寫
-        AzuKeepDates.writeExif(this, oldExif, file.absolutePath)
+        if (!exifWritten) AzuKeepDates.writeExif(this, oldExif, file.absolutePath)
         azuRestoreSourceDate(file)
         setResult(RESULT_OK, intent)
         scanFinalPath(file.absolutePath)
@@ -1296,7 +1326,11 @@ class EditActivity : BaseCropActivity() {
                 }
 
                 val quality = if (isCropCommit) 100 else 90
-                bitmap.compress(getCompressionFormatFromUri(uri), quality, out)
+                // Azu 相簿：壓縮失敗不要當成功回報
+                if (!bitmap.compress(getCompressionFormatFromUri(uri), quality, out)) {
+                    toast(R.string.image_editing_failed)
+                    return@ensureBackgroundThread
+                }
                 out.flush()
                 writeExif(oldExif, uri)
                 // Azu 相簿：存回原本那張（不是別的 App 指定的輸出位置）時，把修改時間改回原檔的
@@ -1446,11 +1480,14 @@ class EditActivity : BaseCropActivity() {
             // 別的 App 傳來的圖不覆蓋，另存到相簿
             add(R.string.azu_save_to_gallery, share = false, overwrite = false)
             add(R.string.azu_save_to_gallery_and_share, share = true, overwrite = false)
-        } else {
-            val canKeepOriginal = saveUri.scheme == "file"
-            add(if (canKeepOriginal) R.string.azu_save_keep_original else R.string.azu_save_overwrite, share = false, overwrite = true)
+        } else if (!azuCanOverwrite()) {
+            // Azu 相簿：存回去會壞掉（HEIC、GIF、會動的圖…）或沒辦法先備份原圖（別的 App 給的網址）的，只能另存，原圖不動
             add(R.string.azu_save_copy, share = false, overwrite = false)
-            add(if (canKeepOriginal) R.string.azu_save_and_share else R.string.azu_save_overwrite_and_share, share = true, overwrite = true)
+            add(R.string.azu_save_to_gallery_and_share, share = true, overwrite = false)
+        } else {
+            add(R.string.azu_save_keep_original, share = false, overwrite = true)
+            add(R.string.azu_save_copy, share = false, overwrite = false)
+            add(R.string.azu_save_and_share, share = true, overwrite = true)
         }
 
         getAlertDialogBuilder()
@@ -1458,6 +1495,25 @@ class EditActivity : BaseCropActivity() {
             .setItems(labels.toTypedArray()) { _, which -> actions[which]() }
             .setNegativeButton(org.fossify.commons.R.string.cancel, null)
             .show()
+    }
+
+    /**
+     * Azu 相簿：能不能「儲存」蓋回原檔。要同時做到：是檔案路徑（先把原圖備份到 App 裡，之後可以復原），
+     * 而且格式存得回去（JPG、PNG、WebP，而且不是會動的圖）。不然只給「儲存副本」。
+     */
+    private fun azuCanOverwrite(): Boolean {
+        if (saveUri.scheme != "file") return false
+        val path = saveUri.path ?: return false
+        return AzuSafeWrite.canRewriteInPlace(path)
+    }
+
+    /** Azu 相簿：另存的副本如果是存不回原格式的（HEIC、GIF…），副檔名改成 .jpg，不然會變成 JPG 內容配 .heic 檔名 */
+    private fun azuCopyTarget(path: String): String {
+        val ext = AzuSafeWrite.extensionOf(path)
+        if (ext in listOf("jpg", "jpeg", "png", "webp")) return path
+        val name = path.substringAfterLast('/')
+        val base = if (ext.isEmpty()) path else path.substring(0, path.length - name.length) + name.substringBeforeLast('.')
+        return "$base.jpg"
     }
 
     /** 分享進來的圖：建議存到「圖片」資料夾，檔名沿用原本的 */

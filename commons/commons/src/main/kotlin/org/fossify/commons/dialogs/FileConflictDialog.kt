@@ -30,6 +30,7 @@ import org.fossify.commons.compose.theme.AppThemeSurface
 import org.fossify.commons.compose.theme.SimpleTheme
 import org.fossify.commons.databinding.DialogFileConflictBinding
 import org.fossify.commons.extensions.baseConfig
+import org.fossify.commons.extensions.beGone
 import org.fossify.commons.extensions.beVisibleIf
 import org.fossify.commons.extensions.getAlertDialogBuilder
 import org.fossify.commons.extensions.setupDialogStuff
@@ -55,10 +56,12 @@ class FileConflictDialog(
             conflictDialogApplyToAll.beVisibleIf(showApplyToAllCheckbox)
             conflictDialogDivider.root.beVisibleIf(showApplyToAllCheckbox)
             conflictDialogRadioMerge.beVisibleIf(fileDirItem.isDirectory)
+            // Azu 相簿：拿掉「覆蓋」。覆蓋會把目的地那張別的照片直接蓋掉、不進回收桶，救不回來
+            conflictDialogRadioOverwrite.beGone()
 
             val resolutionButton = when (activity.baseConfig.lastConflictResolution) {
-                CONFLICT_OVERWRITE -> conflictDialogRadioOverwrite
-                CONFLICT_MERGE -> conflictDialogRadioMerge
+                CONFLICT_MERGE -> if (fileDirItem.isDirectory) conflictDialogRadioMerge else conflictDialogRadioSkip
+                CONFLICT_KEEP_BOTH -> conflictDialogRadioKeepBoth
                 else -> conflictDialogRadioSkip
             }
             resolutionButton.isChecked = true
@@ -77,7 +80,7 @@ class FileConflictDialog(
             view.conflictDialogRadioSkip.id -> CONFLICT_SKIP
             view.conflictDialogRadioMerge.id -> CONFLICT_MERGE
             view.conflictDialogRadioKeepBoth.id -> CONFLICT_KEEP_BOTH
-            else -> CONFLICT_OVERWRITE
+            else -> CONFLICT_SKIP // Azu 相簿：沒有「覆蓋」了
         }
 
         val applyToAll = view.conflictDialogApplyToAll.isChecked

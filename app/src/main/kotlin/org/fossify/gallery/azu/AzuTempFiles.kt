@@ -18,6 +18,7 @@ object AzuTempFiles {
     private const val DAY_MS = 24L * 60 * 60 * 1000
 
     fun cleanupInBackground(context: Context) {
+        AzuSafeWrite.init(context.applicationContext.filesDir)
         val cache = context.applicationContext.cacheDir ?: return
         Thread {
             try {
@@ -28,6 +29,11 @@ object AzuTempFiles {
                         if (now - entry.lastModified() > DAY_MS) entry.deleteRecursively()
                     }
                 }
+            } catch (ignored: Exception) {
+            }
+            // 編輯存檔、旋轉、調整尺寸寫到一半被砍掉時，照片資料夾裡留下的隱藏暫存檔
+            try {
+                AzuSafeWrite.cleanupLeftovers()
             } catch (ignored: Exception) {
             }
             // 看漫畫壓縮檔時解出來的圖：沒解完的殘留、太久沒看的、佔太多的清掉

@@ -86,7 +86,9 @@ class CopyMoveTask(
                 var newFileDirItem = FileDirItem(newPath, newPath.getFilenameFromPath(), file.isDirectory)
                 if (activity.getDoesFilePathExist(newPath)) {
                     val resolution = getConflictResolution(conflictResolutions, newPath)
-                    if (resolution == CONFLICT_SKIP) {
+                    // Azu 相簿：目的地已經有同名「檔案」時絕不覆蓋（覆蓋會把那張別的照片直接蓋掉、不進回收桶）；
+                    // 只有「保留兩者」才另取名字，其他一律跳過。資料夾的「合併」照舊（合併時同名檔本來就跳過）
+                    if (resolution == CONFLICT_SKIP || (resolution != CONFLICT_KEEP_BOTH && !file.isDirectory)) {
                         mFileCountToCopy--
                         continue
                     } else if (resolution == CONFLICT_KEEP_BOTH) {

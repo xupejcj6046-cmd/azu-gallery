@@ -60,7 +60,10 @@ object AzuKeepDates {
     private val DATE_TAGS = arrayOf(
         ExifInterface.TAG_DATETIME_ORIGINAL,
         ExifInterface.TAG_DATETIME_DIGITIZED,
-        ExifInterface.TAG_OFFSET_TIME_ORIGINAL
+        ExifInterface.TAG_DATETIME,
+        ExifInterface.TAG_OFFSET_TIME_ORIGINAL,
+        ExifInterface.TAG_OFFSET_TIME_DIGITIZED,
+        ExifInterface.TAG_OFFSET_TIME
     )
 
     private fun sameDates(exif: ExifInterface, path: String): Boolean = try {

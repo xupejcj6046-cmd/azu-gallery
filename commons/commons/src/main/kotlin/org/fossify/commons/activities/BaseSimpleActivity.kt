@@ -991,9 +991,8 @@ abstract class BaseSimpleActivity : EdgeToEdgeActivity() {
                                             when {
                                                 getConflictResolution(it, newFile.absolutePath) == CONFLICT_SKIP -> fileCountToCopy--
                                                 getConflictResolution(it, newFile.absolutePath) == CONFLICT_KEEP_BOTH -> newFile = getAlternativeFile(newFile)
-                                                else ->
-                                                    // this file is guaranteed to be on the internal storage, so just delete it this way
-                                                    newFile.delete()
+                                                // Azu 相簿：原本選「覆蓋」會先把目的地那張別的照片直接刪掉（不進回收桶）。改成一律跳過，絕不刪別的檔
+                                                else -> fileCountToCopy--
                                             }
                                         }
 

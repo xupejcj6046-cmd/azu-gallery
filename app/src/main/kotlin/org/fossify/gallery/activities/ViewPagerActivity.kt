@@ -41,6 +41,7 @@ import com.bumptech.glide.request.target.Target
 import com.google.android.material.appbar.AppBarLayout
 import org.fossify.commons.dialogs.PropertiesDialog
 import org.fossify.commons.dialogs.RenameItemDialog
+import org.fossify.commons.extensions.isJpg
 import org.fossify.commons.extensions.applyColorFilter
 import org.fossify.commons.extensions.beGone
 import org.fossify.commons.extensions.beVisible
@@ -433,6 +434,39 @@ class ViewPagerActivity : BaseViewerActivity(), ViewPager.OnPageChangeListener, 
                 refreshMenuItems()
                 return@ConfirmationDialog
             }
+            // Azu 相簿：先寫到暫存檔再一次換上（中途閃退，目前的照片不會變成壞檔）；記憶卡這類不能直接寫的才照原本的方式
+            fun afterWritten() {
+                File(path).setLastModified(backup.lastModified())
+                AzuOriginals.forget(this, path)
+                rescanPaths(arrayListOf(path)) {
+                    runOnUiThread {
+                        toast(R.string.azu_reverted)
+                        mPos = -1
+                        mPrevHashcode = 0
+                        refreshViewPager()
+                    }
+                }
+            }
+            ensureBackgroundThread {
+                val safe = try {
+                    org.fossify.gallery.azu.AzuSafeWrite.replace(File(path), verify = { it.length() == backup.length() }) { o ->
+                        backup.inputStream().use { it.copyTo(o) }
+                        true
+                    }
+                } catch (e: Exception) {
+                    org.fossify.gallery.azu.AzuSafeWrite.Result.FAILED
+                }
+                when (safe) {
+                    org.fossify.gallery.azu.AzuSafeWrite.Result.OK -> afterWritten()
+                    org.fossify.gallery.azu.AzuSafeWrite.Result.FAILED -> toast(R.string.image_editing_failed)
+                    org.fossify.gallery.azu.AzuSafeWrite.Result.NO_DIRECT_ACCESS -> runOnUiThread { azuRevertBySaf(path, backup) }
+                }
+            }
+        }
+    }
+
+    private fun azuRevertBySaf(path: String, backup: File) {
+        run {
             getFileOutputStream(FileDirItem(path, path.getFilenameFromPath()), true) { out ->
                 if (out == null) {
                     toast(R.string.image_editing_failed)
@@ -939,7 +973,10 @@ class ViewPagerActivity : BaseViewerActivity(), ViewPager.OnPageChangeListener, 
 
     private fun saveImageAs() {
         val currPath = getCurrentPath()
-        SaveAsDialog(this, currPath, false) {
+        // Azu 相簿：存不回原格式的（HEIC、AVIF、會動的圖…）預設另存成 .jpg 副本，原檔不動
+        val canRewrite = currPath.isJpg() || org.fossify.gallery.azu.AzuSafeWrite.canRewriteInPlace(currPath)
+        val proposed = if (canRewrite) currPath else currPath.substringBeforeLast('.') + ".jpg"
+        SaveAsDialog(this, proposed, !canRewrite) {
             val newPath = it
             handleSAFDialog(it) {
                 if (!it) {

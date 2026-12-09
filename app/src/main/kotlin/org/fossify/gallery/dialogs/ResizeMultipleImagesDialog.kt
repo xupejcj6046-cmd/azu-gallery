@@ -85,7 +85,7 @@ class ResizeMultipleImagesDialog(
                         val lastModified = File(path).lastModified()
 
                         try {
-                            resizeImage(path, path, size) {
+                            resizeImage(path, path, size, quiet = true) {
                                 if (it) {
                                     pathsToRescan.add(path)
                                     pathLastModifiedMap[path] = lastModified
