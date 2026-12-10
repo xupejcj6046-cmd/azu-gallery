@@ -183,25 +183,27 @@ def merge_overlapping(boxes):
     """還沒往外擴的框，重疊很多（重疊的面積佔小的那個框 30% 以上）而且大小差不多（小的至少是大的 1/5）就合成一個：
     漫畫直排常被切成上下兩塊互相疊著。相鄰的兩行、兩欄還沒往外擴時不會疊到；大小差太多的（整張照片被當成一塊）不併。"""
     boxes = [list(b) for b in boxes]
+    # 一輪裡每個框把後面能併的都併進來（併完不從頭重來，免得框很多時變很慢），有併到就再來一輪
     changed = True
     while changed:
         changed = False
-        for i in range(len(boxes)):
-            for j in range(i + 1, len(boxes)):
+        i = 0
+        while i < len(boxes):
+            j = i + 1
+            while j < len(boxes):
                 a, b = boxes[i], boxes[j]
                 iw = min(a[2], b[2]) - max(a[0], b[0])
                 ih = min(a[3], b[3]) - max(a[1], b[1])
-                if iw <= 0 or ih <= 0:
-                    continue
-                aa = (a[2] - a[0]) * (a[3] - a[1])
-                ba = (b[2] - b[0]) * (b[3] - b[1])
-                if iw * ih >= MERGE * min(aa, ba) and min(aa, ba) * 5 >= max(aa, ba):
-                    boxes[i] = [min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3])]
-                    del boxes[j]
-                    changed = True
-                    break
-            if changed:
-                break
+                if iw > 0 and ih > 0:
+                    aa = (a[2] - a[0]) * (a[3] - a[1])
+                    ba = (b[2] - b[0]) * (b[3] - b[1])
+                    if iw * ih >= MERGE * min(aa, ba) and min(aa, ba) * 5 >= max(aa, ba):
+                        boxes[i] = [min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3])]
+                        del boxes[j]
+                        changed = True
+                        continue
+                j += 1
+            i += 1
     return [tuple(b) for b in boxes]
 
 

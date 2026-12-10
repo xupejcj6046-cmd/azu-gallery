@@ -206,6 +206,7 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
     override fun onResume() {
         super.onResume()
         updateMenuColors()
+        org.fossify.gallery.azu.AzuOcr.startIndexing(this) // Azu 相簿：在資料夾裡切回 App 時，停下來的讀字接著讀（有打開才會動）
         // Azu 相簿：「顯示全部」模式的照片牆就是主畫面，在這裡跳出更新說明、查新版
         if (mPath.isEmpty() && config.showAll && !mIsGetImageIntent && !mIsGetVideoIntent && !mIsGetAnyIntent) {
             binding.root.post { org.fossify.gallery.azu.AzuUpdates.onMainScreenResumed(this) }

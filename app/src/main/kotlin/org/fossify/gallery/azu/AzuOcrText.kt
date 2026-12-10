@@ -241,25 +241,31 @@ object AzuOcrText {
      */
     fun mergeOverlapping(input: List<IntArray>): List<IntArray> {
         val boxes = input.map { it.copyOf() }.toMutableList()
+        // 一輪裡每個框把後面能併的都併進來（併完不從頭重來，免得框很多時變很慢），有併到就再來一輪
         var changed = true
         while (changed) {
             changed = false
-            loop@ for (i in boxes.indices) {
-                for (j in i + 1 until boxes.size) {
+            var i = 0
+            while (i < boxes.size) {
+                var j = i + 1
+                while (j < boxes.size) {
                     val a = boxes[i]
                     val b = boxes[j]
                     val iw = min(a[2], b[2]) - max(a[0], b[0])
                     val ih = min(a[3], b[3]) - max(a[1], b[1])
-                    if (iw <= 0 || ih <= 0) continue
-                    val aa = (a[2] - a[0]).toLong() * (a[3] - a[1])
-                    val ba = (b[2] - b[0]).toLong() * (b[3] - b[1])
-                    if (iw.toLong() * ih >= MERGE * min(aa, ba) && min(aa, ba) * 5 >= max(aa, ba)) {
-                        boxes[i] = intArrayOf(min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3]))
-                        boxes.removeAt(j)
-                        changed = true
-                        break@loop
+                    if (iw > 0 && ih > 0) {
+                        val aa = (a[2] - a[0]).toLong() * (a[3] - a[1])
+                        val ba = (b[2] - b[0]).toLong() * (b[3] - b[1])
+                        if (iw.toLong() * ih >= MERGE * min(aa, ba) && min(aa, ba) * 5 >= max(aa, ba)) {
+                            boxes[i] = intArrayOf(min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3]))
+                            boxes.removeAt(j)
+                            changed = true
+                            continue
+                        }
                     }
+                    j++
                 }
+                i++
             }
         }
         return boxes

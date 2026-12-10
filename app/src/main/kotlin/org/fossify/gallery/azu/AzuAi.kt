@@ -350,6 +350,8 @@ object AzuAi {
         if (!isEnabled(appContext)) return
         synchronized(this) {
             if (worker?.isAlive == true) return
+            // 在開執行緒之前就標成「掃描中」：讀圖片上的字（AzuOcr）會看這個，避免兩邊剛好同時開始
+            isScanning = true
             worker = Thread {
                 isScanning = true
                 try {

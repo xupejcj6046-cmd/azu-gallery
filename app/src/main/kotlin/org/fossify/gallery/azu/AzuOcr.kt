@@ -466,20 +466,28 @@ object AzuOcr {
 
     /** 清掉讀好的字（連同資料庫的暫存檔）。要在背景執行緒呼叫：會等讀字停下來 */
     fun clearIndex(context: Context) {
-        cancel.set(true)
-        val until = SystemClock.elapsedRealtime() + 30_000
-        while (running.get() && SystemClock.elapsedRealtime() < until) SystemClock.sleep(100)
-        synchronized(this) {
-            try {
-                store?.close()
-            } catch (ignored: Exception) {
+        val app = context.applicationContext
+        clearing.set(true)
+        try {
+            // 清的時候不讓新的讀字開始（startIndexing、runForJob 會看 clearing），再等正在讀的停下來
+            cancel.set(true)
+            while (running.get()) SystemClock.sleep(100)
+            synchronized(this) {
+                try {
+                    store?.close()
+                } catch (ignored: Exception) {
+                }
+                store = null
+                SQLiteDatabase.deleteDatabase(dbFile(app))
+                snapshot = null
+                generation++
+                scannedCount = 0
             }
-            store = null
-            SQLiteDatabase.deleteDatabase(dbFile(context.applicationContext))
-            snapshot = null
-            generation++
-            scannedCount = 0
+        } finally {
+            clearing.set(false)
         }
+        // 清的時候又被打開了：現在才開始讀
+        startIndexing(app)
     }
 
     // ---------------------------------------------------------------- 讀字（背景）
@@ -514,6 +522,7 @@ object AzuOcr {
     private var generation = 0
     private val running = AtomicBoolean(false)
     private val cancel = AtomicBoolean(false)
+    private val clearing = AtomicBoolean(false)
 
     // App 有沒有在前景：數「看得到的畫面」有幾個
     @Volatile
@@ -550,7 +559,11 @@ object AzuOcr {
         val app = context.applicationContext
         if (!isEnabled(app)) return
         if (context is Activity) watchVisibility(app)
-        if (!running.compareAndSet(false, true)) return
+        if (clearing.get() || !running.compareAndSet(false, true)) return
+        if (clearing.get()) {
+            running.set(false)
+            return
+        }
         cancel.set(false)
         Thread {
             try {
@@ -575,9 +588,13 @@ object AzuOcr {
     fun runForJob(context: Context, deadline: Long, stop: AtomicBoolean): Boolean {
         val app = context.applicationContext
         if (!isEnabled(app)) return true
-        while (!running.compareAndSet(false, true)) {
+        while (clearing.get() || !running.compareAndSet(false, true)) {
             if (stop.get() || SystemClock.elapsedRealtime() > deadline) return false
             SystemClock.sleep(1000)
+        }
+        if (clearing.get()) {
+            running.set(false)
+            return false
         }
         cancel.set(false)
         try {
@@ -699,6 +716,12 @@ object AzuOcr {
         scannedCount = allowed.size - todo.size
         if (todo.isEmpty()) return true
 
+        // 只搬了位置或資料夾改了名的（大小、修改時間、檔名都一樣）：一次查好，不要每張查一次
+        val reuse = HashMap<String, String>()
+        db.rawQuery("SELECT size, mtime, name, text FROM ocr WHERE model = ? AND text IS NOT NULL", arrayOf(MODEL_VERSION.toString())).use { cursor ->
+            while (cursor.moveToNext()) reuse["${cursor.getLong(0)}/${cursor.getLong(1)}/${cursor.getString(2)}"] = cursor.getString(3)
+        }
+
         var reader: Reader? = null
         val batch = ArrayList<ContentValues>()
         var spent = 0L
@@ -744,17 +767,8 @@ object AzuOcr {
                 if (context.config.isFolderProtected(AzuLock.parentOf(item.path))) continue
                 val name = item.path.substringAfterLast('/')
                 // 同一個檔案只是搬了位置或資料夾改了名：直接沿用
-                var text: String? = null
-                var reused = false
-                db.rawQuery(
-                    "SELECT text FROM ocr WHERE size = ? AND mtime = ? AND name = ? AND model = ? AND text IS NOT NULL LIMIT 1",
-                    arrayOf(item.size.toString(), item.mtime.toString(), name, MODEL_VERSION.toString())
-                ).use { cursor ->
-                    if (cursor.moveToFirst()) {
-                        text = cursor.getString(0)
-                        reused = true
-                    }
-                }
+                var text: String? = reuse["${item.size}/${item.mtime}/$name"]
+                val reused = text != null
                 if (!reused) {
                     val ready = reader ?: try {
                         Reader(context).also { reader = it }

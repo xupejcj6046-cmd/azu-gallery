@@ -266,6 +266,7 @@ class SettingsActivity : SimpleActivity() {
     // Azu 相簿：搜尋圖片上的字（實驗功能）。下面的小字顯示讀字進度，畫面開著時每秒更新
     private val azuOcrHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private var azuOcrIndexed = -1
+    private var azuOcrCounting = false
 
     private fun azuOcrStatusText(): String {
         val ocr = org.fossify.gallery.azu.AzuOcr
@@ -284,8 +285,18 @@ class SettingsActivity : SimpleActivity() {
                 )
             )
             else -> {
-                if (azuOcrIndexed < 0) azuOcrIndexed = ocr.indexedCount(this)
-                getString(R.string.azu_ocr_status_done, azuOcrIndexed)
+                // 張數要讀資料庫：放到背景算，算好之前先用這次讀到的張數
+                if (azuOcrIndexed < 0 && !azuOcrCounting) {
+                    azuOcrCounting = true
+                    ensureBackgroundThread {
+                        val n = ocr.indexedCount(this)
+                        runOnUiThread {
+                            azuOcrIndexed = n
+                            azuOcrCounting = false
+                        }
+                    }
+                }
+                getString(R.string.azu_ocr_status_done, if (azuOcrIndexed >= 0) azuOcrIndexed else ocr.scannedCount)
             }
         }
     }
@@ -295,6 +306,8 @@ class SettingsActivity : SimpleActivity() {
         azuOcrHandler.removeCallbacksAndMessages(null)
         binding.azuSettingsOcrSearchHolder.beVisibleIf(ocr.isAvailable(this))
         if (!ocr.isAvailable(this)) return
+        // 從別的 App 切回這一頁時，在背景停下來的讀字接著讀（有打開才會動）
+        ocr.startIndexing(this)
         val tick = object : Runnable {
             override fun run() {
                 if (isDestroyed || isFinishing) return
