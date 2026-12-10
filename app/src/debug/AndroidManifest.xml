@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 只在 debug 版：讀字測速畫面（量手機上每張要多久），正式版沒有 -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <activity
+            android:name="org.fossify.gallery.azu.AzuOcrBenchActivity"
+            android:exported="true" />
+    </application>
+</manifest>

@@ -15,6 +15,7 @@ import java.util.Calendar
  * - 這個詞是日期：2026、2026-11、2026/11/29、20261129、11/29、11月、今天、昨天、本週、上週、本月、上個月、今年、去年、去年今天
  *
  * - 設定裡有打開「AI 看圖搜尋」時：這個詞是 AI 認得的東西（貓、海邊、收據…），而且圖片內容符合（見 AzuAi）
+ * - 設定裡有打開「搜尋圖片上的字」時：圖上的字有這個詞（繁簡、全形半形、大小寫、標點都不管；見 AzuOcr）
  *
  * 有打開 AI 看圖搜尋時，日期、類型、#標籤以外的詞會再合成一句描述交給 AI 看（「a red bus」「海邊的狗」），
  * 圖片內容符合這句描述的也算——跟上面「每個詞都要符合」是「或」的關係。
@@ -49,13 +50,23 @@ object AzuSearch {
 
     fun parse(context: Context, text: String, now: Long = System.currentTimeMillis()): Query {
         val app = context.applicationContext
-        val tokens = text.trim().split(Regex("[\\s\\u3000]+")).filter { it.isNotEmpty() }.map { raw ->
+        val words = text.trim().split(Regex("[\\s\\u3000]+")).filter { it.isNotEmpty() }
+        val tokens = words.map { raw ->
             val word = raw.lowercase()
             val hard = hardRule(app, word, now)
-            val rule = hard ?: tagRule(app, word)
             // AI 看圖搜尋有打開、這個詞又在詞彙表裡：圖片內容符合的也算
-            val ai = AzuAi.matcher(app, word)
-            Token(word, if (rule == null) ai else if (ai == null) rule else { m -> rule(m) || ai(m) }, hard = hard != null)
+            // 搜尋圖片上的字有打開：圖上的字有這個詞的也算（日期、類型、#標籤這種篩選條件不比圖上的字）
+            val rules = listOfNotNull(
+                hard ?: tagRule(app, word),
+                AzuAi.matcher(app, word),
+                if (hard == null) AzuOcr.matcher(app, raw, onlyWord = words.size == 1) else null,
+            )
+            val special: ((Medium) -> Boolean)? = when (rules.size) {
+                0 -> null
+                1 -> rules[0]
+                else -> { m -> rules.any { it(m) } }
+            }
+            Token(word, special, hard = hard != null)
         }
         // 其他的詞合成一句給 AI 看（只有一個詞、而且是詞彙表裡的詞時，上面已經處理過了）
         val free = tokens.filter { !it.hard }

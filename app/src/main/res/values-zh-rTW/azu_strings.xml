@@ -127,7 +127,7 @@
     <string name="azu_save_to_gallery">存到相簿（另存一張）</string>
     <string name="azu_save_to_gallery_and_share">存到相簿並分享</string>
     <string name="azu_whats_new_title">已更新到 %s</string>
-    <string name="azu_whats_new_text">• 存檔更安全：編輯、旋轉、調整尺寸「儲存」時先寫好、確認打得開才換上原檔，存到一半閃退或沒電，原圖不會壞\n• 旋轉、調整尺寸蓋過原圖前也會先留一份原圖，可以在照片選單「復原成原始照片」\n• HEIC、AVIF、GIF、會動的圖不能直接存回，改成另存 .jpg 副本，原檔不動\n• 搬移、複製遇到同名檔不再有「覆蓋」，只能跳過或兩個都留</string>
+    <string name="azu_whats_new_text">• 新的實驗功能「搜尋圖片上的字」（預設關閉，在設定打開）：手機會把照片上的字讀一遍，之後在搜尋打圖上的字就找得到梗圖、截圖、漫畫\n• 繁體、簡體互打都找得到，英文大小寫、標點不用管；可以跟 AI 看圖搜尋一起用，結果合在一起\n• 全部在手機裡完成、不連網；上鎖、隱藏的資料夾不讀。App 關著時只在充電時讀</string>
     <string name="azu_got_it">知道了</string>
     <string name="azu_update_title">有新版可以下載</string>
     <string name="azu_update_message">阿梓相簿有新版 %1$s（你目前是 %2$s）。\n\n按「下載」會用瀏覽器下載安裝檔，下載完在手機上開啟就會更新，資料和設定都會留著。</string>
@@ -268,4 +268,23 @@
     <string name="azu_resize_unsupported">這種格式不能直接調整尺寸（HEIC、AVIF、GIF、會動的圖…），原檔沒有改</string>
     <string name="azu_beta_title">這是測試版</string>
     <string name="azu_beta_text">阿梓相簿是個人做的相簿 App，這一版還在測試。\n\n• 開始用之前，重要的照片請先備份（例如上傳到 Google 相簿，或複製到電腦）。\n• 刪除的照片會先進回收桶，預設 30 天內救得回來。\n• 編輯、旋轉、調整尺寸後「儲存」蓋過原圖時，原圖會先留一份在 App 裡，可以在照片選單按「復原成原始照片」換回來。移除 App 時，留著的原圖會一起刪掉。\n• 遇到問題：主畫面右上「⋮」→「設定」→「回報問題」；閃退後再打開 App 也會問你要不要回報。</string>
+    <!-- 搜尋圖片上的字（AzuOcr） -->
+    <string name="azu_ocr_search">搜尋圖片上的字（實驗功能）</string>
+    <string name="azu_ocr_status_off">關閉</string>
+    <string name="azu_ocr_status_scanning">讀字中：%1$d／%2$d 張</string>
+    <string name="azu_ocr_status_paused">已讀 %1$d／%2$d 張，%3$s</string>
+    <string name="azu_ocr_paused_battery">電量低，充電時再繼續</string>
+    <string name="azu_ocr_paused_hot">手機太熱，先暫停</string>
+    <string name="azu_ocr_paused_background">App 關著時只在充電中繼續</string>
+    <string name="azu_ocr_status_done">已打開，已讀 %1$d 張</string>
+    <string name="azu_ocr_status_failed">這支手機跑不動讀字模型</string>
+    <string name="azu_ocr_intro">打開之後，相簿會把照片上的字讀一遍。之後在搜尋打圖上的字（例如「不想上班」「WHEN THE CODE」「便當」），就找得到梗圖、漫畫、截圖。\n\n• 全部在手機裡完成，不連網，照片和讀到的字都不會傳出去，也不會被雲端備份帶走。\n• 第一次要每張讀過，每張大約 %1$s。App 開著、或手機在充電時才會讀；電量低或手機太熱會先暫停。\n• 繁體、簡體互打都找得到；英文大小寫、標點、空白不用管。認得中文、英文、日文的印刷字，手寫字和太小、太花的字可能認不出來。\n• 上鎖、隱藏的資料夾裡的圖不會讀。影片、RAW 不讀，GIF 只讀第一格。</string>
+    <string name="azu_ocr_tips">在搜尋打圖上的字，字對得上的圖就會出現，跟檔名、AI 看圖搜尋的結果合在一起。打一部分就好（「不想上班」找得到「我就是不想上班」）。可以跟日期、類型一起用，例如「便當 2026」。\n\n新的照片會在打開 App 或充電時補讀。</string>
+    <string name="azu_ocr_turn_off">關閉</string>
+    <string name="azu_ocr_clear_title">要清掉已經讀好的字嗎？</string>
+    <string name="azu_ocr_clear_message">清掉的話，下次打開要全部重讀。留著的話，下次打開不用重來（不會再讀新照片）。</string>
+    <string name="azu_ocr_clear">清掉</string>
+    <string name="azu_ocr_keep">留著</string>
+    <string name="azu_ocr_started">開始讀照片上的字。App 開著或充電時會繼續，進度在設定裡看得到</string>
+    <string name="azu_ocr_per_image">%1$.1f 秒</string>
 </resources>

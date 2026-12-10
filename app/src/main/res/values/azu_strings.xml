@@ -129,7 +129,7 @@
     <string name="azu_save_to_gallery">Save to gallery (as a new photo)</string>
     <string name="azu_save_to_gallery_and_share">Save to gallery and share</string>
     <string name="azu_whats_new_title">Updated to %s</string>
-    <string name="azu_whats_new_text">• Safer saving: edits, rotations and resizes are written and checked first, then swapped in; a crash or power loss mid-save no longer breaks the original\n• Rotating or resizing over a photo now keeps the original too; use “Restore original photo” in the photo menu\n• HEIC, AVIF, GIF and animated images can’t be saved back; they are saved as a .jpg copy and the original stays untouched\n• Move / copy no longer offers “Overwrite” for files with the same name; only skip or keep both</string>
+    <string name="azu_whats_new_text">• New experimental “Search text in images” (off by default, turn it on in Settings): the phone reads the text on your photos once, then typing that text in search finds memes, screenshots and comics\n• Traditional and Simplified Chinese match each other; letter case and punctuation don’t matter. Works together with AI image search, results are combined\n• Everything stays on the phone, no network; locked and hidden folders are skipped. With the app closed, it only reads while charging</string>
     <string name="azu_got_it">Got it</string>
     <string name="azu_update_title">New version available</string>
     <string name="azu_update_message">Azu Gallery %1$s is available (you have %2$s).\n\nTap "Download" to download the installer in your browser, then open it to update. Your data and settings are kept.</string>
@@ -270,4 +270,23 @@
     <string name="azu_resize_unsupported">This format cannot be resized in place (HEIC, AVIF, GIF, animated images…). The original was not changed</string>
     <string name="azu_beta_title">This is a test version</string>
     <string name="azu_beta_text">Azu Gallery is made by one person and this version is still being tested.\n\n• Before using it, please back up important photos (for example to Google Photos or a computer).\n• Deleted photos go to the recycle bin first and can be restored for 30 days by default.\n• When you save an edit, rotation or resize over a photo, the original is kept inside the app and can be brought back with “Restore original photo” in the photo menu. Uninstalling the app also removes these kept originals.\n• Found a problem? Main screen ⋮ → Settings → Report a problem. After a crash, the app also asks when you open it again.</string>
+    <!-- Search text in images (AzuOcr) -->
+    <string name="azu_ocr_search">Search text in images (experimental)</string>
+    <string name="azu_ocr_status_off">Off</string>
+    <string name="azu_ocr_status_scanning">Reading text: %1$d of %2$d</string>
+    <string name="azu_ocr_status_paused">Read %1$d of %2$d, %3$s</string>
+    <string name="azu_ocr_paused_battery">battery low, will continue while charging</string>
+    <string name="azu_ocr_paused_hot">phone too hot, paused</string>
+    <string name="azu_ocr_paused_background">continues only while charging when the app is closed</string>
+    <string name="azu_ocr_status_done">On, %1$d photos read</string>
+    <string name="azu_ocr_status_failed">This phone cannot run the text model</string>
+    <string name="azu_ocr_intro">When this is on, the app reads the text in your photos once. After that, searching for words that appear in an image (a meme caption, a comic speech bubble, a screenshot) finds it.\n\n• Everything happens on the phone. No network is used, and neither photos nor the text read from them leave the device or go into cloud backups.\n• Every photo is read once at first, about %1$s each. It runs only while the app is open or the phone is charging, and pauses when the battery is low or the phone is hot.\n• Traditional and Simplified Chinese match each other; letter case, punctuation and spaces are ignored. Printed Chinese, English and Japanese are recognised; handwriting and very small or decorated text may be missed.\n• Photos in locked or hidden folders are never read. Videos and RAW files are skipped; for GIFs only the first frame is read.</string>
+    <string name="azu_ocr_tips">Type text that appears in an image and matching images are included, together with file name and AI image search results. Part of the text is enough. It can be combined with dates and types, e.g. “lunch 2026”.\n\nNew photos are read when you open the app or while charging.</string>
+    <string name="azu_ocr_turn_off">Turn off</string>
+    <string name="azu_ocr_clear_title">Delete the text already read?</string>
+    <string name="azu_ocr_clear_message">If you delete it, everything is read again next time you turn this on. If you keep it, nothing needs to be redone (new photos are not read while this is off).</string>
+    <string name="azu_ocr_clear">Delete</string>
+    <string name="azu_ocr_keep">Keep</string>
+    <string name="azu_ocr_started">Reading text in photos. It continues while the app is open or charging; progress is shown in Settings</string>
+    <string name="azu_ocr_per_image">%1$.1f s</string>
 </resources>

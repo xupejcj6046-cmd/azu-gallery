@@ -349,6 +349,7 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
         updateMenuColors()
         config.isThirdPartyIntent = false
         org.fossify.gallery.azu.AzuAi.startIndexing(this) // Azu 相簿：有打開 AI 看圖搜尋才會動
+        org.fossify.gallery.azu.AzuOcr.startIndexing(this) // Azu 相簿：有打開「搜尋圖片上的字」才會動（新照片在這時補讀）
         // Azu 相簿：更新後顯示這版改了什麼；每天查一次有沒有新版。
         // 「顯示全部」模式下這個畫面會馬上換成照片牆，改由 MediaActivity 負責跳出。
         if (!mIsThirdPartyIntent && !config.showAll) {

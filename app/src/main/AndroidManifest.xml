@@ -347,6 +347,12 @@
             android:exported="true"
             android:permission="android.permission.BIND_JOB_SERVICE" />
 
+        <!-- Azu 相簿：用圖片上的字搜尋，App 關著時只在充電中讀字（BIND_JOB_SERVICE 是系統規定排程要掛的，不是 App 要的權限） -->
+        <service
+            android:name=".azu.AzuOcrJob"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+
         <activity-alias
             android:name=".activities.SplashActivity.Red"
             android:enabled="false"

@@ -113,6 +113,7 @@ class SettingsActivity : SimpleActivity() {
         setupEmptyRecycleBin()
         setupAzuBinDays()
         setupAzuAiSearch()
+        setupAzuOcrSearch()
         setupAzuClearOriginals()
         setupAzuResetHints()
         updateTextColors(binding.settingsHolder)
@@ -262,9 +263,90 @@ class SettingsActivity : SimpleActivity() {
         }
     }
 
+    // Azu 相簿：搜尋圖片上的字（實驗功能）。下面的小字顯示讀字進度，畫面開著時每秒更新
+    private val azuOcrHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private var azuOcrIndexed = -1
+
+    private fun azuOcrStatusText(): String {
+        val ocr = org.fossify.gallery.azu.AzuOcr
+        return when {
+            !ocr.isEnabled(this) -> getString(R.string.azu_ocr_status_off)
+            ocr.modelFailed -> getString(R.string.azu_ocr_status_failed)
+            ocr.isScanning -> getString(R.string.azu_ocr_status_scanning, ocr.scannedCount, ocr.totalCount)
+            ocr.pausedReason != 0 && ocr.scannedCount < ocr.totalCount -> getString(
+                R.string.azu_ocr_status_paused, ocr.scannedCount, ocr.totalCount,
+                getString(
+                    when (ocr.pausedReason) {
+                        1 -> R.string.azu_ocr_paused_battery
+                        2 -> R.string.azu_ocr_paused_hot
+                        else -> R.string.azu_ocr_paused_background
+                    }
+                )
+            )
+            else -> {
+                if (azuOcrIndexed < 0) azuOcrIndexed = ocr.indexedCount(this)
+                getString(R.string.azu_ocr_status_done, azuOcrIndexed)
+            }
+        }
+    }
+
+    private fun setupAzuOcrSearch() {
+        val ocr = org.fossify.gallery.azu.AzuOcr
+        azuOcrHandler.removeCallbacksAndMessages(null)
+        binding.azuSettingsOcrSearchHolder.beVisibleIf(ocr.isAvailable(this))
+        if (!ocr.isAvailable(this)) return
+        val tick = object : Runnable {
+            override fun run() {
+                if (isDestroyed || isFinishing) return
+                if (ocr.isScanning) azuOcrIndexed = -1
+                binding.azuSettingsOcrSearch.text = azuOcrStatusText()
+                azuOcrHandler.postDelayed(this, 1000)
+            }
+        }
+        // indexedCount 會讀資料庫，第一次放到背景
+        ensureBackgroundThread {
+            azuOcrIndexed = ocr.indexedCount(this)
+            runOnUiThread { tick.run() }
+        }
+        binding.azuSettingsOcrSearchHolder.setOnClickListener {
+            val builder = getAlertDialogBuilder().setTitle(R.string.azu_ocr_search)
+            if (ocr.isEnabled(this)) {
+                builder.setMessage(azuOcrStatusText() + "\n\n" + getString(R.string.azu_ocr_tips))
+                    .setPositiveButton(org.fossify.commons.R.string.ok, null)
+                    .setNegativeButton(R.string.azu_ocr_turn_off) { _, _ ->
+                        ocr.setEnabled(this, false)
+                        binding.azuSettingsOcrSearch.text = azuOcrStatusText()
+                        getAlertDialogBuilder()
+                            .setTitle(R.string.azu_ocr_clear_title)
+                            .setMessage(R.string.azu_ocr_clear_message)
+                            .setPositiveButton(R.string.azu_ocr_clear) { _, _ ->
+                                ensureBackgroundThread {
+                                    ocr.clearIndex(this)
+                                    azuOcrIndexed = 0
+                                }
+                            }
+                            .setNegativeButton(R.string.azu_ocr_keep, null)
+                            .show()
+                    }
+            } else {
+                val seconds = if (ocr.averageMs > 0) ocr.averageMs / 1000.0 else org.fossify.gallery.azu.AzuOcr.EXPECTED_SECONDS
+                builder.setMessage(getString(R.string.azu_ocr_intro, getString(R.string.azu_ocr_per_image, seconds)))
+                    .setPositiveButton(R.string.azu_ai_turn_on) { _, _ ->
+                        azuOcrIndexed = -1
+                        ocr.setEnabled(this, true)
+                        binding.azuSettingsOcrSearch.text = azuOcrStatusText()
+                        toast(R.string.azu_ocr_started, android.widget.Toast.LENGTH_LONG)
+                    }
+                    .setNegativeButton(org.fossify.commons.R.string.cancel, null)
+            }
+            builder.show()
+        }
+    }
+
     override fun onPause() {
         super.onPause()
         azuAiHandler.removeCallbacksAndMessages(null)
+        azuOcrHandler.removeCallbacksAndMessages(null)
     }
 
     // Azu 相簿：回收桶裡的檔案放幾天後自動清除

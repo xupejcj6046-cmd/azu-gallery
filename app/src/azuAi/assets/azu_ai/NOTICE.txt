@@ -36,3 +36,22 @@ Runtime library
   https://www.apache.org/licenses/LICENSE-2.0
 
 How these files were produced: see tools/azu-ai/README.md in the source repository.
+
+Search text in images (OCR)
+
+ocr_det.tflite, ocr_rec.tflite, ocr_keys.txt
+  Converted from PaddleOCR PP-OCRv5 mobile (text detection and recognition)
+  https://github.com/PaddlePaddle/PaddleOCR
+  https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_det_onnx (revision e6f4fa85f00e168c862bc462aebca69eef9b3d3d)
+  https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_rec_onnx (revision ed152b8b495f84de93cda5709d768548a9127622)
+  Copyright (c) PaddlePaddle Authors. Licensed under the Apache License, Version 2.0.
+  https://www.apache.org/licenses/LICENSE-2.0
+  Modifications: converted from ONNX to TFLite with fixed input sizes; weights of large layers stored as 8-bit.
+
+azu_ocr_t2s.txt
+  Traditional-to-Simplified character table derived from OpenCC (data/dictionary/TSCharacters.txt,
+  commit 5c764a5a886f46eb365656ed91a0410d7162fac6), https://github.com/BYVoid/OpenCC
+  Copyright (c) BYVoid and OpenCC contributors. Licensed under the Apache License, Version 2.0.
+  Modifications: only one-to-one characters kept, first candidate only.
+
+How the OCR files were produced: see tools/azu-ai/ocr/README.md in the source repository.
