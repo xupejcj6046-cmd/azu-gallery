@@ -524,6 +524,9 @@ object AzuOcr {
     private val cancel = AtomicBoolean(false)
     private val clearing = AtomicBoolean(false)
 
+    /** 有人要開始讀、可是另一個還在跑（可能正要停）：跑完的那個負責再開一次 */
+    private val again = AtomicBoolean(false)
+
     // App 有沒有在前景：數「看得到的畫面」有幾個
     @Volatile
     private var visibleActivities = 0
@@ -559,11 +562,16 @@ object AzuOcr {
         val app = context.applicationContext
         if (!isEnabled(app)) return
         if (context is Activity) watchVisibility(app)
-        if (clearing.get() || !running.compareAndSet(false, true)) return
+        if (clearing.get()) return
+        if (!running.compareAndSet(false, true)) {
+            again.set(true)
+            return
+        }
         if (clearing.get()) {
             running.set(false)
             return
         }
+        again.set(false)
         cancel.set(false)
         Thread {
             try {
@@ -573,6 +581,7 @@ object AzuOcr {
             } finally {
                 isScanning = false
                 running.set(false)
+                restartIfAsked(app)
             }
         }.apply {
             name = "AzuOcrIndex"
@@ -604,7 +613,13 @@ object AzuOcr {
         } finally {
             isScanning = false
             running.set(false)
+            restartIfAsked(app)
         }
+    }
+
+    /** 跑的時候 App 這邊又要開始（例如剛關掉又打開、或回到相簿畫面）：現在接著開 */
+    private fun restartIfAsked(app: Context) {
+        if (again.getAndSet(false) && isEnabled(app) && !clearing.get()) startIndexing(app)
     }
 
     fun scheduleJob(context: Context) {
@@ -860,13 +875,13 @@ object AzuOcr {
         if (!AzuOcrText.searchable(q, onlyWord)) return null
         val snap = snapshot(app) ?: return null
         if (snap.texts.isEmpty()) return null
-        val config = app.config
-        val locked = HashMap<String, Boolean>()
+        val eligibility = Eligibility(app)
+        val ok = HashMap<String, Boolean>()
         return { medium ->
             val text = snap.texts[medium.path]
-            // 多一層保險：上鎖資料夾裡的，就算資料庫還沒清掉也不算
+            // 多一層保險：上鎖、隱藏、排除的資料夾裡的，就算資料庫還沒清掉也不算（暫時顯示隱藏時也一樣）
             text != null && AzuOcrText.contains(text, q) &&
-                !locked.getOrPut(AzuLock.parentOf(medium.path)) { config.isFolderProtected(AzuLock.parentOf(medium.path)) }
+                ok.getOrPut(AzuLock.parentOf(medium.path)) { eligibility.ok(medium.path) }
         }
     }
 }
