@@ -565,7 +565,8 @@ object AzuOcr {
         if (clearing.get()) return
         if (!running.compareAndSet(false, true)) {
             again.set(true)
-            return
+            // 正在跑的那個可能剛好在上面兩步之間結束、沒看到 again：再搶一次，搶到就自己開
+            if (!running.compareAndSet(false, true)) return
         }
         if (clearing.get()) {
             running.set(false)
