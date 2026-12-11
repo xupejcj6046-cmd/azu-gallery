@@ -310,7 +310,19 @@ object AzuAi {
             db.execSQL("DROP TABLE IF EXISTS img")
             onCreate(db)
         }
+
+        override fun onOpen(db: SQLiteDatabase) {
+            // 檔案不見的紀錄先放這裡 GONE_KEEP_MS（不算已看張數、搜尋也不找），只給「搬了位置」的照片沿用：
+            // 別的 App 把整個資料夾改名、搬走時，相簿的清單晚一點才會出現新位置，那時舊的結果還在
+            if (!db.isReadOnly) {
+                db.execSQL("CREATE TABLE IF NOT EXISTS gone (path TEXT PRIMARY KEY, name TEXT NOT NULL, size INTEGER NOT NULL, mtime INTEGER NOT NULL, emb BLOB, model INTEGER NOT NULL, since INTEGER NOT NULL)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS gone_same ON gone (size, mtime, name)")
+            }
+        }
     }
+
+    /** 檔案不見的紀錄留多久（給搬了位置的照片沿用） */
+    private const val GONE_KEEP_MS = 7L * 24 * 60 * 60 * 1000
 
     @Volatile
     private var store: Store? = null
@@ -424,25 +436,28 @@ object AzuAi {
         val missing = AzuGone.find(context, HashSet<String>(known.keys).apply { addAll(current) })
         val gone = known.keys.filter { it in missing || (it !in current && !File(it).exists()) }
         val live = if (missing.isEmpty()) media else media.filter { it.path !in missing }
-        fun dropGone() {
-            if (gone.isEmpty()) return
-            db.beginTransaction()
-            try {
-                gone.forEach { db.delete("img", "path = ?", arrayOf(it)) }
-                db.setTransactionSuccessful()
-            } finally {
-                db.endTransaction()
+        // 不見的搬到 gone 留著給沿用（不算張數、不給搜尋），留太久的清掉
+        val now = System.currentTimeMillis()
+        db.beginTransaction()
+        try {
+            for (path in gone) {
+                db.execSQL(
+                    "INSERT OR REPLACE INTO gone (path, name, size, mtime, emb, model, since) SELECT path, name, size, mtime, emb, model, ? FROM img WHERE path = ?",
+                    arrayOf<Any>(now, path)
+                )
+                db.delete("img", "path = ?", arrayOf(path))
             }
-            generation++
+            db.delete("gone", "since < ?", arrayOf((now - GONE_KEEP_MS).toString()))
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
         }
+        if (gone.isNotEmpty()) generation++
 
         val todo = live.filter { known[it.path] != (it.size xor (it.mtime shl 20)) }
         totalCount = live.size
         scannedCount = live.size - todo.size
-        if (todo.isEmpty()) {
-            dropGone()
-            return
-        }
+        if (todo.isEmpty()) return
 
         var model: Model? = null
         // 看圖很花時間，所以算好的結果先放著，湊滿一批再一次寫進資料庫（寫入只佔一瞬間）。
@@ -466,11 +481,15 @@ object AzuAi {
                 if (!isEnabled(context)) break
                 val name = item.path.substringAfterLast('/')
                 // 同一個檔案只是搬了位置或資料夾改了名：直接沿用，不用重新看圖
-                val old: ByteArray? = db.rawQuery(
-                    "SELECT emb FROM img WHERE size = ? AND mtime = ? AND name = ? AND model = ? AND emb IS NOT NULL LIMIT 1",
-                    arrayOf(item.size.toString(), item.mtime.toString(), name, MODEL_VERSION.toString())
-                ).use { cursor ->
-                    if (cursor.moveToFirst()) cursor.getBlob(0).takeIf { it.size == DIM } else null
+                // 現在的找不到，再找「不見了」那邊留著的（別的 App 把整個資料夾搬走、改名時）
+                val sameArgs = arrayOf(item.size.toString(), item.mtime.toString(), name, MODEL_VERSION.toString())
+                val old: ByteArray? = arrayOf("img", "gone").firstNotNullOfOrNull { table ->
+                    db.rawQuery(
+                        "SELECT emb FROM $table WHERE size = ? AND mtime = ? AND name = ? AND model = ? AND emb IS NOT NULL LIMIT 1",
+                        sameArgs
+                    ).use { cursor ->
+                        if (cursor.moveToFirst()) cursor.getBlob(0).takeIf { it.size == DIM } else null
+                    }
                 }
                 val reused = old != null
                 var fresh: ByteArray? = null
@@ -514,11 +533,6 @@ object AzuAi {
             } catch (ignored: Exception) {
             }
             model?.close()
-            // 看完（或中途停下）才拿掉不見的：別的 App 搬走整個資料夾時，舊位置的紀錄要先拿來沿用
-            try {
-                dropGone()
-            } catch (ignored: Exception) {
-            }
         }
     }
 
@@ -533,6 +547,7 @@ object AzuAi {
     fun clearIndex(context: Context) {
         try {
             store(context).writableDatabase.delete("img", null, null)
+            store(context).writableDatabase.delete("gone", null, null)
             generation++
             snapshot = null
             scannedCount = 0

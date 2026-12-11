@@ -447,7 +447,19 @@ object AzuOcr {
             db.execSQL("DROP TABLE IF EXISTS ocr")
             onCreate(db)
         }
+
+        override fun onOpen(db: SQLiteDatabase) {
+            // 檔案不見的紀錄先放這裡 GONE_KEEP_MS（不算已讀張數、搜尋也不找），只給「搬了位置」的照片沿用：
+            // 別的 App 把整個資料夾改名、搬走時，相簿的清單晚一點才會出現新位置，那時舊的字還在
+            if (!db.isReadOnly) {
+                db.execSQL("CREATE TABLE IF NOT EXISTS gone (path TEXT PRIMARY KEY, name TEXT NOT NULL, size INTEGER NOT NULL, mtime INTEGER NOT NULL, text TEXT, model INTEGER NOT NULL, since INTEGER NOT NULL)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS gone_same ON gone (size, mtime, name)")
+            }
+        }
     }
+
+    /** 檔案不見的紀錄留多久（給搬了位置的照片沿用） */
+    private const val GONE_KEEP_MS = 7L * 24 * 60 * 60 * 1000
 
     @Volatile
     private var store: Store? = null
@@ -733,22 +745,36 @@ object AzuOcr {
         // 在清掉不見的紀錄之前查（別的 App 搬走整個資料夾時，舊位置的紀錄就是要沿用的那份）；上鎖、隱藏的不沿用
         val reuse = HashMap<String, String>()
         if (todo.isNotEmpty()) {
-            db.rawQuery("SELECT path, size, mtime, name, text FROM ocr WHERE model = ? AND text IS NOT NULL", arrayOf(MODEL_VERSION.toString())).use { cursor ->
-                while (cursor.moveToNext()) {
-                    if (cursor.getString(0) in hidden) continue
-                    reuse["${cursor.getLong(1)}/${cursor.getLong(2)}/${cursor.getString(3)}"] = cursor.getString(4)
+            // 先放「不見了」那邊留著的（比較舊），再放現在的：同一個鍵以現在的為準
+            for (table in arrayOf("gone", "ocr")) {
+                db.rawQuery("SELECT path, size, mtime, name, text FROM $table WHERE model = ? AND text IS NOT NULL", arrayOf(MODEL_VERSION.toString())).use { cursor ->
+                    while (cursor.moveToNext()) {
+                        if (cursor.getString(0) in hidden) continue
+                        reuse["${cursor.getLong(1)}/${cursor.getLong(2)}/${cursor.getString(3)}"] = cursor.getString(4)
+                    }
                 }
             }
         }
 
-        if (remove.isNotEmpty()) {
-            db.beginTransaction()
-            try {
-                remove.forEach { db.delete("ocr", "path = ?", arrayOf(it)) }
-                db.setTransactionSuccessful()
-            } finally {
-                db.endTransaction()
+        val now = System.currentTimeMillis()
+        db.beginTransaction()
+        try {
+            // 上鎖、隱藏的直接刪；檔案不見的搬到 gone 留著給沿用（不算張數、不給搜尋），留太久的清掉
+            for (path in remove) {
+                if (path !in hidden) {
+                    db.execSQL(
+                        "INSERT OR REPLACE INTO gone (path, name, size, mtime, text, model, since) SELECT path, name, size, mtime, text, model, ? FROM ocr WHERE path = ?",
+                        arrayOf<Any>(now, path)
+                    )
+                }
+                db.delete("ocr", "path = ?", arrayOf(path))
             }
+            db.delete("gone", "since < ?", arrayOf((now - GONE_KEEP_MS).toString()))
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        if (remove.isNotEmpty()) {
             remove.forEach { known.remove(it) }
             generation++
         }
