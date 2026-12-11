@@ -46,6 +46,9 @@
                 <data android:mimeType="application/x-rar-compressed" />
                 <data android:mimeType="application/vnd.comicbook-rar" />
                 <data android:mimeType="application/x-cbr" />
+                <!-- realme（ColorOS）檔案管理會讀檔頭，送出的 rar 類型後面帶版本參數，要整串登記才比對得到 -->
+                <data android:mimeType="application/x-rar-compressed; version=4" />
+                <data android:mimeType="application/x-rar-compressed; version=5" />
                 <data android:mimeType="application/x-7z-compressed" />
                 <data android:mimeType="application/x-cb7" />
             </intent-filter>
