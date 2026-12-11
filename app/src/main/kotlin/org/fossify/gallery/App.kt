@@ -37,6 +37,26 @@ class App : FossifyApp() {
         // Azu 相簿：整理編輯時保留的原圖紀錄（背景）
         org.fossify.gallery.azu.AzuOriginals.cleanupInBackground(this)
         org.fossify.gallery.azu.AzuTempFiles.cleanupInBackground(this)
+        // Azu 相簿：改名改到一半被關掉的檔案（停在 temp… 暫時檔名）修好，做了什麼記在 azu_rename_recovery.log
+        org.fossify.commons.helpers.AzuRenameJournal.init(filesDir)
+        org.fossify.commons.helpers.ensureBackgroundThread {
+            val actions = try {
+                org.fossify.commons.helpers.AzuRenameJournal.recover()
+            } catch (e: Exception) {
+                emptyList()
+            }
+            val rescan = ArrayList<String>()
+            actions.forEach { a ->
+                val finalPath = a.finalPath
+                if (a.done == org.fossify.commons.helpers.AzuRenameJournal.Done.FINISHED && finalPath != null) {
+                    // 原本要改成新名字：標籤、我的最愛、資料庫的路徑跟著換
+                    updateDBMediaPath(a.oldPath, finalPath)
+                    rescan.add(a.oldPath)
+                }
+                a.finalPath?.let { rescan.add(it) }
+            }
+            if (rescan.isNotEmpty()) android.media.MediaScannerConnection.scanFile(this, rescan.toTypedArray(), null, null)
+        }
         Picasso.setSingletonInstance(Picasso.Builder(this).downloader(object : Downloader {
             override fun load(request: Request) = Response.Builder().build()
 

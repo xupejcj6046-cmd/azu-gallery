@@ -1152,10 +1152,13 @@ private fun BaseSimpleActivity.renameCasually(
         return
     }
 
+    // Azu 相簿：兩步中間被關掉時，下次開 App 照這筆紀錄修好（AzuRenameJournal）
+    val azuJournal = org.fossify.commons.helpers.AzuRenameJournal.begin(oldPath, tempFile.absolutePath, newPath)
     val oldToTempSucceeds = oldFile.renameTo(tempFile)
     // Azu 相簿：原檔沒搬到暫存名時，不要把空的暫存檔搬到新名字上
     val tempToNewSucceeds = oldToTempSucceeds && tempFile.renameTo(newFile)
     if (oldToTempSucceeds && tempToNewSucceeds) {
+        org.fossify.commons.helpers.AzuRenameJournal.end(azuJournal)
         if (newFile.isDirectory) {
             updateInMediaStore(oldPath, newPath)
             rescanPath(newPath) {
@@ -1186,7 +1189,7 @@ private fun BaseSimpleActivity.renameCasually(
         // 當「原檔→暫存名」成功、「暫存名→新名字」失敗時，tempFile 就是使用者的原檔，刪掉就是把照片刪了。
         if (oldToTempSucceeds) {
             if (!tempFile.renameTo(oldFile)) {
-                // 搬不回原名也絕不刪除；檔案留在暫存名，至少還在
+                // 搬不回原名也絕不刪除；檔案留在暫存名，至少還在（紀錄留著，下次開 App 再試著修）
                 toast(R.string.unknown_error_occurred)
                 callback?.invoke(false, Android30RenameFormat.NONE)
                 return
@@ -1194,6 +1197,7 @@ private fun BaseSimpleActivity.renameCasually(
         } else {
             tempFile.delete() // 這時 tempFile 只是剛建立的空白暫存檔
         }
+        org.fossify.commons.helpers.AzuRenameJournal.end(azuJournal)
         if (isRPlus()) {
             // if we are renaming multiple files at once, we should give the Android 30+ permission dialog all uris together, not one by one
             if (isRenamingMultipleFiles) {
@@ -1217,10 +1221,12 @@ private fun BaseSimpleActivity.renameCasually(
                                 return@updateSDK30Uris
                             }
 
+                            // Azu 相簿：刪掉原檔後、改成新名字前被關掉，照片會停在暫時檔名；記一筆，下次開 App 修好
+                            val azuJournal = org.fossify.commons.helpers.AzuRenameJournal.begin(oldPath, tempDestination.absolutePath, newPath)
                             val copyTempSuccess = copySingleFileSdk30(sourceFile, tempDestination.toFileDirItem(this))
                             if (copyTempSuccess) {
                                 contentResolver.delete(sourceUri, null)
-                                tempDestination.renameTo(File(newPath))
+                                if (tempDestination.renameTo(File(newPath))) org.fossify.commons.helpers.AzuRenameJournal.end(azuJournal)
                                 if (!baseConfig.keepLastModified) {
                                     newFile.setLastModified(System.currentTimeMillis())
                                 }
@@ -1231,6 +1237,7 @@ private fun BaseSimpleActivity.renameCasually(
                                     }
                                 }
                             } else {
+                                org.fossify.commons.helpers.AzuRenameJournal.end(azuJournal) // 原檔沒動過
                                 callback?.invoke(false, Android30RenameFormat.NONE)
                             }
                         } else {
