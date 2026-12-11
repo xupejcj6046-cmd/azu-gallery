@@ -506,6 +506,9 @@ fun BaseSimpleActivity.restoreRecycleBinPaths(paths: ArrayList<String>, callback
                     // Android 8～10 改不了檔案時間：記下來，掃描完改媒體庫的日期
                     azuOriginalTimes[destination] = lastModified
                 }
+                // Azu 相簿：確定整份放回去了（大小一樣、讀得到）才刪回收桶那份；
+                // 原本留著不刪，回收桶畫面看不到、也不會被自動清掉，越積越多
+                org.fossify.gallery.azu.AzuRestore.removeTrashCopy(File(source), File(recycleBinPath), copiedSize, File(destination))
             } catch (e: Exception) {
                 showErrorToast(e)
             } finally {
