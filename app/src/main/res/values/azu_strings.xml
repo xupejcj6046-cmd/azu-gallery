@@ -133,7 +133,7 @@
     <string name="azu_save_to_gallery">Save to gallery (as a new photo)</string>
     <string name="azu_save_to_gallery_and_share">Save to gallery and share</string>
     <string name="azu_whats_new_title">Updated to %s</string>
-    <string name="azu_whats_new_text">• New experimental “Search text in images” (off by default, turn it on in Settings): the phone reads the text on your photos once, then typing that text in search finds memes, screenshots and comics\n• Traditional and Simplified Chinese match each other; letter case and punctuation don’t matter. Works together with AI image search, results are combined\n• Everything stays on the phone, no network; locked and hidden folders are skipped. With the app closed, it only reads while charging</string>
+    <string name="azu_whats_new_text">• Search results show a small label: found by text in the image, by AI, or both\n• Tags follow photos that other apps moved or renamed\n• A rename interrupted by the app closing is finished automatically next time\n• Android 8–10 SD card: edits, rotations and resizes are saved safely before replacing the original\n• Android 8–10: photos restored from the recycle bin keep their original date in the gallery\n• realme file manager can open .cbr comics with this app</string>
     <string name="azu_got_it">Got it</string>
     <string name="azu_update_title">New version available</string>
     <string name="azu_update_message">Azu Gallery %1$s is available (you have %2$s).\n\nTap "Download" to download the installer in your browser, then open it to update. Your data and settings are kept.</string>
