@@ -33,8 +33,21 @@ object AzuSearch {
         val isEmpty get() = tokens.isEmpty()
     }
 
-    /** hard：日期、類型、#標籤這種「篩選條件」（不會合進描述裡，一定要符合） */
-    internal class Token(val word: String, val special: ((Medium) -> Boolean)?, val hard: Boolean = false)
+    /**
+     * hard：日期、類型、#標籤這種「篩選條件」（不會合進描述裡，一定要符合）。
+     * special：篩選條件或標籤名稱；ocr：圖上的字；ai：AI 看圖（詞彙表的詞）。分開放是為了在結果上標出是哪一種找到的。
+     */
+    internal class Token(
+        val word: String,
+        val special: ((Medium) -> Boolean)?,
+        val hard: Boolean = false,
+        val ocr: ((Medium) -> Boolean)? = null,
+        val ai: ((Medium) -> Boolean)? = null,
+    )
+
+    /** sources() 的結果：圖上的字找到的、AI 看圖找到的（可以兩個都有；檔名、資料夾、日期這些不標） */
+    const val SOURCE_TEXT = 1
+    const val SOURCE_AI = 2
 
     private val VIDEO = setOf("影片", "視訊", "錄影", "video", "videos")
     private val IMAGE = setOf("圖片", "照片", "相片", "photo", "photos", "image", "images")
@@ -56,17 +69,13 @@ object AzuSearch {
             val hard = hardRule(app, word, now)
             // AI 看圖搜尋有打開、這個詞又在詞彙表裡：圖片內容符合的也算
             // 搜尋圖片上的字有打開：圖上的字有這個詞的也算（日期、類型、#標籤這種篩選條件不比圖上的字）
-            val rules = listOfNotNull(
-                hard ?: tagRule(app, word),
-                AzuAi.matcher(app, word),
-                if (hard == null) AzuOcr.matcher(app, raw, onlyWord = words.size == 1) else null,
+            Token(
+                word,
+                special = hard ?: tagRule(app, word),
+                hard = hard != null,
+                ocr = if (hard == null) AzuOcr.matcher(app, raw, onlyWord = words.size == 1) else null,
+                ai = AzuAi.matcher(app, word),
             )
-            val special: ((Medium) -> Boolean)? = when (rules.size) {
-                0 -> null
-                1 -> rules[0]
-                else -> { m -> rules.any { it(m) } }
-            }
-            Token(word, special, hard = hard != null)
         }
         // 其他的詞合成一句給 AI 看（只有一個詞、而且是詞彙表裡的詞時，上面已經處理過了）
         val free = tokens.filter { !it.hard }
@@ -87,10 +96,51 @@ object AzuSearch {
         val name = medium.name.lowercase()
         val folder = if (includeFolder) medium.parentPath.getFilenameFromPath().lowercase() else ""
         fun hit(token: Token) =
-            name.contains(token.word) || (includeFolder && folder.contains(token.word)) || token.special?.invoke(medium) == true
+            name.contains(token.word) || (includeFolder && folder.contains(token.word)) || token.special?.invoke(medium) == true ||
+                token.ocr?.invoke(medium) == true || token.ai?.invoke(medium) == true
 
         val phrase = query.phrase ?: return query.tokens.all { hit(it) }
         return query.tokens.all { !it.hard || hit(it) } && (query.tokens.all { it.hard || hit(it) } || phrase(medium))
+    }
+
+    /**
+     * 這個結果是怎麼找到的（給結果上的小標籤）：SOURCE_TEXT＝圖上的字、SOURCE_AI＝AI 看圖，可以兩個都有。
+     * 沒符合、或只是檔名／資料夾／日期／類型／標籤符合的，回傳 0（不標）。
+     */
+    fun sources(query: Query, medium: Medium, includeFolder: Boolean): Int {
+        if (query.tokens.isEmpty() || !matches(query, medium, includeFolder)) return 0
+        return sourcesOfMatch(query, medium)
+    }
+
+    /** 已經知道符合的結果（篩過一次了）：不用再比一次檔名、日期 */
+    fun sourcesOfMatch(query: Query, medium: Medium): Int {
+        var out = 0
+        for (token in query.tokens) {
+            if (token.hard) continue
+            if (token.ocr?.invoke(medium) == true) out = out or SOURCE_TEXT
+            if (token.ai?.invoke(medium) == true) out = out or SOURCE_AI
+        }
+        if (query.phrase?.invoke(medium) == true) out = out or SOURCE_AI
+        return out
+    }
+
+    /** 搜尋結果：路徑 → 來源（只放有標的）；給 MediaAdapter 在縮圖左下角標小字 */
+    fun sourcesOf(query: Query, results: List<Medium>): Map<String, Int> {
+        if (query.tokens.isEmpty()) return emptyMap()
+        val out = HashMap<String, Int>()
+        for (m in results) {
+            val s = sourcesOfMatch(query, m)
+            if (s != 0) out[m.path] = s
+        }
+        return out
+    }
+
+    /** 小標的字：「圖上的字」「AI 看圖」或兩個都有；0 回傳 null（不標） */
+    fun sourceLabel(context: Context, sources: Int): String? = when (sources) {
+        SOURCE_TEXT -> context.getString(org.fossify.gallery.R.string.azu_source_text)
+        SOURCE_AI -> context.getString(org.fossify.gallery.R.string.azu_source_ai)
+        SOURCE_TEXT or SOURCE_AI -> context.getString(org.fossify.gallery.R.string.azu_source_both)
+        else -> null
     }
 
     /** 篩選條件：#標籤、類型、日期。不是的話回傳 null */

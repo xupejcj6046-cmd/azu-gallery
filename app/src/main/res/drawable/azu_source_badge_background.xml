@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Azu 相簿：搜尋結果左下角「圖上的字」「AI 看圖」的小標底色（跟星號同樣淡淡的黑） -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+    <corners android:radius="@dimen/small_margin"/>
+    <solid android:color="@color/circle_black_background"/>
+</shape>

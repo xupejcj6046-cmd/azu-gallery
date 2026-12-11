@@ -76,7 +76,7 @@ class AzuMainSearch(
         seq.incrementAndGet()
         handler.removeCallbacksAndMessages(null)
         holder.beGone()
-        adapter.submit(emptyList())
+        adapter.submit(emptyList(), emptyMap())
         allMedia = null
     }
 
@@ -87,7 +87,7 @@ class AzuMainSearch(
         handler.removeCallbacksAndMessages(null)
         if (text.isBlank()) {
             seq.incrementAndGet()
-            adapter.submit(emptyList())
+            adapter.submit(emptyList(), emptyMap())
             label.beGone()
             strip.beGone()
             hintsScroll.beVisible()
@@ -120,16 +120,18 @@ class AzuMainSearch(
         val mySeq = seq.incrementAndGet()
         val app = activity.applicationContext
         ensureBackgroundThread {
+            var sources: Map<String, Int> = emptyMap()
             val found = try {
                 val query = AzuSearch.parse(app, text)
                 media.filter { AzuSearch.matches(query, it, includeFolder = true) }
                     .sortedBy { !it.name.startsWith(text, true) }
+                    .also { sources = AzuSearch.sourcesOf(query, it.take(LIMIT)) }
             } catch (e: Exception) {
                 emptyList()
             }
             activity.runOnUiThread {
                 if (mySeq != seq.get() || !open || activity.isFinishing) return@runOnUiThread
-                adapter.submit(found.take(LIMIT))
+                adapter.submit(found.take(LIMIT), sources)
                 label.text = if (found.isEmpty()) {
                     activity.getString(R.string.azu_main_search_no_files)
                 } else {
@@ -198,28 +200,52 @@ class AzuMainSearch(
 
     private inner class StripAdapter : RecyclerView.Adapter<StripAdapter.Holder>() {
         private var items: List<Medium> = emptyList()
+        private var sources: Map<String, Int> = emptyMap()
 
-        fun submit(list: List<Medium>) {
+        fun submit(list: List<Medium>, sources: Map<String, Int>) {
             items = list
+            this.sources = sources
             notifyDataSetChanged()
         }
 
-        inner class Holder(val image: ImageView) : RecyclerView.ViewHolder(image)
+        inner class Holder(root: android.widget.FrameLayout, val image: ImageView, val badge: TextView) : RecyclerView.ViewHolder(root)
 
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder {
             val density = parent.resources.displayMetrics.density
             val size = (88 * density).toInt()
-            val image = ImageView(parent.context).apply {
+            val root = android.widget.FrameLayout(parent.context).apply {
                 layoutParams = RecyclerView.LayoutParams(size, size).apply { marginEnd = (4 * density).toInt() }
+            }
+            val image = ImageView(parent.context).apply {
+                layoutParams = android.widget.FrameLayout.LayoutParams(size, size)
                 scaleType = ImageView.ScaleType.CENTER_CROP
                 isFocusable = true
             }
-            return Holder(image)
+            // 「圖上的字」「AI 看圖」小字標，樣式跟相簿格子裡的一樣
+            val badge = TextView(parent.context).apply {
+                layoutParams = android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    gravity = android.view.Gravity.BOTTOM or android.view.Gravity.START
+                    val m = (3 * density).toInt()
+                    setMargins(m, m, m, m)
+                }
+                setBackgroundResource(R.drawable.azu_source_badge_background)
+                setTextColor(android.graphics.Color.WHITE)
+                textSize = 10f
+                val h = (4 * density).toInt()
+                setPadding(h, density.toInt(), h, density.toInt())
+                visibility = View.GONE
+            }
+            root.addView(image)
+            root.addView(badge)
+            return Holder(root, image, badge)
         }
 
         override fun onBindViewHolder(holder: Holder, position: Int) {
             val medium = items[position]
-            holder.image.contentDescription = medium.name
+            val label = AzuSearch.sourceLabel(activity, sources[medium.path] ?: 0)
+            holder.badge.text = label
+            holder.badge.visibility = if (label != null) View.VISIBLE else View.GONE
+            holder.image.contentDescription = if (label != null) "${medium.name}，${label.replace('\n', '、')}" else medium.name
             holder.image.setOnClickListener { openFile(medium.path) }
             Glide.with(activity)
                 .load(medium.path)

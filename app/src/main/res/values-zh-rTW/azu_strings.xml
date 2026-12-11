@@ -115,6 +115,10 @@
     <string name="azu_revert_original">復原成原始照片</string>
     <string name="azu_revert_confirm">要把這張照片復原成編輯前的原圖嗎？編輯過的內容會被移除。</string>
     <string name="azu_reverted">已復原成原始照片</string>
+    <!-- 搜尋結果左下角：這張是怎麼找到的 -->
+    <string name="azu_source_text">圖上的字</string>
+    <string name="azu_source_ai">AI 看圖</string>
+    <string name="azu_source_both">圖上的字\nAI 看圖</string>
     <string name="azu_edited_badge">編輯過</string>
     <string name="azu_history_undo">上一步</string>
     <string name="azu_history_redo">下一步</string>

@@ -128,6 +128,9 @@ class MediaAdapter(
     private var displayFilenames = config.displayFileNames
     private var showFileTypes = config.showThumbnailFileTypes
 
+    // Azu 相簿：搜尋結果的來源（路徑 → AzuSearch.SOURCE_*），沒在搜尋時是空的
+    private var azuSources: Map<String, Int> = emptyMap()
+
     var sorting = config.getFolderSorting(if (config.showAll) SHOW_ALL else path)
     var dateFormat = config.dateFormat
     var timeFormat = activity.getTimeFormat()
@@ -666,6 +669,13 @@ class MediaAdapter(
         }
     }
 
+    /** Azu 相簿：搜尋結果的來源標記（在 updateMedia 之前呼叫；結果一樣、只有來源變了也會重畫） */
+    fun updateSources(sources: Map<String, Int>) {
+        if (sources == azuSources) return
+        azuSources = sources
+        notifyDataSetChanged()
+    }
+
     fun updateDisplayFilenames(displayFilenames: Boolean) {
         this.displayFilenames = displayFilenames
         notifyDataSetChanged()
@@ -731,6 +741,13 @@ class MediaAdapter(
             view.findViewById<View>(R.id.azu_edited_badge)?.beVisibleIf(
                 fileType?.visibility != View.VISIBLE && !medium.isVideo() && AzuOriginals.isEdited(activity, medium.path)
             )
+
+            // Azu 相簿：搜尋結果是「圖上的字」還是「AI 看圖」找到的，左下角小字標（不是搜尋結果就沒有）
+            view.findViewById<android.widget.TextView>(R.id.azu_source_badge)?.let { badge ->
+                val label = org.fossify.gallery.azu.AzuSearch.sourceLabel(activity, azuSources[medium.path] ?: 0)
+                badge.text = label
+                badge.beVisibleIf(label != null)
+            }
 
             mediumName.beVisibleIf(displayFilenames || isListViewType)
             mediumName.text = medium.name

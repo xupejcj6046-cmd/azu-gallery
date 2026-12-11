@@ -472,6 +472,8 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
                 val grouped = MediaFetcher(applicationContext).groupMedia(
                     media = filtered as ArrayList<Medium>, path = mPath
                 )
+                // Azu 相簿：每張結果是「圖上的字」還是「AI 看圖」找到的
+                val sources = org.fossify.gallery.azu.AzuSearch.sourcesOf(query, filtered)
                 runOnUiThread {
                     if (seq != azuSearchSeq.get()) return@runOnUiThread
                     if (grouped.isEmpty()) {
@@ -486,6 +488,7 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
                     }
 
                     handleGridSpacing(grouped)
+                    getMediaAdapter()?.updateSources(sources)
                     getMediaAdapter()?.updateMedia(grouped)
                 }
             } catch (ignored: Exception) {
@@ -569,6 +572,7 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
             setupLayoutManager()
             handleGridSpacing()
         } else if (mLastSearchedText.isEmpty() && !azuFavoritesOnly) { // Azu 相簿：只看最愛時走下面的篩選
+            (currAdapter as MediaAdapter).updateSources(emptyMap())
             (currAdapter as MediaAdapter).updateMedia(mMedia)
             handleGridSpacing()
         } else {

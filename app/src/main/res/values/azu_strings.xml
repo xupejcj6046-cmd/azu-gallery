@@ -117,6 +117,10 @@
     <string name="azu_revert_original">Revert to original</string>
     <string name="azu_revert_confirm">Revert this photo to the original before editing? Your edits will be removed.</string>
     <string name="azu_reverted">Reverted to the original</string>
+    <!-- 搜尋結果左下角：這張是怎麼找到的 -->
+    <string name="azu_source_text">Text</string>
+    <string name="azu_source_ai">AI</string>
+    <string name="azu_source_both">Text\nAI</string>
     <string name="azu_edited_badge">Edited</string>
     <string name="azu_history_undo">Undo step</string>
     <string name="azu_history_redo">Redo step</string>

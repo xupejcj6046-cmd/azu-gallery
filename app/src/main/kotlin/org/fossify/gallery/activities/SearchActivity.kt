@@ -117,6 +117,8 @@ class SearchActivity : SimpleActivity(), MediaOperationsListener {
                 val filtered = mAllMedia.filter { it is Medium && org.fossify.gallery.azu.AzuSearch.matches(query, it, includeFolder = true) } as ArrayList
                 filtered.sortBy { it is Medium && !it.name.startsWith(text, true) }
                 val grouped = MediaFetcher(applicationContext).groupMedia(filtered as ArrayList<Medium>, "")
+                // Azu 相簿：每張結果是「圖上的字」還是「AI 看圖」找到的
+                val sources = org.fossify.gallery.azu.AzuSearch.sourcesOf(query, filtered)
                 runOnUiThread {
                     if (seq != azuSearchSeq.get()) return@runOnUiThread
                     if (grouped.isEmpty()) {
@@ -127,6 +129,7 @@ class SearchActivity : SimpleActivity(), MediaOperationsListener {
                     }
 
                     handleGridSpacing(grouped)
+                    getMediaAdapter()?.updateSources(sources)
                     getMediaAdapter()?.updateMedia(grouped)
                 }
             } catch (ignored: Exception) {
@@ -149,6 +152,7 @@ class SearchActivity : SimpleActivity(), MediaOperationsListener {
             // Azu 相簿：清單載入前就已經有搜尋字（帶著標籤打開）的話，載入後套用一次
             if (mLastSearchedText.isNotEmpty()) textChanged(mLastSearchedText)
         } else if (mLastSearchedText.isEmpty()) {
+            (currAdapter as MediaAdapter).updateSources(emptyMap())
             (currAdapter as MediaAdapter).updateMedia(mAllMedia)
             handleGridSpacing(mAllMedia)
         } else {
