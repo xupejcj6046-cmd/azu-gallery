@@ -23,8 +23,10 @@ import kotlin.math.roundToInt
 /**
  * Azu 相簿：標籤。
  * - 一張照片（或影片）可以有好幾個標籤；標籤只存在 App 裡，不會寫進照片檔案，所以不會改到檔案。
- * - 用檔案路徑記。在 App 裡改名、搬移時會跟著走（跟「我的最愛」同一個地方處理）；
- *   用別的 App 搬或改名就會掉，移除 App 也會不見。
+ * - 用檔案路徑記。在 App 裡改名、搬移時會跟著走（跟「我的最愛」同一個地方處理）。
+ * - 另外替每個有標籤的檔記「身分」（MediaStore ID＋大小＋修改時間，見 AzuTagLink）：用別的 App 搬或改名後，
+ *   App 回到前景時會到 MediaStore 找回來、標籤跟過去（relinkInBackground）。舊版本留下的標籤第一次跑時自動補上身分。
+ *   移除 App 一樣會不見。
  * - 搜尋時打標籤名稱的一部分，或打「#標籤」（要整個一樣）可以找到。
  * - 標籤不能有空白（搜尋是用空白分開關鍵字的）；大小寫不分。
  */
@@ -37,6 +39,17 @@ object AzuTags {
     private var loaded: HashMap<String, List<String>>? = null
 
     private fun prefs(context: Context) = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+    // 每個有標籤的檔的身分：路徑 → "MediaStore ID|大小|修改時間（秒）"（AzuTagLink.Ident.encode）
+    private const val IDENT_PREFS = "azu_tags_ident"
+    private fun identPrefs(context: Context) = context.applicationContext.getSharedPreferences(IDENT_PREFS, Context.MODE_PRIVATE)
+
+    /** 從檔案本身讀大小和修改時間（還沒有 MediaStore ID 的話先記 0，下次 relink 時補） */
+    private fun fileIdent(path: String, mediaStoreId: Long = 0L): AzuTagLink.Ident? {
+        val f = File(path)
+        if (!f.isFile) return null
+        return AzuTagLink.Ident(mediaStoreId, f.length(), f.lastModified() / 1000L)
+    }
 
     private fun map(context: Context): HashMap<String, List<String>> = synchronized(lock) {
         loaded?.let { return it }
@@ -290,6 +303,8 @@ object AzuTags {
     private fun change(context: Context, adds: Map<String, Collection<String>>, remove: Collection<String>) = synchronized(lock) {
         val map = map(context)
         val editor = prefs(context).edit()
+        val idents = identPrefs(context)
+        val identEditor = idents.edit()
         // 已經有同名（不分大小寫）的標籤就用原本的寫法
         val existing = HashMap<String, String>()
         map.values.forEach { tags -> tags.forEach { existing.putIfAbsent(it.lowercase(), it) } }
@@ -303,12 +318,15 @@ object AzuTags {
             if (tags.isEmpty()) {
                 map.remove(path)
                 editor.remove(path)
+                identEditor.remove(path)
             } else {
                 map[path] = tags
                 editor.putString(path, tags.joinToString(SEPARATOR))
+                if (!idents.contains(path)) fileIdent(path)?.let { identEditor.putString(path, it.encode()) }
             }
         }
         editor.apply()
+        identEditor.apply()
     }
 
     /** 檔案在 App 裡改名、搬移：標籤跟著走 */
@@ -318,6 +336,9 @@ object AzuTags {
         val tags = map.remove(oldPath) ?: return@synchronized
         map[newPath] = tags
         prefs(context).edit().remove(oldPath).putString(newPath, tags.joinToString(SEPARATOR)).apply()
+        val idents = identPrefs(context)
+        val ident = idents.getString(oldPath, null)
+        idents.edit().remove(oldPath).apply { if (ident != null) putString(newPath, ident) }.apply()
     }
 
     /** 資料夾改名：底下所有檔案的標籤跟著走 */
@@ -327,13 +348,108 @@ object AzuTags {
         val moved = map.keys.filter { it.startsWith(prefix) }
         if (moved.isEmpty()) return@synchronized
         val editor = prefs(context).edit()
+        val idents = identPrefs(context)
+        val identEditor = idents.edit()
         moved.forEach { oldPath ->
             val tags = map.remove(oldPath) ?: return@forEach
             val newPath = "$newDir/${oldPath.substring(prefix.length)}"
             map[newPath] = tags
             editor.remove(oldPath).putString(newPath, tags.joinToString(SEPARATOR))
+            val ident = idents.getString(oldPath, null)
+            identEditor.remove(oldPath)
+            if (ident != null) identEditor.putString(newPath, ident)
         }
         editor.apply()
+        identEditor.apply()
+    }
+
+    // ---- 別的 App 搬檔、改名後認回來 ----
+
+    @Volatile
+    private var lastRelink = 0L
+    private val relinkRunning = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    /** App 回到前景時呼叫：最多一分鐘一次，在背景跑 */
+    fun relinkInBackground(context: Context) {
+        val app = context.applicationContext
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - lastRelink < 60_000L || isEmpty(app) || !relinkRunning.compareAndSet(false, true)) return
+        lastRelink = now
+        ensureBackgroundThread {
+            try {
+                relink(app)
+            } catch (ignored: Exception) {
+            } finally {
+                relinkRunning.set(false)
+            }
+        }
+    }
+
+    /**
+     * 1. 還在原位的：補上／更新身分（舊版本的標籤沒有身分，這一步就是自動遷移；在 App 裡編輯過的大小會變，也在這裡更新）
+     * 2. 不在原位的：到 MediaStore 找身分一樣的，標籤搬過去。回傳搬了幾個。
+     */
+    fun relink(context: Context): Int {
+        val app = context.applicationContext
+        val tagged: Set<String>
+        val saved = HashMap<String, AzuTagLink.Ident>()
+        synchronized(lock) {
+            tagged = map(app).keys.toSet()
+            identPrefs(app).all.forEach { (k, v) -> AzuTagLink.Ident.decode(v as? String)?.let { saved[k] = it } }
+        }
+        if (tagged.isEmpty()) return 0
+        val current = queryMediaStore(app)
+        val byPath = current.associateBy { it.path }
+        val orphans = HashMap<String, AzuTagLink.Ident>()
+        val refreshed = HashMap<String, AzuTagLink.Ident>()
+        for (path in tagged) {
+            val old = saved[path]
+            if (File(path).exists()) {
+                val fresh = byPath[path]?.ident ?: fileIdent(path, old?.mediaStoreId ?: 0L) ?: continue
+                if (fresh != old) refreshed[path] = fresh
+            } else if (old != null) {
+                orphans[path] = old
+            }
+        }
+        val moves = AzuTagLink.relink(orphans, current, tagged)
+        synchronized(lock) {
+            val editor = identPrefs(app).edit()
+            val stillTagged = map(app).keys
+            refreshed.forEach { (path, ident) -> if (path in stillTagged) editor.putString(path, ident.encode()) }
+            editor.apply()
+        }
+        moves.forEach { (oldPath, newPath) ->
+            move(app, oldPath, newPath)
+            byPath[newPath]?.let { identPrefs(app).edit().putString(newPath, it.ident.encode()).apply() }
+        }
+        return moves.size
+    }
+
+    /** MediaStore 現在有的圖片、影片：路徑、ID、大小、修改時間（秒） */
+    private fun queryMediaStore(context: Context): List<AzuTagLink.Item> {
+        val out = ArrayList<AzuTagLink.Item>()
+        val uri = android.provider.MediaStore.Files.getContentUri("external")
+        val projection = arrayOf(
+            android.provider.MediaStore.Files.FileColumns._ID,
+            android.provider.MediaStore.Files.FileColumns.DATA,
+            android.provider.MediaStore.Files.FileColumns.SIZE,
+            android.provider.MediaStore.Files.FileColumns.DATE_MODIFIED,
+        )
+        val selection = "${android.provider.MediaStore.Files.FileColumns.MEDIA_TYPE} IN (?, ?)"
+        val args = arrayOf(
+            android.provider.MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE.toString(),
+            android.provider.MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO.toString(),
+        )
+        try {
+            context.contentResolver.query(uri, projection, selection, args, null)?.use { c ->
+                while (c.moveToNext()) {
+                    val path = c.getString(1) ?: continue
+                    out.add(AzuTagLink.Item(path, AzuTagLink.Ident(c.getLong(0), c.getLong(2), c.getLong(3))))
+                }
+            }
+        } catch (ignored: Exception) {
+        }
+        return out
     }
 
     // ---- 畫面 ----
