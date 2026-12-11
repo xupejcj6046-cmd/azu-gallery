@@ -36,6 +36,12 @@ object AzuTempFiles {
                 AzuSafeWrite.cleanupLeftovers()
             } catch (ignored: Exception) {
             }
+            // 記憶卡上「先寫好再換上」換到一半被砍掉的：照紀錄換好或放回原檔
+            try {
+                val fixed = AzuSafeWrite.recoverSaf(context.applicationContext)
+                if (fixed.isNotEmpty()) android.media.MediaScannerConnection.scanFile(context.applicationContext, fixed.toTypedArray(), null, null)
+            } catch (ignored: Exception) {
+            }
             // 看漫畫壓縮檔時解出來的圖：沒解完的殘留、太久沒看的、佔太多的清掉
             AzuBookArchive.trim(context.applicationContext, keep = null, startup = true)
         }.start()

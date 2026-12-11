@@ -3,6 +3,7 @@ package org.fossify.gallery.azu
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.os.Build
+import org.fossify.commons.extensions.getDocumentFile
 import java.io.File
 import java.io.FileOutputStream
 import java.io.OutputStream
@@ -228,6 +229,128 @@ object AzuSafeWrite {
             return Result.FAILED
         } finally {
             if (!tmp.exists()) journal?.delete()
+        }
+    }
+
+    // ---------------------------------------------------------------- 記憶卡（SAF）
+
+    private fun safJournalDir(): File? = journalDir?.parentFile?.let { File(it, "azu_safe_write_saf") }
+
+    /**
+     * Android 8～10 記憶卡這類只能走系統文件介面的位置：一樣先寫暫存檔、確認好，再用 renameDocument 換上（見 [AzuDocSwap]）。
+     * 回傳 NO_DIRECT_ACCESS = 拿不到資料夾的文件權限、或檔案系統不支援改名，原檔沒動，呼叫的人走原本的寫法（已先備份）。
+     * [prepare] 拿到暫存檔的路徑（抄 EXIF 用；AzuKeepDates.writeExif 寫不進路徑時會自己改走 SAF）。
+     */
+    fun replaceViaSaf(
+        context: android.content.Context,
+        target: File,
+        prepare: (String) -> Boolean = { true },
+        write: (OutputStream) -> Boolean,
+    ): Result = synchronized(lockFor(target.absolutePath)) {
+        val parentPath = target.parent ?: return Result.NO_DIRECT_ACCESS
+        val docs = SafDocs.of(context, parentPath) ?: return Result.NO_DIRECT_ACCESS
+        val names = AzuDocSwap.Names.forTarget(target.name, java.lang.Long.toHexString(tmpCounter.incrementAndGet()))
+        val journal = safJournalDir()?.let { File(it, Integer.toHexString((parentPath + names.tmp).hashCode()) + ".txt") }
+        try {
+            journal?.parentFile?.mkdirs()
+            journal?.writeText(parentPath + "\n" + names.encode())
+        } catch (_: Exception) {
+        }
+        try {
+            AzuDocSwap.replace(
+                docs, names,
+                verify = { d, n -> d.open(n)?.use { decodes(it) } == true },
+                prepare = { n -> prepare("$parentPath/$n") },
+                write = write,
+            )
+        } finally {
+            if (!docs.exists(names.tmp) && !docs.exists(names.old)) journal?.delete()
+        }
+    }
+
+    /** 開 App 時（背景）：記憶卡上換到一半被砍掉的照紀錄修好；回傳要重新掃描的路徑 */
+    fun recoverSaf(context: android.content.Context): List<String> {
+        val out = ArrayList<String>()
+        safJournalDir()?.listFiles()?.forEach { entry ->
+            // 剛寫的紀錄可能是現在正在存的那張，不碰（跟 cleanupLeftovers 一樣等 60 秒）
+            if (System.currentTimeMillis() - entry.lastModified() < 60_000L) return@forEach
+            try {
+                val lines = entry.readText()
+                val parentPath = lines.substringBefore('\n')
+                val names = AzuDocSwap.Names.decode(lines.substringAfter('\n'))
+                val docs = SafDocs.of(context, parentPath)
+                if (names == null) {
+                    entry.delete()
+                } else if (docs != null) {
+                    val did = AzuDocSwap.recover(docs, names)
+                    if (did.isNotEmpty()) {
+                        android.util.Log.i("AzuSafeWrite", "記憶卡存檔修復：$did ${names.target}")
+                        out.add("$parentPath/${names.target}")
+                    }
+                    if (!docs.exists(names.tmp) && !docs.exists(names.old)) entry.delete()
+                }
+            } catch (_: Exception) {
+            }
+        }
+        return out
+    }
+
+    /** 解得出寬高（從串流讀） */
+    private fun decodes(input: java.io.InputStream): Boolean = try {
+        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeStream(input, null, opts)
+        opts.outWidth > 0 && opts.outHeight > 0
+    } catch (_: Exception) {
+        false
+    }
+
+    /** 一個資料夾的 SAF 操作（只認檔名） */
+    private class SafDocs(private val context: android.content.Context, private val dir: androidx.documentfile.provider.DocumentFile) : AzuDocSwap.Docs {
+        private val resolver = context.contentResolver
+
+        private fun find(name: String): android.net.Uri? = try {
+            dir.findFile(name)?.uri
+        } catch (_: Exception) {
+            null
+        }
+
+        override fun exists(name: String) = find(name) != null
+
+        override fun create(name: String): OutputStream? {
+            if (exists(name)) return null
+            val uri = android.provider.DocumentsContract.createDocument(resolver, dir.uri, "application/octet-stream", name) ?: return null
+            // 有些系統會幫檔名加副檔名或 (1)：名字不對就不用，刪掉
+            val created = androidx.documentfile.provider.DocumentFile.fromSingleUri(context, uri)?.name
+            if (created != name) {
+                try {
+                    android.provider.DocumentsContract.deleteDocument(resolver, uri)
+                } catch (_: Exception) {
+                }
+                return null
+            }
+            return resolver.openOutputStream(uri, "w")
+        }
+
+        override fun open(name: String) = find(name)?.let { resolver.openInputStream(it) }
+
+        override fun rename(from: String, to: String): Boolean {
+            val uri = find(from) ?: return false
+            if (exists(to)) return false
+            val renamed = android.provider.DocumentsContract.renameDocument(resolver, uri, to) ?: return false
+            return androidx.documentfile.provider.DocumentFile.fromSingleUri(context, renamed)?.name == to || exists(to)
+        }
+
+        override fun delete(name: String): Boolean {
+            val uri = find(name) ?: return false
+            return android.provider.DocumentsContract.deleteDocument(resolver, uri)
+        }
+
+        companion object {
+            fun of(context: android.content.Context, dirPath: String): SafDocs? = try {
+                context.getDocumentFile(dirPath)?.takeIf { it.isDirectory }?.let { SafDocs(context, it) }
+            } catch (_: Exception) {
+                null
+            }
         }
     }
 

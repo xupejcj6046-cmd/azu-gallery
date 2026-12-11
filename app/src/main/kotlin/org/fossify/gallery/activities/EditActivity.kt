@@ -1247,8 +1247,16 @@ class EditActivity : BaseCropActivity() {
                 }) {
                     AzuSafeWrite.Result.OK -> azuAfterBitmapSaved(file, exifWritten = true)
                     AzuSafeWrite.Result.FAILED -> toast(R.string.image_editing_failed)
-                    AzuSafeWrite.Result.NO_DIRECT_ACCESS -> {
-                        // 記憶卡這類只能走系統文件介面的位置：照原本的方式直接寫（要蓋掉的檔上面已經備份）
+                    AzuSafeWrite.Result.NO_DIRECT_ACCESS -> when (
+                        // 記憶卡這類只能走系統文件介面的位置：一樣先寫暫存檔再用 renameDocument 換上
+                        AzuSafeWrite.replaceViaSaf(this, file, prepare = { tmp -> AzuKeepDates.writeExif(this, oldExif, tmp) }) { out ->
+                            azuCompressTo(bitmap, file, out)
+                        }
+                    ) {
+                        AzuSafeWrite.Result.OK -> azuAfterBitmapSaved(file, exifWritten = true)
+                        AzuSafeWrite.Result.FAILED -> toast(R.string.image_editing_failed)
+                        AzuSafeWrite.Result.NO_DIRECT_ACCESS -> {
+                        // 換不上（檔案系統不支援改名）：照原本的方式直接寫（要蓋掉的檔上面已經備份）
                         val fileDirItem = FileDirItem(path, path.getFilenameFromPath())
                         getFileOutputStream(fileDirItem, true) {
                             if (it != null) {
@@ -1256,6 +1264,7 @@ class EditActivity : BaseCropActivity() {
                             } else {
                                 toast(R.string.image_editing_failed)
                             }
+                        }
                         }
                     }
                 }

@@ -766,7 +766,17 @@ fun BaseSimpleActivity.saveRotatedImageToFile(
             }
         }) { write(it) }
         if (result == AzuSafeWrite.Result.NO_DIRECT_ACCESS) {
-            // 記憶卡這類只能走系統文件介面的位置：照原本的方式寫（要蓋掉的檔上面已經備份）
+            // 記憶卡這類只能走系統文件介面的位置：一樣先寫暫存檔再用 renameDocument 換上
+            result = AzuSafeWrite.replaceViaSaf(this, File(newPath), prepare = { tmp ->
+                if (copyJpg) {
+                    saveImageRotation(tmp, newDegrees)
+                } else {
+                    AzuKeepDates.writeExif(this, oldExif, tmp)
+                }
+            }) { write(it) }
+        }
+        if (result == AzuSafeWrite.Result.NO_DIRECT_ACCESS) {
+            // 換不上（檔案系統不支援改名）：照原本的方式寫（要蓋掉的檔上面已經備份）
             val out = getFileOutputStreamSync(newPath, newPath.getMimeType())
             result = if (out == null) AzuSafeWrite.Result.FAILED else {
                 val ok = try { out.use { write(it) } } catch (e: Exception) { false }
@@ -970,7 +980,13 @@ fun BaseSimpleActivity.resizeImage(oldPath: String, newPath: String, size: Point
     when (AzuSafeWrite.replace(newFile, prepare = { tmp -> AzuKeepDates.writeExif(this, oldExif, tmp.path) }) { newBitmap.compress(format, quality, it) }) {
         AzuSafeWrite.Result.OK -> callback(true)
         AzuSafeWrite.Result.FAILED -> callback(false)
-        AzuSafeWrite.Result.NO_DIRECT_ACCESS -> {
+        AzuSafeWrite.Result.NO_DIRECT_ACCESS -> when (
+            // 記憶卡：一樣先寫暫存檔再用 renameDocument 換上；換不上才照原本的方式寫（已先備份）
+            AzuSafeWrite.replaceViaSaf(this, newFile, prepare = { tmp -> AzuKeepDates.writeExif(this, oldExif, tmp) }) { newBitmap.compress(format, quality, it) }
+        ) {
+            AzuSafeWrite.Result.OK -> callback(true)
+            AzuSafeWrite.Result.FAILED -> callback(false)
+            AzuSafeWrite.Result.NO_DIRECT_ACCESS -> {
             val newFileDirItem = FileDirItem(newPath, newPath.getFilenameFromPath())
             getFileOutputStream(newFileDirItem, true) { out ->
                 if (out != null) {
@@ -985,6 +1001,7 @@ fun BaseSimpleActivity.resizeImage(oldPath: String, newPath: String, size: Point
                 } else {
                     callback(false)
                 }
+            }
             }
         }
     }
