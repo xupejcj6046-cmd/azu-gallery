@@ -13,16 +13,17 @@ class AzuRenameJournalTest {
     @get:Rule
     val tmp = TemporaryFolder()
 
-    private val deadPid = 111
-    private val myPid = 222
+    // 每次執行（程序）一個隨機識別碼；不用 PID：重開機後 PID 可能跟上次一樣
+    private val deadRun = "run-old"
+    private val myRun = "run-now"
 
     private fun setup(): Triple<File, File, File> {
         val dir = tmp.newFolder("DCIM")
-        AzuRenameJournal.init(tmp.newFolder("files"), pid = deadPid)
+        AzuRenameJournal.init(tmp.newFolder("files"), session = deadRun)
         return Triple(File(dir, "IMG_1.jpg"), File(dir, "temp123456"), File(dir, "貓_001.jpg"))
     }
 
-    private fun recover() = AzuRenameJournal.recover(currentPid = myPid)
+    private fun recover() = AzuRenameJournal.recover(currentSession = myRun)
 
     @Test
     fun killedAfterFirstStep_finishesRename() {
@@ -78,6 +79,23 @@ class AzuRenameJournalTest {
     }
 
     @Test
+    fun leftAloneIsRetriedNextTime() {
+        // 第一次看不懂（原檔還在、暫存檔有內容）不動，但紀錄要留著；之後情況變了（原檔不在了）就照常修好
+        val (old, temp, new) = setup()
+        old.writeText("photo")
+        temp.writeText("photo")
+        AzuRenameJournal.begin(old.path, temp.path, new.path)
+        assertEquals(AzuRenameJournal.Done.LEFT_ALONE, recover()[0].done)
+        old.delete()
+        val log = recover()
+        assertEquals(AzuRenameJournal.Done.FINISHED, log[0].done)
+        assertEquals("photo", new.readText())
+        assertTrue(recover().isEmpty())
+        // 看不懂的那次只記一行，不會每次開 App 都記
+        assertEquals(1, AzuRenameJournal.logFile()!!.readLines().count { it.contains("沒動") })
+    }
+
+    @Test
     fun completedRenameLeavesNothingToDo() {
         val (old, temp, new) = setup()
         val entry = AzuRenameJournal.begin(old.path, temp.path, new.path)
@@ -90,7 +108,7 @@ class AzuRenameJournalTest {
     @Test
     fun entriesOfTheRunningAppAreNotTouched() {
         val (old, temp, new) = setup()
-        AzuRenameJournal.init(File(tmp.root, "files"), pid = myPid)   // 這次執行自己正在改的
+        AzuRenameJournal.init(File(tmp.root, "files"), session = myRun)   // 這次執行自己正在改的
         AzuRenameJournal.begin(old.path, temp.path, new.path)
         temp.writeText("photo")
         assertTrue(recover().isEmpty())

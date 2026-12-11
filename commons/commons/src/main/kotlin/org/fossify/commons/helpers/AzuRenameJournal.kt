@@ -11,11 +11,12 @@ import java.util.Locale
  * 改名（renameCasually）是兩步：原檔 → 同資料夾的暫時檔名（temp123…）→ 新名字。兩步中間 App 被砍掉、沒電，
  * 照片就停在沒有副檔名的暫時檔名，相簿看不到。
  * 每次改名前在 App 自己的資料夾記一筆（原名、暫時名、新名、哪一次執行），改完刪掉；
- * 下次開 App（不是同一次執行留下的）照紀錄修好：
+ * 下次開 App（不是同一次執行留下的；「哪一次執行」用每次啟動隨機產生的識別碼，不用 PID，重開機後 PID 可能重複）照紀錄修好：
  * - 暫時檔還在、原檔不在：照片停在暫時名 → 新名字空著就改成新名字（完成），不然改回原名
  * - 暫時檔還在、原檔也在：還沒搬，暫時檔是空白的佔位檔 → 刪掉（有內容就不碰）
  * - 暫時檔不在：已經改好或改回去了，什麼都不用做
  * 做了什麼寫進 App 資料夾的 azu_rename_recovery.log。絕不刪有內容的檔案、絕不蓋掉已經存在的檔案。
+ * 看不懂、改不動的（LEFT_ALONE）紀錄留著，下次開 App 再試；紀錄檔只記第一次。
  */
 object AzuRenameJournal {
     enum class Done { FINISHED, REVERTED, CLEANED, LEFT_ALONE }
@@ -26,13 +27,13 @@ object AzuRenameJournal {
     private var dir: File? = null
 
     @Volatile
-    private var pid = 0
+    private var session = ""
 
     private val counter = java.util.concurrent.atomic.AtomicLong(System.nanoTime() and 0xffffffL)
 
-    fun init(filesDir: File, pid: Int = android.os.Process.myPid()) {
+    fun init(filesDir: File, session: String = java.util.UUID.randomUUID().toString()) {
         dir = File(filesDir, "azu_rename_journal")
-        this.pid = pid
+        this.session = session
     }
 
     fun logFile(): File? = dir?.parentFile?.let { File(it, "azu_rename_recovery.log") }
@@ -42,8 +43,8 @@ object AzuRenameJournal {
         val d = dir ?: return null
         return try {
             d.mkdirs()
-            val entry = File(d, "${pid}_${counter.incrementAndGet()}.txt")
-            entry.writeText("$pid\n$oldPath\n$tempPath\n$newPath\n")
+            val entry = File(d, "${session.take(8)}_${counter.incrementAndGet()}.txt")
+            entry.writeText("$session\n$oldPath\n$tempPath\n$newPath\n")
             entry
         } catch (e: Exception) {
             null
@@ -58,9 +59,10 @@ object AzuRenameJournal {
     }
 
     /** 開 App 時（背景）呼叫。回傳做了什麼；做完要讓媒體庫重新掃描 finalPath */
-    fun recover(currentPid: Int = android.os.Process.myPid()): List<Action> {
+    fun recover(currentSession: String = session): List<Action> {
         val d = dir ?: return emptyList()
         val out = ArrayList<Action>()
+        val toLog = ArrayList<Action>()
         d.listFiles()?.sortedBy { it.name }?.forEach { entry ->
             val lines = try {
                 entry.readLines()
@@ -71,11 +73,24 @@ object AzuRenameJournal {
                 entry.delete()
                 return@forEach
             }
-            if (lines[0].toIntOrNull() == currentPid) return@forEach   // 這次執行自己正在改的
-            fixOne(File(lines[1]), File(lines[2]), File(lines[3]))?.let { out.add(it) }
-            entry.delete()
+            if (lines[0] == currentSession) return@forEach   // 這次執行自己正在改的
+            val action = fixOne(File(lines[1]), File(lines[2]), File(lines[3]))
+            if (action?.done == Done.LEFT_ALONE) {
+                // 留著下次再試；紀錄檔只記第一次（第 5 行做記號）
+                if (lines.size < 5 || lines[4] != "logged") {
+                    toLog.add(action)
+                    try {
+                        entry.writeText(lines.take(4).joinToString("") { "$it\n" } + "logged\n")
+                    } catch (ignored: Exception) {
+                    }
+                }
+            } else {
+                action?.let { toLog.add(it) }
+                entry.delete()
+            }
+            action?.let { out.add(it) }
         }
-        if (out.isNotEmpty()) writeLog(out)
+        if (toLog.isNotEmpty()) writeLog(toLog)
         return out
     }
 

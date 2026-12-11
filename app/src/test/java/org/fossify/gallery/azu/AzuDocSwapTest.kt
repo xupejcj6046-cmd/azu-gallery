@@ -128,4 +128,12 @@ class AzuDocSwapTest {
         assertArrayEquals("old".toByteArray(), docs.files["a.jpg"])
         assertTrue(docs.files.keys == setOf("a.jpg"))
     }
+
+    @Test
+    fun killedWhileSavingANewFile_recoveryRemovesUnfinishedTemp() {
+        // 另存成新檔名（原本沒有這個檔）時被砍：暫存檔一定是沒完成的新檔，刪掉
+        val docs = FakeDocs().apply { files[names.tmp] = "half".toByteArray() }
+        AzuDocSwap.recover(docs, names)
+        assertTrue(docs.files.isEmpty())
+    }
 }

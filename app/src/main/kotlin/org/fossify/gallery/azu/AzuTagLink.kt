@@ -6,7 +6,8 @@ package org.fossify.gallery.azu
  * 標籤還是用路徑記（AzuTags），另外替每個有標籤的檔記一份「身分」：MediaStore ID＋大小＋修改時間（秒）。
  * 路徑對不到檔案（被別的 App 搬走、改名）時，用身分到 MediaStore 現在的清單裡找：
  * 1. MediaStore ID 一樣、而且大小一樣（只看 ID 不夠：檔案刪掉後 ID 不會重用，但保險起見再看大小）
- * 2. 不然找大小＋修改時間都一樣的；有好幾個就挑檔名一樣的；還是分不出來就不接（寧可掉標籤也不要接錯）
+ * 2. 不然找大小＋修改時間都一樣的，而且只有一個才接。有好幾個就不接：App 複製出來的複本大小、日期、檔名都一樣，
+ *    挑檔名一樣的反而會接到複本上（寧可掉標籤也不要接錯）
  * 找到的檔自己已經有標籤，或兩個舊路徑搶同一個檔，也不接。
  */
 object AzuTagLink {
@@ -69,12 +70,20 @@ object AzuTagLink {
             byId[ident.mediaStoreId]?.firstOrNull { it.ident.size == ident.size }?.let { return it.path }
         }
         val same = bySizeTime[ident.size to ident.mtimeSec].orEmpty()
-        if (same.size == 1) return same[0].path
-        if (same.size > 1) {
-            val name = oldPath.substringAfterLast('/')
-            val sameName = same.filter { it.path.substringAfterLast('/') == name }
-            if (sameName.size == 1) return sameName[0].path
+        return if (same.size == 1) same[0].path else null
+    }
+
+    /**
+     * 路徑所在的儲存空間根目錄（/storage/emulated/0、/storage/XXXX-XXXX、/mnt/media_rw/XXXX）；認不出來回傳 null。
+     * 根目錄不在（記憶卡拔掉、還沒掛上）時，底下的檔不是「被搬走」，不能拿去認別的檔。
+     */
+    fun volumeRoot(path: String): String? {
+        val parts = path.split('/').filter { it.isNotEmpty() }
+        return when {
+            parts.size >= 3 && parts[0] == "storage" && parts[1] == "emulated" -> "/storage/emulated/${parts[2]}"
+            parts.size >= 2 && parts[0] == "storage" -> "/storage/${parts[1]}"
+            parts.size >= 3 && parts[0] == "mnt" && parts[1] == "media_rw" -> "/mnt/media_rw/${parts[2]}"
+            else -> null
         }
-        return null
     }
 }

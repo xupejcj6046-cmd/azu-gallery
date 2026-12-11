@@ -310,8 +310,29 @@ object AzuSafeWrite {
     private class SafDocs(private val context: android.content.Context, private val dir: androidx.documentfile.provider.DocumentFile) : AzuDocSwap.Docs {
         private val resolver = context.contentResolver
 
+        // 系統內建的「外部儲存空間」文件提供者：文件 ID 就是「磁碟區:路徑」，可以直接組出檔案的網址、查一次就知道在不在。
+        // DocumentFile.findFile 每次都要列出整個資料夾（記憶卡上幾千張的資料夾很慢），只有別家提供者才用它。
+        private val parentId: String? = try {
+            if (dir.uri.authority == "com.android.externalstorage.documents") android.provider.DocumentsContract.getDocumentId(dir.uri) else null
+        } catch (_: Exception) {
+            null
+        }
+
         private fun find(name: String): android.net.Uri? = try {
-            dir.findFile(name)?.uri
+            val pid = parentId
+            if (pid == null) dir.findFile(name)?.uri else {
+                val id = if (pid.endsWith(":")) pid + name else "$pid/$name"
+                val uri = android.provider.DocumentsContract.buildDocumentUriUsingTree(dir.uri, id)
+                resolver.query(uri, arrayOf(android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME), null, null, null)
+                    ?.use { c -> if (c.moveToFirst() && c.getString(0) == name) uri else null }
+            }
+        } catch (_: Exception) {
+            null
+        }
+
+        private fun nameOf(uri: android.net.Uri): String? = try {
+            resolver.query(uri, arrayOf(android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME), null, null, null)
+                ?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
         } catch (_: Exception) {
             null
         }
@@ -322,7 +343,7 @@ object AzuSafeWrite {
             if (exists(name)) return null
             val uri = android.provider.DocumentsContract.createDocument(resolver, dir.uri, "application/octet-stream", name) ?: return null
             // 有些系統會幫檔名加副檔名或 (1)：名字不對就不用，刪掉
-            val created = androidx.documentfile.provider.DocumentFile.fromSingleUri(context, uri)?.name
+            val created = nameOf(uri)
             if (created != name) {
                 try {
                     android.provider.DocumentsContract.deleteDocument(resolver, uri)
@@ -338,8 +359,21 @@ object AzuSafeWrite {
         override fun rename(from: String, to: String): Boolean {
             val uri = find(from) ?: return false
             if (exists(to)) return false
-            val renamed = android.provider.DocumentsContract.renameDocument(resolver, uri, to) ?: return false
-            return androidx.documentfile.provider.DocumentFile.fromSingleUri(context, renamed)?.name == to || exists(to)
+            val renamed = try {
+                android.provider.DocumentsContract.renameDocument(resolver, uri, to)
+            } catch (_: Exception) {
+                null
+            } ?: return false
+            val got = nameOf(renamed)
+            if (got == to) return true
+            // 提供者自己改了名字（加 (1)、改副檔名）：改回原本的名字，當作失敗（不要讓檔案留在奇怪的名字底下）
+            if (got != null && got != from) {
+                try {
+                    android.provider.DocumentsContract.renameDocument(resolver, renamed, from)
+                } catch (_: Exception) {
+                }
+            }
+            return false
         }
 
         override fun delete(name: String): Boolean {

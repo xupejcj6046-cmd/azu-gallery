@@ -102,6 +102,11 @@ object AzuDocSwap {
                 docs.delete(names.tmp)
                 "刪掉沒用到的暫存檔"
             }
+            // 原本沒有這個檔（另存成新檔名）時被砍：暫存檔是沒完成的新檔
+            hasTmp -> {
+                docs.delete(names.tmp)
+                "刪掉沒存完的新檔"
+            }
             else -> ""
         }
     }

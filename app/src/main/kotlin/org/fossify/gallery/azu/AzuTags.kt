@@ -8,6 +8,7 @@ import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import org.fossify.commons.extensions.getAlertDialogBuilder
+import org.fossify.commons.extensions.recycleBinPath
 import org.fossify.commons.extensions.setupDialogStuff
 import org.fossify.commons.extensions.toast
 import org.fossify.commons.helpers.ensureBackgroundThread
@@ -402,12 +403,13 @@ object AzuTags {
         val byPath = current.associateBy { it.path }
         val orphans = HashMap<String, AzuTagLink.Ident>()
         val refreshed = HashMap<String, AzuTagLink.Ident>()
+        val recycleBin = app.recycleBinPath
         for (path in tagged) {
             val old = saved[path]
             if (File(path).exists()) {
                 val fresh = byPath[path]?.ident ?: fileIdent(path, old?.mediaStoreId ?: 0L) ?: continue
                 if (fresh != old) refreshed[path] = fresh
-            } else if (old != null) {
+            } else if (old != null && !temporarilyGone(path, recycleBin)) {
                 orphans[path] = old
             }
         }
@@ -423,6 +425,16 @@ object AzuTags {
             byPath[newPath]?.let { identPrefs(app).edit().putString(newPath, it.ident.encode()).apply() }
         }
         return moves.size
+    }
+
+    /**
+     * 檔案不在原位，但不是被別的 App 搬走：丟進回收桶（標籤留著等還原）、所在的記憶卡沒掛上。
+     * 這些不拿去認別的檔，不然標籤會接到長得一樣的複本上。
+     */
+    private fun temporarilyGone(path: String, recycleBin: String): Boolean {
+        if (File(recycleBin + path).exists()) return true
+        val root = AzuTagLink.volumeRoot(path) ?: return false
+        return !File(root).isDirectory
     }
 
     /** MediaStore 現在有的圖片、影片：路徑、ID、大小、修改時間（秒） */

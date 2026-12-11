@@ -50,11 +50,21 @@ class AzuTagLinkTest {
     }
 
     @Test
-    fun duplicatesResolvedBySameFileName() {
-        // 一樣大小和時間的有兩個，但只有一個檔名跟原本一樣（搬資料夾）：認那個
+    fun duplicatesWithSameFileNameAreStillSkipped() {
+        // 一樣大小和時間的有兩個，其中一個檔名跟原本一樣：可能是 App 複製出來的複本（複製會保留大小和日期），
+        // 原檔被別的 App 改名搬走才是另一個。分不出來，不接（審查 12/11：同檔名不足以確認）
         val orphans = mapOf("/sdcard/DCIM/a.jpg" to AzuTagLink.Ident(0, 1000, 1_700_000_000))
         val now = listOf(item("/sdcard/X/a.jpg", 1, 1000, 1_700_000_000), item("/sdcard/Y/c.jpg", 2, 1000, 1_700_000_000))
-        assertEquals(mapOf("/sdcard/DCIM/a.jpg" to "/sdcard/X/a.jpg"), AzuTagLink.relink(orphans, now, emptySet()))
+        assertTrue(AzuTagLink.relink(orphans, now, emptySet()).isEmpty())
+    }
+
+    @Test
+    fun volumeRootOfPaths() {
+        // 記憶卡拔掉時整個 /storage/XXXX-XXXX 不見：那些檔不是「被搬走」，不能當孤兒
+        assertEquals("/storage/emulated/0", AzuTagLink.volumeRoot("/storage/emulated/0/DCIM/a.jpg"))
+        assertEquals("/storage/4A35-0A00", AzuTagLink.volumeRoot("/storage/4A35-0A00/Pictures/a.jpg"))
+        assertEquals("/mnt/media_rw/ABCD", AzuTagLink.volumeRoot("/mnt/media_rw/ABCD/x.jpg"))
+        assertEquals(null, AzuTagLink.volumeRoot("/data/x.jpg"))
     }
 
     @Test
