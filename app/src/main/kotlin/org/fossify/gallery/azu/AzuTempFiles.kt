@@ -18,7 +18,7 @@ object AzuTempFiles {
     private const val DAY_MS = 24L * 60 * 60 * 1000
 
     fun cleanupInBackground(context: Context) {
-        AzuSafeWrite.init(context.applicationContext.filesDir)
+        AzuSafeWrite.init(context.applicationContext.filesDir, context.applicationContext.noBackupFilesDir)
         val cache = context.applicationContext.cacheDir ?: return
         Thread {
             try {

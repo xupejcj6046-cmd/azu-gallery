@@ -37,8 +37,9 @@ class App : FossifyApp() {
         // Azu 相簿：整理編輯時保留的原圖紀錄（背景）
         org.fossify.gallery.azu.AzuOriginals.cleanupInBackground(this)
         org.fossify.gallery.azu.AzuTempFiles.cleanupInBackground(this)
-        // Azu 相簿：改名改到一半被關掉的檔案（停在 temp… 暫時檔名）修好，做了什麼記在 azu_rename_recovery.log
-        org.fossify.commons.helpers.AzuRenameJournal.init(filesDir)
+        // Azu 相簿：改名改到一半被關掉的檔案（停在 temp… 暫時檔名）修好，做了什麼記在 azu_rename_recovery.log。
+        // 紀錄裡有檔名，放在不會被系統雲端備份帶走的地方
+        org.fossify.commons.helpers.AzuRenameJournal.init(noBackupFilesDir)
         org.fossify.commons.helpers.ensureBackgroundThread {
             val actions = try {
                 org.fossify.commons.helpers.AzuRenameJournal.recover()

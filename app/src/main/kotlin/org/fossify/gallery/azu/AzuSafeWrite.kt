@@ -42,8 +42,13 @@ object AzuSafeWrite {
     @Volatile
     private var journalDir: File? = null
 
-    fun init(filesDir: File) {
+    // 記憶卡（SAF）那份紀錄放在不會被系統雲端備份帶走的地方（裡面有資料夾和檔名；還原到別台手機也不該照著動檔案）
+    @Volatile
+    private var safDir: File? = null
+
+    fun init(filesDir: File, noBackupDir: File = filesDir) {
         journalDir = File(filesDir, "azu_safe_write")
+        safDir = File(noBackupDir, "azu_safe_write_saf")
     }
 
     private fun journalFor(tmp: File): File? = journalDir?.let { File(it, Integer.toHexString(tmp.absolutePath.hashCode()) + ".txt") }
@@ -234,7 +239,7 @@ object AzuSafeWrite {
 
     // ---------------------------------------------------------------- 記憶卡（SAF）
 
-    private fun safJournalDir(): File? = journalDir?.parentFile?.let { File(it, "azu_safe_write_saf") }
+    private fun safJournalDir(): File? = safDir
 
     /**
      * Android 8～10 記憶卡這類只能走系統文件介面的位置：一樣先寫暫存檔、確認好，再用 renameDocument 換上（見 [AzuDocSwap]）。
