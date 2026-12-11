@@ -46,4 +46,37 @@ class AzuMediaDatesTest {
             assertTrue("taken 不應該是現在", taken < before)
         }
     }
+
+    // ---- 從回收桶還原（Android 8～10 檔案時間改不回去，只能改媒體庫） ----
+    private val today = 1796956000000L
+
+    @Test
+    fun restore_fileTimeStuckAtToday_noExif_fixesBothColumns() {
+        // 沒有 EXIF 的圖：掃描用檔案時間（今天）當拍攝日期，兩個都改回原本的
+        val (modified, taken) = AzuMediaDates.afterRestore(wanted = fileTime2023, fileModified = today, storeTaken = today)
+        assertEquals(fileTime2023, modified)
+        assertEquals(fileTime2023, taken)
+    }
+
+    @Test
+    fun restore_fileTimeStuck_exifDateKept() {
+        // 有 EXIF 拍攝日期的：拍攝日期是對的，不動；只改修改時間
+        val (modified, taken) = AzuMediaDates.afterRestore(wanted = fileTime2023, fileModified = today, storeTaken = may2023)
+        assertEquals(fileTime2023, modified)
+        assertEquals(null, taken)
+    }
+
+    @Test
+    fun restore_fileTimeOk_nothingToFix() {
+        val (modified, taken) = AzuMediaDates.afterRestore(wanted = fileTime2023, fileModified = fileTime2023 + 1000, storeTaken = fileTime2023)
+        assertEquals(null, modified)
+        assertEquals(null, taken)
+    }
+
+    @Test
+    fun restore_unknownOriginal_nothingToFix() {
+        val (modified, taken) = AzuMediaDates.afterRestore(wanted = 0L, fileModified = today, storeTaken = today)
+        assertEquals(null, modified)
+        assertEquals(null, taken)
+    }
 }

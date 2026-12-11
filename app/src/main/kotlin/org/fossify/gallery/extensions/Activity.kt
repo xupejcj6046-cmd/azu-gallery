@@ -443,6 +443,7 @@ fun BaseSimpleActivity.restoreRecycleBinPath(path: String, callback: () -> Unit)
 fun BaseSimpleActivity.restoreRecycleBinPaths(paths: ArrayList<String>, callback: () -> Unit) {
     ensureBackgroundThread {
         val newPaths = ArrayList<String>()
+        val azuOriginalTimes = HashMap<String, Long>()
         var shownRestoringToPictures = false
         for (source in paths) {
             var destination = source.removePrefix(recycleBinPath)
@@ -502,6 +503,8 @@ fun BaseSimpleActivity.restoreRecycleBinPaths(paths: ArrayList<String>, callback
                 out?.close()
                 if (config.keepLastModified && lastModified != 0L) {
                     File(destination).setLastModified(lastModified)
+                    // Android 8～10 改不了檔案時間：記下來，掃描完改媒體庫的日期
+                    azuOriginalTimes[destination] = lastModified
                 }
             } catch (e: Exception) {
                 showErrorToast(e)
@@ -517,6 +520,9 @@ fun BaseSimpleActivity.restoreRecycleBinPaths(paths: ArrayList<String>, callback
 
         rescanPaths(newPaths) {
             fixDateTaken(newPaths, false)
+            if (azuOriginalTimes.isNotEmpty()) ensureBackgroundThread {
+                azuOriginalTimes.forEach { (path, time) -> AzuKeepDates.afterRestoreRescan(this, path, time) }
+            }
         }
     }
 }

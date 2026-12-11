@@ -20,4 +20,15 @@ object AzuMediaDates {
         return modified to taken
     }
 
+    /**
+     * 從回收桶還原、重新掃描之後，媒體庫要改回的日期（毫秒，null = 不用改）：[修改時間, 拍攝時間]。
+     * Android 8～10 不讓 App 改共用空間裡檔案的修改時間，還原出來的檔是今天的，掃描也就把媒體庫寫成今天。
+     * 檔案時間對的就不用改；拍攝時間只有「掃描拿檔案時間充當的」（沒有 EXIF 日期）才改，EXIF 的日期本來就對。
+     */
+    fun afterRestore(wanted: Long, fileModified: Long, storeTaken: Long): Pair<Long?, Long?> {
+        if (wanted <= 0L || Math.abs(fileModified - wanted) < 2000L) return null to null
+        val taken = if (storeTaken <= 0L || Math.abs(storeTaken - fileModified) < 2000L) wanted else null
+        return wanted to taken
+    }
+
 }
