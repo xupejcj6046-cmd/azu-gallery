@@ -416,11 +416,16 @@ object AzuAi {
             generation++
         }
 
-        // 已經不在的檔案：從資料庫拿掉
+        // 已經不在的檔案：從資料庫拿掉。除了「不在相簿清單裡、檔案也不見了」的，
+        // 還有還在相簿清單裡、可是檔案已經不在的（整個資料夾被別的 App 刪掉時，相簿的清單會留著舊的）。
+        // 記憶卡沒掛上、沒有讀全部照片的權限時不算不見（見 AzuGone）
         val current = HashSet<String>(media.size * 2)
         media.forEach { current.add(it.path) }
-        val gone = known.keys.filter { it !in current && !File(it).exists() }
-        if (gone.isNotEmpty()) {
+        val missing = AzuGone.find(context, HashSet<String>(known.keys).apply { addAll(current) })
+        val gone = known.keys.filter { it in missing || (it !in current && !File(it).exists()) }
+        val live = if (missing.isEmpty()) media else media.filter { it.path !in missing }
+        fun dropGone() {
+            if (gone.isEmpty()) return
             db.beginTransaction()
             try {
                 gone.forEach { db.delete("img", "path = ?", arrayOf(it)) }
@@ -431,10 +436,13 @@ object AzuAi {
             generation++
         }
 
-        val todo = media.filter { known[it.path] != (it.size xor (it.mtime shl 20)) }
-        totalCount = media.size
-        scannedCount = media.size - todo.size
-        if (todo.isEmpty()) return
+        val todo = live.filter { known[it.path] != (it.size xor (it.mtime shl 20)) }
+        totalCount = live.size
+        scannedCount = live.size - todo.size
+        if (todo.isEmpty()) {
+            dropGone()
+            return
+        }
 
         var model: Model? = null
         // 看圖很花時間，所以算好的結果先放著，湊滿一批再一次寫進資料庫（寫入只佔一瞬間）。
@@ -506,6 +514,11 @@ object AzuAi {
             } catch (ignored: Exception) {
             }
             model?.close()
+            // 看完（或中途停下）才拿掉不見的：別的 App 搬走整個資料夾時，舊位置的紀錄要先拿來沿用
+            try {
+                dropGone()
+            } catch (ignored: Exception) {
+            }
         }
     }
 

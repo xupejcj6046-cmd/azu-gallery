@@ -123,8 +123,8 @@ class AzuMainSearch(
             var sources: Map<String, Int> = emptyMap()
             val found = try {
                 val query = AzuSearch.parse(app, text)
-                media.filter { AzuSearch.matches(query, it, includeFolder = true) }
-                    .sortedBy { !it.name.startsWith(text, true) }
+                // 排序：檔名開頭的最前面，再來是圖上的字佔比較多的（梗圖的大字在前、一大堆小字的截圖在後）
+                AzuSearch.rank(query, media.filter { AzuSearch.matches(query, it, includeFolder = true) })
                     .also { sources = AzuSearch.sourcesOf(query, it.take(LIMIT)) }
             } catch (e: Exception) {
                 emptyList()

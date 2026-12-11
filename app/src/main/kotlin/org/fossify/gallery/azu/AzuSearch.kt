@@ -43,6 +43,8 @@ object AzuSearch {
         val hard: Boolean = false,
         val ocr: ((Medium) -> Boolean)? = null,
         val ai: ((Medium) -> Boolean)? = null,
+        // 圖上的字裡這個詞佔多少（0～1），排序用
+        val ocrShare: ((Medium) -> Double)? = null,
     )
 
     /** sources() 的結果：圖上的字找到的、AI 看圖找到的（可以兩個都有；檔名、資料夾、日期這些不標） */
@@ -69,12 +71,14 @@ object AzuSearch {
             val hard = hardRule(app, word, now)
             // AI 看圖搜尋有打開、這個詞又在詞彙表裡：圖片內容符合的也算
             // 搜尋圖片上的字有打開：圖上的字有這個詞的也算（日期、類型、#標籤這種篩選條件不比圖上的字）
+            val ocr = if (hard == null) AzuOcr.rule(app, raw, onlyWord = words.size == 1) else null
             Token(
                 word,
                 special = hard ?: tagRule(app, word),
                 hard = hard != null,
-                ocr = if (hard == null) AzuOcr.matcher(app, raw, onlyWord = words.size == 1) else null,
+                ocr = ocr?.hit,
                 ai = AzuAi.matcher(app, word),
+                ocrShare = ocr?.share,
             )
         }
         // 其他的詞合成一句給 AI 看（只有一個詞、而且是詞彙表裡的詞時，上面已經處理過了）
@@ -133,6 +137,22 @@ object AzuSearch {
             if (s != 0) out[m.path] = s
         }
         return out
+    }
+
+    /**
+     * 結果的順序：檔名開頭就是這個詞的最前面（原本就這樣）；接著是圖上的字找到的，
+     * 這個詞在圖上的字裡佔越多的越前面（梗圖的大字在前，一大堆小字的遊戲截圖在後）；其他的照原本的順序。
+     * 只換順序，不會多也不會少（排序是穩定的）。
+     */
+    fun rank(query: Query, results: List<Medium>): List<Medium> {
+        val text = query.text
+        val scorers = query.tokens.mapNotNull { if (it.hard) null else it.ocrShare }
+        if (scorers.isEmpty()) return results.sortedBy { !it.name.startsWith(text, true) }
+        class Keyed(val medium: Medium, val prefix: Boolean, val share: Double)
+        return results
+            .map { m -> Keyed(m, m.name.startsWith(text, true), scorers.sumOf { it(m) }) }
+            .sortedWith(compareBy<Keyed>({ !it.prefix }, { -it.share }))
+            .map { it.medium }
     }
 
     /** 小標的字：「圖上的字」「AI 看圖」或兩個都有；0 回傳 null（不標） */

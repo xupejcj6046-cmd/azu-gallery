@@ -463,14 +463,17 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
                 // Azu 相簿：多個關鍵字、日期、類型都可以搜（AzuSearch）
                 val query = org.fossify.gallery.azu.AzuSearch.parse(applicationContext, text)
                 val favoritesOnly = azuFavoritesOnly
-                val filtered = mMedia
-                    .filter {
-                        it is Medium && (!favoritesOnly || it.isFavorite) &&
-                            org.fossify.gallery.azu.AzuSearch.matches(query, it, includeFolder = false)
-                    } as ArrayList
-                filtered.sortBy { it is Medium && !it.name.startsWith(text, true) }
+                // 排序：檔名開頭的最前面，再來是圖上的字佔比較多的（AzuSearch.rank）
+                val filtered = ArrayList(
+                    org.fossify.gallery.azu.AzuSearch.rank(
+                        query,
+                        mMedia.filterIsInstance<Medium>().filter {
+                            (!favoritesOnly || it.isFavorite) && org.fossify.gallery.azu.AzuSearch.matches(query, it, includeFolder = false)
+                        },
+                    )
+                )
                 val grouped = MediaFetcher(applicationContext).groupMedia(
-                    media = filtered as ArrayList<Medium>, path = mPath
+                    media = filtered, path = mPath
                 )
                 // Azu 相簿：每張結果是「圖上的字」還是「AI 看圖」找到的
                 val sources = org.fossify.gallery.azu.AzuSearch.sourcesOf(query, filtered)

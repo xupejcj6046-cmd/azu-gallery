@@ -111,6 +111,18 @@ object AzuOcrText {
         return false
     }
 
+    /**
+     * 這個詞在圖上的字裡佔多少（0～1，排序用）：沒有這個詞＝0；有的話＝詞的字數／整張圖的字數。
+     * 梗圖一行大字「我要吃火鍋」搜「火鍋」是 0.4；遊戲截圖一大堆小字裡剛好有一個角色叫「芋頭火鍋讚」只有零點零幾。
+     */
+    fun share(stored: String, queryNorm: String): Double {
+        if (!contains(stored, queryNorm)) return 0.0
+        var total = 0
+        for (c in stored) if (c != '\n') total++
+        if (total <= 0) return 0.0
+        return min(1.0, queryNorm.length.toDouble() / total)
+    }
+
     private fun crossContains(s: String, aStart: Int, aEnd: Int, bStart: Int, bEnd: Int, q: String): Boolean {
         // 只看「跨過接縫」的位置：同一段裡的前面已經比過了
         val aLen = aEnd - aStart

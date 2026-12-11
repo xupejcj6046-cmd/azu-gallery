@@ -711,10 +711,36 @@ object AzuOcr {
             }
         }
 
-        // 要拿掉的：上鎖、隱藏了（不管檔案在不在）；不在相簿清單裡而且檔案也不見了
+        // 要拿掉的：上鎖、隱藏了（不管檔案在不在）；不在相簿清單裡而且檔案也不見了；
+        // 還在相簿清單裡、可是檔案已經不在的（整個資料夾被別的 App 刪掉時，相簿的清單會留著舊的）。
+        // 記憶卡沒掛上、沒有讀全部照片的權限時不算不見（見 AzuGone）
         val current = HashSet<String>(media.size * 2)
         media.forEach { current.add(it.path) }
-        val remove = known.keys.filter { !eligibility.ok(it) || (it !in current && !File(it).exists()) }
+        val gone = AzuGone.find(context, HashSet<String>(known.keys).apply { allowed.forEach { add(it.path) } })
+        val hidden = HashSet<String>()
+        val remove = known.keys.filter {
+            val visible = eligibility.ok(it)
+            if (!visible) hidden.add(it)
+            !visible || it in gone || (it !in current && !File(it).exists())
+        }
+        val live = if (gone.isEmpty()) allowed else allowed.filter { it.path !in gone }
+
+        val todo = live.filter { known[it.path] != (it.size xor (it.mtime shl 20)) }
+        totalCount = live.size
+        scannedCount = live.size - todo.size
+
+        // 只搬了位置或資料夾改了名的（大小、修改時間、檔名都一樣）：一次查好，不要每張查一次。
+        // 在清掉不見的紀錄之前查（別的 App 搬走整個資料夾時，舊位置的紀錄就是要沿用的那份）；上鎖、隱藏的不沿用
+        val reuse = HashMap<String, String>()
+        if (todo.isNotEmpty()) {
+            db.rawQuery("SELECT path, size, mtime, name, text FROM ocr WHERE model = ? AND text IS NOT NULL", arrayOf(MODEL_VERSION.toString())).use { cursor ->
+                while (cursor.moveToNext()) {
+                    if (cursor.getString(0) in hidden) continue
+                    reuse["${cursor.getLong(1)}/${cursor.getLong(2)}/${cursor.getString(3)}"] = cursor.getString(4)
+                }
+            }
+        }
+
         if (remove.isNotEmpty()) {
             db.beginTransaction()
             try {
@@ -726,17 +752,7 @@ object AzuOcr {
             remove.forEach { known.remove(it) }
             generation++
         }
-
-        val todo = allowed.filter { known[it.path] != (it.size xor (it.mtime shl 20)) }
-        totalCount = allowed.size
-        scannedCount = allowed.size - todo.size
         if (todo.isEmpty()) return true
-
-        // 只搬了位置或資料夾改了名的（大小、修改時間、檔名都一樣）：一次查好，不要每張查一次
-        val reuse = HashMap<String, String>()
-        db.rawQuery("SELECT size, mtime, name, text FROM ocr WHERE model = ? AND text IS NOT NULL", arrayOf(MODEL_VERSION.toString())).use { cursor ->
-            while (cursor.moveToNext()) reuse["${cursor.getLong(0)}/${cursor.getLong(1)}/${cursor.getString(2)}"] = cursor.getString(3)
-        }
 
         var reader: Reader? = null
         val batch = ArrayList<ContentValues>()
@@ -869,7 +885,12 @@ object AzuOcr {
      * 搜尋用：圖上的字有這個詞的。沒打開、還沒讀到任何字、或這個詞不適合比（見 AzuOcrText.searchable）就回傳 null。
      * onlyWord：這是整個搜尋唯一的一個詞。要在背景執行緒呼叫（第一次會讀資料庫）。
      */
-    fun matcher(context: Context, word: String, onlyWord: Boolean): ((Medium) -> Boolean)? {
+    fun matcher(context: Context, word: String, onlyWord: Boolean): ((Medium) -> Boolean)? = rule(context, word, onlyWord)?.hit
+
+    /** hit：圖上的字有沒有這個詞（同 matcher）；share：這個詞在圖上的字裡佔多少（0～1，排序用，沒有這個詞＝0） */
+    class Rule(val hit: (Medium) -> Boolean, val share: (Medium) -> Double)
+
+    fun rule(context: Context, word: String, onlyWord: Boolean): Rule? {
         val app = context.applicationContext
         if (!isEnabled(app)) return null
         val q = normalize(app, word) ?: return null
@@ -878,11 +899,14 @@ object AzuOcr {
         if (snap.texts.isEmpty()) return null
         val eligibility = Eligibility(app)
         val ok = HashMap<String, Boolean>()
-        return { medium ->
+        val hit: (Medium) -> Boolean = { medium ->
             val text = snap.texts[medium.path]
             // 多一層保險：上鎖、隱藏、排除的資料夾裡的，就算資料庫還沒清掉也不算（暫時顯示隱藏時也一樣）
             text != null && AzuOcrText.contains(text, q) &&
                 ok.getOrPut(AzuLock.parentOf(medium.path)) { eligibility.ok(medium.path) }
+        }
+        return Rule(hit) { medium ->
+            if (!hit(medium)) 0.0 else AzuOcrText.share(snap.texts[medium.path] ?: "", q)
         }
     }
 }
