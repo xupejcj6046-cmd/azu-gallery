@@ -279,6 +279,7 @@ object AzuSafeWrite {
                 val parentPath = lines.substringBefore('\n')
                 val names = AzuDocSwap.Names.decode(lines.substringAfter('\n'))
                 val docs = SafDocs.of(context, parentPath)
+                if (docs == null) android.util.Log.w("AzuSafeWrite", "記憶卡存檔修復：拿不到資料夾權限，下次再試 $parentPath")
                 if (names == null) {
                     entry.delete()
                 } else if (docs != null) {
@@ -289,7 +290,8 @@ object AzuSafeWrite {
                     }
                     if (!docs.exists(names.tmp) && !docs.exists(names.old)) entry.delete()
                 }
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                android.util.Log.w("AzuSafeWrite", "記憶卡存檔修復失敗", e)
             }
         }
         return out

@@ -455,6 +455,16 @@ class ViewPagerActivity : BaseViewerActivity(), ViewPager.OnPageChangeListener, 
                     }
                 } catch (e: Exception) {
                     org.fossify.gallery.azu.AzuSafeWrite.Result.FAILED
+                }.let { r ->
+                    // 記憶卡（Android 8～10 走 SAF）：一樣先寫暫存檔再用 renameDocument 換上，換不上才直接寫
+                    if (r != org.fossify.gallery.azu.AzuSafeWrite.Result.NO_DIRECT_ACCESS) r else try {
+                        org.fossify.gallery.azu.AzuSafeWrite.replaceViaSaf(this, File(path)) { o ->
+                            backup.inputStream().use { it.copyTo(o) }
+                            true
+                        }
+                    } catch (e: Exception) {
+                        org.fossify.gallery.azu.AzuSafeWrite.Result.NO_DIRECT_ACCESS
+                    }
                 }
                 when (safe) {
                     org.fossify.gallery.azu.AzuSafeWrite.Result.OK -> afterWritten()

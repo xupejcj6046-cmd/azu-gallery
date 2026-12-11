@@ -821,10 +821,16 @@ fun Activity.tryRotateByExif(path: String, degrees: Int, showToasts: Boolean, ca
         // Azu 相簿：原本是直接在原檔上改方向標記（改到一半閃退，原檔就壞了）。
         // 改成複製一份到同資料夾的暫存檔、在暫存檔上改、確認打得開再換上；記憶卡這類不能直接寫的才照原本的方式
         // 這裡沒有先備份原檔，所以換不上去時不准用「複製蓋過去」：回傳 false，改走下面會先備份的重新寫檔路徑
-        val safe = AzuSafeWrite.replace(file, prepare = { tmp ->
+        var safe = AzuSafeWrite.replace(file, prepare = { tmp ->
             saveExifRotation(ExifInterface(tmp.path), degrees)
             true
         }, allowCopyFallback = false) { out -> file.inputStream().use { it.copyTo(out) }; true }
+        if (safe == AzuSafeWrite.Result.NO_DIRECT_ACCESS) {
+            // 記憶卡（Android 8～10 走 SAF）：一樣複製一份到暫存檔、改好方向標記，再用 renameDocument 換上
+            safe = AzuSafeWrite.replaceViaSaf(this, file, prepare = { tmp -> saveImageRotation(tmp, degrees) }) { out ->
+                getFileInputStreamSync(path)?.use { it.copyTo(out); true } ?: false
+            }
+        }
         if (safe == AzuSafeWrite.Result.FAILED) return false
         if (safe == AzuSafeWrite.Result.OK || saveImageRotation(path, degrees)) {
             fileRotatedSuccessfully(path, oldLastModified)
