@@ -719,46 +719,60 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
         val app = applicationContext
         ensureBackgroundThread {
             val files = org.fossify.gallery.azu.AzuComics.inFolder(app, folder)
-            // 第一次看到的壓縮檔在這裡做封面（一個資料夾通常沒幾本）；不是漫畫的拿掉
-            files.forEach { org.fossify.gallery.azu.AzuBookCovers.autoForArchive(app, it) }
-            val books = org.fossify.gallery.azu.AzuComics.books(app, files)
             val recent = org.fossify.gallery.azu.AzuRecentBooks.load(app).associateBy { it.target }
-            runOnUiThread {
-                azuStripLoading = false
-                if (isDestroyed || isFinishing || mPath != folder) return@runOnUiThread
-                if (books.isEmpty()) {
-                    strip.visibility = android.view.View.GONE
-                    return@runOnUiThread
+            // 先用快取裡有的封面馬上顯示（還沒做的先用書本圖示），再一本一本補做封面、做完更新一次
+            val cached = org.fossify.gallery.azu.AzuComics.books(app, files)
+            runOnUiThread { azuShowComicsStrip(folder, cached, recent) }
+            if (cached.any { it.pending }) {
+                cached.filter { it.pending }.forEach {
+                    if (isDestroyed || isFinishing) return@ensureBackgroundThread
+                    org.fossify.gallery.azu.AzuBookCovers.autoForArchive(app, it.file)
                 }
-                val width = (96 * resources.displayMetrics.density).toInt()
-                if (strip.layoutManager == null) {
-                    strip.layoutManager = androidx.recyclerview.widget.LinearLayoutManager(this, androidx.recyclerview.widget.LinearLayoutManager.HORIZONTAL, false)
-                }
-                strip.adapter = object : androidx.recyclerview.widget.RecyclerView.Adapter<androidx.recyclerview.widget.RecyclerView.ViewHolder>() {
-                    override fun getItemCount() = books.size
+                val done = org.fossify.gallery.azu.AzuComics.books(app, files)
+                runOnUiThread { azuShowComicsStrip(folder, done, recent) }
+            }
+            runOnUiThread { azuStripLoading = false }
+        }
+    }
 
-                    override fun onCreateViewHolder(parent: android.view.ViewGroup, viewType: Int): androidx.recyclerview.widget.RecyclerView.ViewHolder {
-                        val cell = org.fossify.gallery.azu.AzuComics.makeCell(parent.context, width)
-                        cell.root.layoutParams = androidx.recyclerview.widget.RecyclerView.LayoutParams(width + cell.root.paddingStart + cell.root.paddingEnd, android.view.ViewGroup.LayoutParams.WRAP_CONTENT)
-                        cell.root.tag = cell
-                        return object : androidx.recyclerview.widget.RecyclerView.ViewHolder(cell.root) {}
-                    }
+    private fun azuShowComicsStrip(
+        folder: String,
+        books: List<org.fossify.gallery.azu.AzuComics.Book>,
+        recent: Map<String, org.fossify.gallery.azu.AzuRecentBooks.Book>,
+    ) {
+        val strip = binding.azuComicsStrip
+        if (isDestroyed || isFinishing || mPath != folder) return
+        if (books.isEmpty()) {
+            strip.visibility = android.view.View.GONE
+            return
+        }
+        val width = (96 * resources.displayMetrics.density).toInt()
+        if (strip.layoutManager == null) {
+            strip.layoutManager = androidx.recyclerview.widget.LinearLayoutManager(this, androidx.recyclerview.widget.LinearLayoutManager.HORIZONTAL, false)
+        }
+        strip.adapter = object : androidx.recyclerview.widget.RecyclerView.Adapter<androidx.recyclerview.widget.RecyclerView.ViewHolder>() {
+            override fun getItemCount() = books.size
 
-                    override fun onBindViewHolder(holder: androidx.recyclerview.widget.RecyclerView.ViewHolder, position: Int) {
-                        val book = books[position]
-                        val cell = holder.itemView.tag as org.fossify.gallery.azu.AzuComics.Cell
-                        cell.title.text = book.file.nameWithoutExtension
-                        val progress = org.fossify.gallery.azu.AzuComics.progressText(this@MediaActivity, recent, book.file)
-                        cell.progress.text = progress
-                        cell.progress.visibility = if (progress.isEmpty()) android.view.View.GONE else android.view.View.VISIBLE
-                        org.fossify.gallery.azu.AzuComics.bindCover(cell.cover, book.cover, width)
-                        cell.root.contentDescription = book.file.nameWithoutExtension
-                        cell.root.setOnClickListener { org.fossify.gallery.azu.AzuComics.open(this@MediaActivity, book.file) }
-                    }
-                }
-                strip.visibility = android.view.View.VISIBLE
+            override fun onCreateViewHolder(parent: android.view.ViewGroup, viewType: Int): androidx.recyclerview.widget.RecyclerView.ViewHolder {
+                val cell = org.fossify.gallery.azu.AzuComics.makeCell(parent.context, width)
+                cell.root.layoutParams = androidx.recyclerview.widget.RecyclerView.LayoutParams(width + cell.root.paddingStart + cell.root.paddingEnd, android.view.ViewGroup.LayoutParams.WRAP_CONTENT)
+                cell.root.tag = cell
+                return object : androidx.recyclerview.widget.RecyclerView.ViewHolder(cell.root) {}
+            }
+
+            override fun onBindViewHolder(holder: androidx.recyclerview.widget.RecyclerView.ViewHolder, position: Int) {
+                val book = books[position]
+                val cell = holder.itemView.tag as org.fossify.gallery.azu.AzuComics.Cell
+                cell.title.text = book.file.nameWithoutExtension
+                val progress = org.fossify.gallery.azu.AzuComics.progressText(this@MediaActivity, recent, book.file)
+                cell.progress.text = progress
+                cell.progress.visibility = if (progress.isEmpty()) android.view.View.GONE else android.view.View.VISIBLE
+                org.fossify.gallery.azu.AzuComics.bindCover(cell.cover, book.cover, width)
+                cell.root.contentDescription = book.file.nameWithoutExtension
+                cell.root.setOnClickListener { org.fossify.gallery.azu.AzuComics.open(this@MediaActivity, book.file) }
             }
         }
+        strip.visibility = android.view.View.VISIBLE
     }
 
     private fun getMedia() {

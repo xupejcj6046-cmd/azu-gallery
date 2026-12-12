@@ -2,6 +2,7 @@ package org.fossify.gallery.azu
 
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -106,5 +107,33 @@ class AzuBookCoversTest {
         files.forEach { assertTrue(AzuBookArchive.firstPage(it, System.nanoTime() + 5_000_000_000L) is AzuBookArchive.FirstPage.Found) }
         val ms = (System.nanoTime() - start) / 1_000_000
         assertTrue("500 本讀第一頁花了 $ms ms", ms < 10_000)
+    }
+
+    /** code review 抓到：很長的條漫第一頁不能整張解碼（會記憶體不足當掉），只解上面一段、照寬度縮 */
+    @Test
+    fun thumbPlanDecodesOnlyTopOfTallStrips() {
+        val tall = AzuBookCovers.thumbPlan(1000, 100000)
+        assertEquals(4, tall.sample)
+        assertEquals(1600, tall.cropHeight)
+        val normal = AzuBookCovers.thumbPlan(800, 1200)
+        assertEquals(2, normal.sample)
+        assertEquals(1200, normal.cropHeight)
+        assertEquals(1, AzuBookCovers.thumbPlan(200, 300).sample)
+        val wide = AzuBookCovers.thumbPlan(100000, 1000)
+        assertTrue(100000 / wide.sample >= AzuBookCovers.WIDTH)
+        assertTrue(100000 / (wide.sample * 2) < AzuBookCovers.WIDTH)
+        assertEquals(1000, wide.cropHeight)
+    }
+
+    /** 太慢做不出來的隔一天再試；打不開、不是漫畫的記號 30 天後清掉（原檔早就不在的不會一直留著） */
+    @Test
+    fun markersExpire() {
+        val day = 86_400_000L
+        assertTrue(AzuBookCovers.markerExpired("x.slow", 0, day + 1))
+        assertFalse(AzuBookCovers.markerExpired("x.slow", 0, day - 1))
+        assertFalse(AzuBookCovers.markerExpired("x.fail", 0, day * 2))
+        assertTrue(AzuBookCovers.markerExpired("x.fail", 0, day * 31))
+        assertTrue(AzuBookCovers.markerExpired("x.none", 0, day * 31))
+        assertFalse(AzuBookCovers.markerExpired("x.jpg", 0, day * 100))
     }
 }

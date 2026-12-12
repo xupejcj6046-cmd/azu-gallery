@@ -28,6 +28,11 @@ object AzuBookCovers {
     /** 打不開／不是漫畫的記號（避免每次都重試） */
     private const val NOT_BOOK = ".none"
     private const val FAILED = ".fail"
+    /** 太慢做不出來（隔一天再試） */
+    private const val SLOW = ".slow"
+    private const val DAY = 86_400_000L
+    /** 解碼後最多幾個像素（約 16 MB）：再大就多縮一倍 */
+    private const val MAX_DECODE_PIXELS = 4_000_000L
 
     private val lock = Any()
 
@@ -52,6 +57,27 @@ object AzuBookCovers {
             total -= entry.size
         }
         return result
+    }
+
+    class ThumbPlan(val sample: Int, val cropHeight: Int)
+
+    /**
+     * 原圖 width×height 要怎麼解：只解最上面 [cropHeight]（不超過寬的 1.6 倍，長條漫只取開頭一段），
+     * 照寬度縮到不小於 [WIDTH]（[sample] 是 2 的次方），解出來超過 [MAX_DECODE_PIXELS] 再多縮。
+     */
+    fun thumbPlan(width: Int, height: Int): ThumbPlan {
+        val cropHeight = minOf(height.toLong(), (width * 1.6f).toLong().coerceAtLeast(1)).toInt()
+        var sample = 1
+        while (width / (sample * 2) >= WIDTH) sample *= 2
+        while ((width.toLong() / sample) * (cropHeight.toLong() / sample) > MAX_DECODE_PIXELS) sample *= 2
+        return ThumbPlan(sample, cropHeight)
+    }
+
+    /** 快取裡的記號過期了沒：太慢的隔一天重試；打不開、不是漫畫的 30 天後清掉（原檔還在就會再判斷一次） */
+    fun markerExpired(name: String, modified: Long, now: Long): Boolean = when {
+        name.endsWith(SLOW) -> now - modified > DAY
+        name.endsWith(FAILED) || name.endsWith(NOT_BOOK) -> now - modified > 30 * DAY
+        else -> false
     }
 
     private fun sha1(text: String) =
@@ -170,6 +196,11 @@ object AzuBookCovers {
         File(dir, "$name.jpg").takeIf { it.isFile }?.let { return Auto.Ready(it) }
         if (File(dir, name + NOT_BOOK).exists()) return Auto.NotBook
         if (File(dir, name + FAILED).exists()) return Auto.Failed
+        val slow = File(dir, name + SLOW)
+        if (slow.exists()) {
+            if (!markerExpired(slow.name, slow.lastModified(), System.currentTimeMillis())) return Auto.Failed
+            slow.delete() // 隔一天了，再試一次
+        }
         return null
     }
 
@@ -182,6 +213,7 @@ object AzuBookCovers {
         val dir = cacheDir(context)
         dir.mkdirs()
         val name = stampFor(archive)
+        var slow = false
         val result = when (val page = AzuBookArchive.firstPage(archive, System.nanoTime() + TIMEOUT_NANOS)) {
             is AzuBookArchive.FirstPage.Found -> {
                 val out = File(dir, "$name.jpg")
@@ -189,10 +221,14 @@ object AzuBookCovers {
             }
             AzuBookArchive.FirstPage.NoImages -> Auto.NotBook
             AzuBookArchive.FirstPage.Failed -> Auto.Failed
+            AzuBookArchive.FirstPage.TooSlow -> {
+                slow = true
+                Auto.Failed
+            }
         }
         when (result) {
             Auto.NotBook -> File(dir, name + NOT_BOOK).createNewFile()
-            Auto.Failed -> File(dir, name + FAILED).createNewFile()
+            Auto.Failed -> File(dir, name + if (slow) SLOW else FAILED).createNewFile()
             is Auto.Ready -> trim(context)
         }
         return result
@@ -208,6 +244,7 @@ object AzuBookCovers {
             if (out.isFile) return
             if (writeThumb(firstPage, null, out)) {
                 File(dir, name + FAILED).delete()
+                File(dir, name + SLOW).delete()
                 trim(context)
             }
         } catch (ignored: Exception) {
@@ -269,6 +306,8 @@ object AzuBookCovers {
     private fun trim(context: Context) {
         try {
             val files = cacheDir(context).listFiles() ?: return
+            val now = System.currentTimeMillis()
+            files.filter { markerExpired(it.name, it.lastModified(), now) }.forEach { it.delete() }
             val entries = files.filter { it.name.endsWith(".jpg") }.map { CacheEntry(it.name, it.length(), it.lastModified()) }
             toTrim(entries, CACHE_LIMIT).forEach { File(cacheDir(context), it).delete() }
         } catch (ignored: Exception) {
@@ -280,30 +319,46 @@ object AzuBookCovers {
      * 很長的條漫只取最上面一段（不然縮完細得看不到）。解不開的格式（舊手機的 AVIF、HEIC）回傳 false。
      */
     fun writeThumb(source: File?, bytes: ByteArray?, out: File): Boolean {
-        fun decode(options: BitmapFactory.Options): Bitmap? =
-            if (source != null) BitmapFactory.decodeFile(source.path, options) else BitmapFactory.decodeByteArray(bytes, 0, bytes!!.size, options)
-
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        decode(bounds)
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return false
-        var sample = 1
-        while (bounds.outWidth / (sample * 2) >= WIDTH && bounds.outHeight / (sample * 2) >= WIDTH) sample *= 2
-        val bitmap = decode(BitmapFactory.Options().apply { inSampleSize = sample }) ?: return false
+        var bitmap: Bitmap? = null
         var result: Bitmap? = null
-        try {
-            val width = bitmap.width
-            val height = minOf(bitmap.height, (width * 1.6f).toInt().coerceAtLeast(1))
-            val cropped = if (height < bitmap.height) Bitmap.createBitmap(bitmap, 0, 0, width, height) else bitmap
+        return try {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            if (source != null) BitmapFactory.decodeFile(source.path, bounds) else BitmapFactory.decodeByteArray(bytes, 0, bytes!!.size, bounds)
+            val w = bounds.outWidth
+            val h = bounds.outHeight
+            if (w <= 0 || h <= 0) return false
+            val plan = thumbPlan(w, h)
+            val options = BitmapFactory.Options().apply { inSampleSize = plan.sample }
+            bitmap = if (plan.cropHeight < h) {
+                // 長條：只解最上面一段（整張解會記憶體不足）
+                val decoder = if (source != null) {
+                    android.graphics.BitmapRegionDecoder.newInstance(source.path, false)
+                } else {
+                    android.graphics.BitmapRegionDecoder.newInstance(bytes!!, 0, bytes.size, false)
+                }
+                try {
+                    decoder?.decodeRegion(android.graphics.Rect(0, 0, w, plan.cropHeight), options)
+                } finally {
+                    decoder?.recycle()
+                }
+            } else {
+                if (source != null) BitmapFactory.decodeFile(source.path, options) else BitmapFactory.decodeByteArray(bytes, 0, bytes!!.size, options)
+            }
+            val decoded = bitmap ?: return false
+            val width = decoded.width
             val targetW = minOf(WIDTH, width)
-            val targetH = (height.toLong() * targetW / width).toInt().coerceAtLeast(1)
-            result = if (targetW != width) Bitmap.createScaledBitmap(cropped, targetW, targetH, true) else cropped
-            if (cropped !== bitmap && cropped !== result) cropped.recycle()
+            val targetH = (decoded.height.toLong() * targetW / width).toInt().coerceAtLeast(1)
+            result = if (targetW != width) Bitmap.createScaledBitmap(decoded, targetW, targetH, true) else decoded
             val temp = File(out.parentFile, out.name + ".tmp")
-            temp.outputStream().use { stream -> result.compress(Bitmap.CompressFormat.JPEG, 85, stream) }
-            return temp.renameTo(out)
+            temp.outputStream().use { stream -> result!!.compress(Bitmap.CompressFormat.JPEG, 85, stream) }
+            temp.renameTo(out)
+        } catch (e: OutOfMemoryError) {
+            false
+        } catch (e: Exception) {
+            false
         } finally {
-            if (result != null && result !== bitmap) result.recycle()
-            bitmap.recycle()
+            if (result != null && result !== bitmap) result?.recycle()
+            bitmap?.recycle()
         }
     }
 }

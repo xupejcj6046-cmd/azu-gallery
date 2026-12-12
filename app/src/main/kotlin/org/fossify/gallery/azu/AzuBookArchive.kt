@@ -417,8 +417,11 @@ object AzuBookArchive {
         /** 打得開，但裡面沒有圖片（例如備份檔、程式的 zip）：不是漫畫，不列出來 */
         object NoImages : FirstPage()
 
-        /** 打不開、有密碼、太慢、第一頁太大：列出來但用書本圖示 */
+        /** 打不開、有密碼、第一頁太大：列出來但用書本圖示 */
         object Failed : FirstPage()
+
+        /** 超過時間或掃描量上限（手機剛好很忙也會）：先用書本圖示，隔一天再試 */
+        object TooSlow : FirstPage()
     }
 
     /** 這些名字裡，照看本的順序排第一的那頁（不是圖片的、__MACOSX、點開頭的都跳過） */
@@ -446,8 +449,10 @@ object AzuBookArchive {
             Kind.RAR, Kind.SEVEN_ZIP -> firstPageWithLibarchive(file, deadlineNanos, maxScanBytes, maxPageBytes)
             else -> FirstPage.Failed
         }
+    } catch (e: TooSlow) {
+        FirstPage.TooSlow
     } catch (e: Throwable) {
-        // 壞檔、有密碼、太慢，或這支手機載入不了 libarchive
+        // 壞檔、有密碼，或這支手機載入不了 libarchive
         FirstPage.Failed
     }
 

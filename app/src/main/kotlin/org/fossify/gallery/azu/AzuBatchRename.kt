@@ -48,11 +48,15 @@ object AzuBatchRename {
         val moving = rows.filter { it.changed && it.problem == null }
         if (moving.isEmpty()) return
         val stamp = System.currentTimeMillis() % 1_000_000
+        val tempNames = HashSet<String>()
         val steps = AzuRenamePlan.steps(rows) { index ->
             val row = moving[index]
             val extension = AzuRenamePlan.split(row.oldName, row.item.isDir).second
-            "azu_rename_${stamp}_$index" + if (extension.isEmpty()) "" else ".$extension"
+            ("azu_rename_${stamp}_$index" + if (extension.isEmpty()) "" else ".$extension").also { tempNames.add("${row.item.parent}/$it") }
         }
+        // 暫時名字 → 最後的名字；搬到暫時名字前先記進改名紀錄（AzuRenameJournal），中途被砍掉下次開 App 會修好
+        val finalOfTemp = steps.filter { it.first in tempNames }.associate { it.first to it.second }
+        val journals = HashMap<String, File?>()
         val tracker = AzuRenamePlan.Tracker(rows, steps)
         // 紀錄（最愛、標籤、資料庫路徑、封面）全部排在同一條背景執行緒，照檔案搬的順序一步一步跟著搬
         val records = java.util.concurrent.Executors.newSingleThreadExecutor()
@@ -90,7 +94,8 @@ object AzuBatchRename {
                             if (before > 0 && file.lastModified() != before) file.setLastModified(before)
                         }
                     }
-                } catch (ignored: Exception) {
+                } catch (e: Exception) {
+                    android.util.Log.w("AzuBatchRename", "records not moved: $from -> $to", e)
                 }
             }
         }
@@ -115,6 +120,7 @@ object AzuBatchRename {
                 val tempFile = File(temp)
                 if (!tempFile.exists()) return@forEach
                 if (!File(original).exists() && tempFile.renameTo(File(original))) {
+                    org.fossify.commons.helpers.AzuRenameJournal.end(journals.remove(temp))
                     afterStep(temp, original, original)
                     return@forEach
                 }
@@ -146,12 +152,15 @@ object AzuBatchRename {
                 finish(index)
                 return
             }
+            if (to in tempNames) journals[to] = org.fossify.commons.helpers.AzuRenameJournal.begin(from, to, finalOfTemp[to] ?: from)
             activity.renameFile(from, to, !isFolders) { success, _ ->
                 main.post {
                     if (!success) {
+                        if (to in tempNames && !File(to).exists()) org.fossify.commons.helpers.AzuRenameJournal.end(journals.remove(to))
                         finish(index)
                         return@post
                     }
+                    if (from in tempNames) org.fossify.commons.helpers.AzuRenameJournal.end(journals.remove(from))
                     val before = tracker.finished.size
                     tracker.stepDone(index)
                     val finishedOriginal = if (tracker.finished.size > before) tracker.finished.last().first else null
