@@ -100,6 +100,10 @@ Get-FileHash .\AzuGallery-1.14.3-azu22.apk -Algorithm SHA256
 - App 裡「關於」→「回報問題」：會整理出手機型號、系統版本、App 版本和上次閃退的錯誤訊息，看過、改過再按「傳送」開回報表單，不用登入，也不會自動送出。
 - 或到 [Issues](../../issues) 開一則，請附手機型號和 Android 版本。
 
+## 贊助
+
+覺得好用的話，可以到 [Ko-fi 請我喝杯咖啡](https://ko-fi.com/azucatcom)。不贊助也能使用全部功能。
+
 ## 授權
 
 以 [GPL-3.0](LICENSE) 授權釋出，改自 [Fossify Gallery](https://github.com/FossifyOrg/Gallery)，原作者是 Fossify 的所有貢獻者。文字辨識模型 PP-OCRv5 來自 PaddlePaddle（Apache-2.0）。修改清單和編譯方法見 [AZU-NOTICE.md](AZU-NOTICE.md)。
