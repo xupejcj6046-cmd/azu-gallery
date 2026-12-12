@@ -17,6 +17,7 @@ class App : FossifyApp() {
         super.onCreate()
         org.fossify.gallery.azu.AzuReport.installCrashRecorder(this) // Azu 相簿：閃退時把錯誤訊息存下來（給「回報問題」用，不連網）
         Reprint.initialize(this)
+        org.fossify.gallery.azu.AzuThumbKeys.init(this) // Azu 相簿：互換名字後要重做的縮圖（平常是空的）
         org.fossify.gallery.azu.AzuUpdates.installAboutHooks()
         // Azu 相簿：批量改名的「標籤」欄位用 App 存的標籤
         org.fossify.commons.helpers.AzuRenameHooks.tagsOf = { ctx, path -> org.fossify.gallery.azu.AzuTags.tagsOf(ctx, path) }

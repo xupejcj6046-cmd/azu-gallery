@@ -146,6 +146,28 @@ object AzuRenamePlan {
     fun canRun(rows: List<Row>) = rows.any { it.changed } && rows.none { it.problem != null }
 
     /**
+     * 縮圖快取的鍵是「路徑-修改時間-大小」。互換名字（新名字是同一批另一個檔原本的名字）的兩個檔，
+     * 如果大小和修改時間剛好一樣，改名後鍵不變，格子會一直顯示舊的縮圖 → 回傳這些檔的新路徑（要換縮圖鍵，見 [AzuThumbKeys]）。
+     * [stat] 給 (大小, 修改時間)，檔案不在回傳 null。只看真的撞到的那幾個，5000 個檔也不會全部去讀。
+     */
+    fun staleThumbs(rows: List<Row>, stat: (String) -> Pair<Long, Long>?): Set<String> {
+        val moving = rows.filter { it.changed && it.problem == null && !it.item.isDir }
+        val originals = moving.associate { key(it.item.path) to it.item.path }
+        val newPathOf = moving.associate { it.item.path to it.newPath }
+        val stale = HashSet<String>()
+        moving.forEach { row ->
+            val previous = originals[key(row.newPath)] ?: return@forEach
+            if (previous == row.item.path) return@forEach
+            val mine = stat(row.item.path) ?: return@forEach
+            if (mine == stat(previous)) {
+                stale.add(row.newPath)
+                newPathOf[previous]?.let { stale.add(it) }
+            }
+        }
+        return stale
+    }
+
+    /**
      * 實際要做的改名步驟（照順序做）。目標是同一批別人原本的名字的，先搬到暫時的名字（[tempName] 給編號，回傳檔名），
      * 等大家都離開原本的名字後再改成最後的名字。只改大小寫的直接改（底層會自己處理）。
      */

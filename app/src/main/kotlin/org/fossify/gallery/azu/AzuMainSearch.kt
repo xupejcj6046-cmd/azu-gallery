@@ -249,7 +249,7 @@ class AzuMainSearch(
             holder.image.setOnClickListener { openFile(medium.path) }
             Glide.with(activity)
                 .load(medium.path)
-                .signature(ObjectKey("${medium.path}-${medium.modified}"))
+                .signature(ObjectKey("${medium.path}-${medium.modified}" + AzuThumbKeys.suffix(medium.path)))
                 .diskCacheStrategy(DiskCacheStrategy.RESOURCE)
                 .centerCrop()
                 .into(holder.image)

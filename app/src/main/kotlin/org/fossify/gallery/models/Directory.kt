@@ -46,5 +46,6 @@ data class Directory(
 
     fun isRecycleBin() = path == RECYCLE_BIN
 
-    fun getKey() = ObjectKey("$path-$modified")
+    // Azu 相簿：封面那張被批次改名互換成一模一樣大小、時間的另一張時，鍵也要跟著換（見 AzuThumbKeys）
+    fun getKey() = ObjectKey("$path-$modified" + org.fossify.gallery.azu.AzuThumbKeys.suffix(tmb))
 }

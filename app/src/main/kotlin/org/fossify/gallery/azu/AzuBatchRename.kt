@@ -47,6 +47,10 @@ object AzuBatchRename {
         }
         val moving = rows.filter { it.changed && it.problem == null }
         if (moving.isEmpty()) return
+        // 互換名字的兩張圖大小、修改時間一模一樣：縮圖鍵不會變，做完替這幾個換縮圖鍵（很少見，平常是空的）
+        val staleThumbs = if (isFolders) emptySet() else AzuRenamePlan.staleThumbs(rows) { path ->
+            File(path).let { if (it.exists()) it.length() to it.lastModified() else null }
+        }
         val stamp = System.currentTimeMillis() % 1_000_000
         val tempNames = HashSet<String>()
         val steps = AzuRenamePlan.steps(rows) { index ->
@@ -102,7 +106,12 @@ object AzuBatchRename {
 
         // 紀錄都搬完才通知畫面重新整理（不然會讀到還沒搬好的最愛、標籤）
         fun close() {
-            records.execute { main.post { onDone() } }
+            records.execute {
+                // 只換真的改好的（失敗退回原名的不用換）
+                val done = tracker.finished.map { it.second }.filter { it in staleThumbs }
+                AzuThumbKeys.bump(app, done)
+                main.post { onDone() }
+            }
             records.shutdown()
         }
 

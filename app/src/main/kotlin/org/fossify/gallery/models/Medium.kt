@@ -105,7 +105,8 @@ data class Medium(
             File(path).lastModified()
         }
 
-        return "$path-$lastModified-$size"
+        // Azu 相簿：批次改名互換了大小、時間一模一樣的兩張圖時，這兩個路徑的縮圖鍵多接一段（見 AzuThumbKeys）
+        return "$path-$lastModified-$size" + org.fossify.gallery.azu.AzuThumbKeys.suffix(path)
     }
 
     fun getKey() = ObjectKey(getSignature())

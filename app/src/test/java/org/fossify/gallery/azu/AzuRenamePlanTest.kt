@@ -209,6 +209,22 @@ class AzuRenamePlanTest {
         assertTrue(tracker.stuck().isEmpty())
     }
 
+    /** 互換名字的兩個檔大小、修改時間都一樣：縮圖鍵（路徑-時間-大小）不會變，格子會一直顯示舊的圖 → 這兩個新路徑要換縮圖鍵 */
+    @Test
+    fun swapOfLookalikeFilesNeedsNewThumbnailKeys() {
+        val rows = plan(listOf(file("/d/1.jpg"), file("/d/2.jpg"), file("/d/3.jpg")), Options(numbering = true, pattern = "#", descending = true))
+        val same = mapOf("/d/1.jpg" to (2530L to 100L), "/d/2.jpg" to (2529L to 100L), "/d/3.jpg" to (2530L to 100L))
+        assertEquals(setOf("/d/1.jpg", "/d/3.jpg"), AzuRenamePlan.staleThumbs(rows) { same[it] })
+        val differentSize = mapOf("/d/1.jpg" to (2530L to 100L), "/d/2.jpg" to (2529L to 100L), "/d/3.jpg" to (2531L to 100L))
+        assertTrue(AzuRenamePlan.staleThumbs(rows) { differentSize[it] }.isEmpty())
+        // 一般改名（新名字原本沒有檔）不用換
+        val plain = plan(listOf(file("/d/a.jpg"), file("/d/b.jpg")), Options(numbering = true, pattern = "#"))
+        assertTrue(AzuRenamePlan.staleThumbs(plain) { 1L to 1L }.isEmpty())
+        // 大小寫不同也算同一個名字
+        val swapCase = plan(listOf(file("/d/1.JPG"), file("/d/3.jpg")), Options(numbering = true, pattern = "#", descending = true))
+        assertEquals(2, AzuRenamePlan.staleThumbs(swapCase) { 5L to 5L }.size)
+    }
+
     @Test
     fun stoppedHalfwayListsTempNames() {
         val rows = plan(listOf(file("/d/1.jpg"), file("/d/3.jpg")), Options(numbering = true, pattern = "#", descending = true))
