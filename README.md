@@ -104,6 +104,8 @@ Get-FileHash .\AzuGallery-1.14.3-azu22.apk -Algorithm SHA256
 
 覺得好用的話，可以到 [Ko-fi 請我喝杯咖啡](https://ko-fi.com/azucatcom)。不贊助也能使用全部功能。
 
+台灣用戶也可以用[綠界贊助](https://p.ecpay.com.tw/12F3153)（信用卡／超商代碼／ATM）。
+
 ## 授權
 
 以 [GPL-3.0](LICENSE) 授權釋出，改自 [Fossify Gallery](https://github.com/FossifyOrg/Gallery)，原作者是 Fossify 的所有貢獻者。文字辨識模型 PP-OCRv5 來自 PaddlePaddle（Apache-2.0）。修改清單和編譯方法見 [AZU-NOTICE.md](AZU-NOTICE.md)。
