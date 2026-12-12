@@ -1114,6 +1114,32 @@ private fun BaseSimpleActivity.renameCasually(
         callback?.invoke(false, Android30RenameFormat.NONE)
         return
     }
+    // Azu 相簿（azu23）：Android 11 以上直接改名（只改大小寫也是），不先建空白暫存檔再蓋過去（實測偶爾讓照片變成 0 位元組，見 AzuRenameMode）。
+    // 媒體庫：系統改名時自己會更新；舊的 updateInMediaStore 在 11 上一定失敗，照路徑刪舊紀錄可能刪到之後重用這個路徑的檔案，
+    // 所以只重新掃描新舊兩個路徑（掃描不會刪檔），各掃一次就好（不另外發廣播，批次改名時通知才不會太多）。
+    // 直接改名沒成功（例如沒開全部檔案存取權、照片是別的 App 的）照片原封不動，往下走舊做法：會跳系統的授權對話框
+    val azuDirect = org.fossify.commons.helpers.AzuRenameMode.tryDirect(android.os.Build.VERSION.SDK_INT, oldFile, newFile)
+    if (azuDirect == org.fossify.commons.helpers.AzuRenameMode.Result.STUCK) {
+        toast(R.string.unknown_error_occurred)
+        callback?.invoke(false, Android30RenameFormat.NONE)
+        return
+    }
+    if (azuDirect == org.fossify.commons.helpers.AzuRenameMode.Result.RENAMED) {
+        if (!baseConfig.keepLastModified) {
+            newFile.setLastModified(System.currentTimeMillis())
+        }
+        // 只改大小寫時新舊是同一個檔（大小寫不分），只掃新路徑，免得多出一筆舊大小寫的紀錄
+        val azuScan = if (oldPath.equals(newPath, ignoreCase = true)) arrayOf(newPath) else arrayOf(newPath, oldPath)
+        val left = java.util.concurrent.atomic.AtomicInteger(azuScan.size)
+        android.media.MediaScannerConnection.scanFile(applicationContext, azuScan, null) { _, _ ->
+            if (left.decrementAndGet() == 0) {
+                runOnUiThread {
+                    callback?.invoke(true, Android30RenameFormat.NONE)
+                }
+            }
+        }
+        return
+    }
     val tempFile = try {
         createTempFile(oldFile) ?: return
     } catch (exception: Exception) {

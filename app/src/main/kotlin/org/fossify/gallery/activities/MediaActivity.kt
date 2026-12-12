@@ -820,6 +820,8 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
 
                     // remove cached files that are no longer valid for whatever reason
                     val newPaths = newMedia.mapNotNull { it as? Medium }.map { it.path }
+                    // Azu 相簿：開 App 的改名修復做完才清（暫時檔名的紀錄要先搬到新名字），等不到這次就不清
+                    if (!org.fossify.gallery.azu.AzuRecoveryGate.renameRecovery.await()) return@ensureBackgroundThread
                     oldMedia
                         .mapNotNull { it as? Medium }
                         .filter { !newPaths.contains(it.path) }

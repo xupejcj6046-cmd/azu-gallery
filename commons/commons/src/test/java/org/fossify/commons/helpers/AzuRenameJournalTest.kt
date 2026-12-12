@@ -125,4 +125,81 @@ class AzuRenameJournalTest {
         assertTrue(text.contains(temp.path))
         assertTrue(text.contains(new.path))
     }
+
+    // ── 批次改名互換名字（1.jpg ↔ 3.jpg）：1 → 暫時名、3 → 1、暫時名 → 3。暫時名那一步記成 swap ──
+
+    @Test
+    fun swapKilledAfterPartnerMovedIn_finishesToNewName() {
+        // 1 已經搬到暫時名、3 也已經搬進 1：原名被另一張佔走是正常的，新名字（3）空著就搬過去
+        val (old, temp, new) = setup()
+        temp.writeText("mine")
+        AzuRenameJournal.begin(old.path, temp.path, new.path, swap = true)
+        old.writeText("partner")
+        val log = recover()
+        assertEquals("mine", new.readText())
+        assertEquals("partner", old.readText())
+        assertFalse(temp.exists())
+        assertEquals(AzuRenameJournal.Done.FINISHED, log[0].done)
+        assertTrue(log[0].swap)   // App 要照「暫時名 → 新名字」搬最愛、標籤（紀錄已經跟到暫時名了）
+    }
+
+    @Test
+    fun swapTempWithEmptyPhoto_neverDeleted() {
+        // 互換時暫時名上一定是使用者的照片（不是我們建的空白佔位檔）：0 位元組的照片也不能當成空白暫時檔刪掉
+        // （azu23 模擬器實測：砍掉後重開，3 張被當成空白暫時檔刪了）
+        val (old, temp, new) = setup()
+        temp.writeText("")
+        AzuRenameJournal.begin(old.path, temp.path, new.path, swap = true)
+        old.writeText("partner")
+        val log = recover()
+        assertTrue(new.exists())
+        assertEquals(0L, new.length())
+        assertEquals("partner", old.readText())
+        assertEquals(AzuRenameJournal.Done.FINISHED, log[0].done)
+    }
+
+    @Test
+    fun swapTempWithEmptyPhoto_newNameTaken_leftAlone() {
+        val (old, temp, new) = setup()
+        temp.writeText("")
+        AzuRenameJournal.begin(old.path, temp.path, new.path, swap = true)
+        old.writeText("partner")
+        new.writeText("someone else")
+        assertEquals(AzuRenameJournal.Done.LEFT_ALONE, recover()[0].done)
+        assertTrue(temp.exists())   // 留著，不刪
+        assertEquals("someone else", new.readText())
+    }
+
+    @Test
+    fun swapNewNameTaken_leftAloneAndRetriedLater() {
+        val (old, temp, new) = setup()
+        temp.writeText("mine")
+        AzuRenameJournal.begin(old.path, temp.path, new.path, swap = true)
+        old.writeText("partner")
+        new.writeText("someone else")
+        assertEquals(AzuRenameJournal.Done.LEFT_ALONE, recover()[0].done)
+        assertEquals("someone else", new.readText())   // 不能蓋掉
+        assertEquals("partner", old.readText())
+        assertEquals("mine", temp.readText())
+        // 之後新名字空出來了：還記得是 swap（記號在「已記錄」後也要留著）
+        new.delete()
+        val log = recover()
+        assertEquals(AzuRenameJournal.Done.FINISHED, log[0].done)
+        assertTrue(log[0].swap)
+        assertEquals("mine", new.readText())
+    }
+
+    @Test
+    fun swapKilledAfterFirstStepOnly_goesBack() {
+        // 只做了 1 → 暫時名，3 還在：改回原名，App 要把紀錄從暫時名搬回原名
+        val (old, temp, new) = setup()
+        temp.writeText("mine")
+        new.writeText("partner still here")
+        AzuRenameJournal.begin(old.path, temp.path, new.path, swap = true)
+        val log = recover()
+        assertEquals("mine", old.readText())
+        assertEquals("partner still here", new.readText())
+        assertEquals(AzuRenameJournal.Done.REVERTED, log[0].done)
+        assertTrue(log[0].swap)
+    }
 }

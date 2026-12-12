@@ -256,9 +256,36 @@ object AzuRecentBooks {
                     open(activity, book)
                 }
                 setOnLongClickListener {
-                    remove(activity, book)
-                    visibility = android.view.View.GONE
-                    activity.toast(R.string.azu_recent_books_removed)
+                    // azu23：長按選單（學 Mihon）：換封面、恢復預設封面、從清單移除
+                    val row = this
+                    val actions = ArrayList<Pair<String, () -> Unit>>()
+                    if (book.kind == KIND_FOLDER || book.kind == KIND_FILE) {
+                        actions.add(activity.getString(R.string.azu_recent_change_cover) to {
+                            dialog?.dismiss()
+                            open(activity, book, pickCover = true)
+                        })
+                    }
+                    if (AzuBookCovers.hasCustom(activity, book.kind, book.target)) {
+                        actions.add(activity.getString(R.string.azu_comic_reset_cover) to {
+                            ensureBackgroundThread {
+                                AzuBookCovers.clearCustom(activity, book.kind, book.target)
+                                activity.runOnUiThread {
+                                    activity.toast(R.string.azu_comic_cover_reset)
+                                    loadCovers(activity, covers.filter { it.first == book }) { dialog?.isShowing == true }
+                                }
+                            }
+                        })
+                    }
+                    actions.add(activity.getString(R.string.azu_recent_remove) to {
+                        remove(activity, book)
+                        row.visibility = android.view.View.GONE
+                        activity.toast(R.string.azu_recent_books_removed)
+                    })
+                    activity.getAlertDialogBuilder()
+                        .setTitle(book.title)
+                        .setItems(actions.map { it.first }.toTypedArray()) { _, which -> actions[which].second() }
+                        .setNegativeButton(org.fossify.commons.R.string.cancel, null)
+                        .show()
                     true
                 }
             }
@@ -306,15 +333,16 @@ object AzuRecentBooks {
         }
     }
 
-    private fun open(activity: Activity, book: Book) {
+    private fun open(activity: Activity, book: Book, pickCover: Boolean = false) {
         when (book.kind) {
-            KIND_FOLDER -> activity.openComicReader(book.target)
+            KIND_FOLDER -> activity.openComicReader(book.target, pickCover)
             KIND_FILE -> {
                 val parent = File(book.target).parent.orEmpty()
                 activity.handleLockedFolderOpening(parent) { success ->
                     if (success) {
                         activity.startActivity(
                             Intent(activity, ComicReaderActivity::class.java).putExtra(ComicReaderActivity.EXTRA_ARCHIVE, book.target)
+                                .putExtra(ComicReaderActivity.EXTRA_PICK_COVER, pickCover)
                         )
                     }
                 }

@@ -98,6 +98,8 @@ internal fun OtherSection(
     onCheckUpdateClick: (() -> Unit)? = null, // Azu 相簿
     onWhatsNewClick: (() -> Unit)? = null,    // Azu 相簿
     onReportProblemClick: (() -> Unit)? = null, // Azu 相簿
+    onDonateClick: (() -> Unit)? = null,        // Azu 相簿：請我喝杯咖啡（Ko-fi）
+    onDonateEcpayClick: (() -> Unit)? = null,   // Azu 相簿：綠界贊助
 ) {
     SettingsGroup(title = {
         SettingsTitleTextComponent(
@@ -143,6 +145,20 @@ internal fun OtherSection(
                 click = onReportProblemClick,
                 text = stringResource(id = R.string.azu_about_report_problem),
                 icon = R.drawable.ic_bug_report_outline_vector
+            )
+        }
+        if (onDonateClick != null) {
+            TwoLinerTextItem(
+                click = onDonateClick,
+                text = stringResource(id = R.string.azu_about_donate),
+                icon = R.drawable.ic_donate_outline_vector
+            )
+        }
+        if (onDonateEcpayClick != null) {
+            TwoLinerTextItem(
+                click = onDonateEcpayClick,
+                text = stringResource(id = R.string.azu_about_donate_ecpay),
+                icon = R.drawable.ic_donate_outline_vector
             )
         }
         SettingsListItem(

@@ -10,6 +10,8 @@
     <string name="azu_about_check_update">Check for updates</string>
     <string name="azu_about_whats_new">What’s new in this version</string>
     <string name="azu_about_report_problem">Report a problem</string>
+    <string name="azu_about_donate">Buy me a coffee</string>
+    <string name="azu_about_donate_ecpay">Donate via ECPay (Taiwan: card / convenience store / ATM)</string>
     <!-- 批量改名：插入欄位、預覽 -->
     <string name="azu_rename_pattern_help" formatted="false">%Y year, %M month, %D day, %h hour, %m minute, %s second (date taken, or file time if missing)\n%i counter, %n original name, %f folder, %x width x height, %t tags</string>
     <string name="azu_rename_field_date">Date</string>

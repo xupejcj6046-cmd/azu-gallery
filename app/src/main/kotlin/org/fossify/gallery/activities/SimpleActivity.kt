@@ -25,6 +25,8 @@ open class SimpleActivity : BaseSimpleActivity() {
     private val observer = object : ContentObserver(null) {
         override fun onChange(selfChange: Boolean, uri: Uri?) {
             super.onChange(selfChange, uri)
+            // Azu 相簿：批次改名中不處理（每則都要查媒體庫、寫資料庫，通知會塞爆）；改完畫面會重新整理
+            if (org.fossify.gallery.azu.AzuRenamePause.active) return
             if (uri != null) {
                 val path = getRealPathFromURI(uri)
                 if (path != null) {

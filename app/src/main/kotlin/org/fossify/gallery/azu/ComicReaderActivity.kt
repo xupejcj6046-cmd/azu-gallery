@@ -39,6 +39,7 @@ import android.net.Uri
 import android.widget.Toast
 import org.fossify.commons.extensions.beGone
 import org.fossify.commons.helpers.ensureBackgroundThread
+import org.fossify.gallery.extensions.shareMediumPath
 import org.fossify.commons.extensions.beVisible
 import org.fossify.commons.extensions.beVisibleIf
 import org.fossify.commons.extensions.getFilenameFromPath
@@ -81,6 +82,8 @@ class ComicReaderActivity : SimpleActivity() {
 
         /** 要看的是一個漫畫壓縮檔（zip／rar／7z，完整路徑）。從別的 App 或選檔畫面來的則是放在 intent.data */
         const val EXTRA_ARCHIVE = "azu_comic_archive"
+        /** azu23：從「最近看過」長按「換封面」打開：一開就是頁面總覽，點一頁設為封面後關掉 */
+        const val EXTRA_PICK_COVER = "azu_comic_pick_cover"
         private const val PREFS = "azu_comic"
         private val IMAGE_EXTENSIONS = setOf("jpg", "jpeg", "png", "webp", "gif", "bmp", "avif", "heic", "heif")
         private val STRIP_EXTENSIONS = setOf("jpg", "jpeg", "png", "webp")
@@ -144,6 +147,7 @@ class ComicReaderActivity : SimpleActivity() {
     // 對不回路徑、只能透過網址讀的壓縮檔：那個網址（記到「最近看過」用）
     private var sourceUri: Uri? = null
     private var pages: List<File> = emptyList()
+    private var pickCoverShown = false
     private var scrollMode = false
     private var rightToLeft = true
     private var currentPage = 0
@@ -269,6 +273,10 @@ class ComicReaderActivity : SimpleActivity() {
 
     /** 頁面清單準備好之後才做的事 */
     private fun startReading() {
+        if (intent.getBooleanExtra(EXTRA_PICK_COVER, false) && !pickCoverShown) {
+            pickCoverShown = true
+            binding.comicList.post { if (!isFinishing && !isDestroyed) showOverview(pickCover = true) }
+        }
         scrollMode = prefs.getBoolean("mode:$bookKey", prefs.getBoolean("mode_default", false))
         rightToLeft = prefs.getBoolean("rtl:$bookKey", prefs.getBoolean("rtl_default", true))
         currentPage = prefs.getInt("page:$bookKey", 0).coerceIn(0, pages.lastIndex)
@@ -322,7 +330,8 @@ class ComicReaderActivity : SimpleActivity() {
             val fraction = if (scrollMode) currentScrollFraction() else null
             if (fraction != null) editor.putFloat("pos:$bookKey", fraction) else editor.remove("pos:$bookKey")
             editor.apply()
-            recordRecent()
+            // 從「最近看過」打開來換封面的：不算看過（清單順序不變）
+            if (!intent.getBooleanExtra(EXTRA_PICK_COVER, false)) recordRecent()
         }
     }
 
@@ -667,7 +676,7 @@ class ComicReaderActivity : SimpleActivity() {
                     MENU_PREV_BOOK -> prevBook?.let { openBook(it) }
                     MENU_NEXT_BOOK -> nextBook?.let { openBook(it) }
                     MENU_OVERVIEW -> showOverview()
-                    MENU_SET_COVER -> setCurrentPageAsCover()
+                    MENU_SET_COVER -> confirmSetCover(currentPage)
                     MENU_RESET_COVER -> resetCover()
                 }
                 true
@@ -679,7 +688,7 @@ class ComicReaderActivity : SimpleActivity() {
     // ---- azu23：頁面總覽、自訂封面 ----
 
     /** 頁面總覽：直放 3 欄、橫放 5 欄的縮圖，現在這頁有框，點一下跳過去。縮圖只放記憶體（Glide），不另外存檔 */
-    private fun showOverview() {
+    private fun showOverview(pickCover: Boolean = false) {
         if (pages.isEmpty()) return
         val density = resources.displayMetrics.density
         val landscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
@@ -725,6 +734,13 @@ class ComicReaderActivity : SimpleActivity() {
                 Glide.with(image).load(pages[position]).override(cellWidth, cellHeight).centerCrop().into(image)
                 cell.contentDescription = getString(R.string.azu_page_number, position + 1, pages.size)
                 cell.setOnClickListener {
+                    if (pickCover) {
+                        confirmSetCover(position) {
+                            dialog?.dismiss()
+                            finish()
+                        }
+                        return@setOnClickListener
+                    }
                     dialog?.dismiss()
                     jumpToPage(position)
                 }
@@ -732,16 +748,28 @@ class ComicReaderActivity : SimpleActivity() {
         }
         (list.layoutManager as GridLayoutManager).scrollToPositionWithOffset(currentPage, cellHeight)
         getAlertDialogBuilder()
-            .setNegativeButton(org.fossify.commons.R.string.cancel, null)
+            .setNegativeButton(org.fossify.commons.R.string.cancel) { _, _ -> if (pickCover) finish() }
             .apply {
-                setupDialogStuff(list, this, titleText = getString(R.string.azu_comic_overview)) { dialog = it }
+                setCancelable(!pickCover)
+                val title = getString(if (pickCover) R.string.azu_cover_pick_title else R.string.azu_comic_overview)
+                setupDialogStuff(list, this, titleText = title) { dialog = it }
             }
     }
 
-    /** 把現在這頁設成這本的封面（資料夾：跟主畫面「更換封面」同一份設定；壓縮檔：縮成小圖存起來） */
-    private fun setCurrentPageAsCover() {
+    /** 設為封面前先問一句（設錯了也能「恢復預設封面」，但還是先確認）；[onDone] 在設好之後呼叫 */
+    private fun confirmSetCover(index: Int, onDone: () -> Unit = {}) {
+        if (bookTarget() == null || pages.getOrNull(index) == null) return
+        getAlertDialogBuilder()
+            .setMessage(getString(R.string.azu_cover_confirm, index + 1))
+            .setPositiveButton(R.string.azu_comic_set_cover) { _, _ -> setPageAsCover(index, onDone) }
+            .setNegativeButton(org.fossify.commons.R.string.cancel, null)
+            .show()
+    }
+
+    /** 把第 index 頁設成這本的封面（資料夾：跟主畫面「更換封面」同一份設定；壓縮檔：縮成小圖存起來） */
+    private fun setPageAsCover(index: Int, onDone: () -> Unit = {}) {
         val (kind, target) = bookTarget() ?: return
-        val page = pages.getOrNull(currentPage) ?: return
+        val page = pages.getOrNull(index) ?: return
         val appContext = applicationContext
         ensureBackgroundThread {
             val ok = try {
@@ -749,7 +777,35 @@ class ComicReaderActivity : SimpleActivity() {
             } catch (e: Exception) {
                 false
             }
-            runOnUiThread { toast(if (ok) R.string.azu_comic_cover_set else R.string.azu_comic_cover_failed) }
+            runOnUiThread {
+                toast(if (ok) R.string.azu_comic_cover_set else R.string.azu_comic_cover_failed)
+                if (ok) onDone()
+            }
+        }
+    }
+
+    /** azu23：長按頁面的選單（學 Mihon 的操作）：設為封面、分享這頁、儲存這頁（只有壓縮檔的書，資料夾的頁面本來就是照片） */
+    private fun showPageActions(index: Int) {
+        val page = pages.getOrNull(index) ?: return
+        val actions = ArrayList<Pair<String, () -> Unit>>()
+        if (bookTarget() != null) actions.add(getString(R.string.azu_comic_set_cover) to { confirmSetCover(index) })
+        actions.add(getString(R.string.azu_page_share) to { shareMediumPath(page.path) })
+        if (archivePath != null || sourceUri != null) actions.add(getString(R.string.azu_page_save) to { savePage(index) })
+        getAlertDialogBuilder()
+            .setTitle(getString(R.string.azu_page_actions_title, index + 1))
+            .setItems(actions.map { it.first }.toTypedArray()) { _, which -> actions[which].second() }
+            .setNegativeButton(org.fossify.commons.R.string.cancel, null)
+            .show()
+    }
+
+    private fun savePage(index: Int) {
+        val page = pages.getOrNull(index) ?: return
+        val appContext = applicationContext
+        val title = bookTitle
+        val total = pages.size
+        ensureBackgroundThread {
+            val where = AzuPageActions.savePage(appContext, page, title, index, total)
+            runOnUiThread { toast(if (where != null) getString(R.string.azu_page_saved, where) else getString(R.string.azu_page_save_failed)) }
         }
     }
 
@@ -884,6 +940,15 @@ class ComicReaderActivity : SimpleActivity() {
     @SuppressLint("ClickableViewAccessibility")
     private fun setupTapHandling() {
         val detector = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
+            override fun onLongPress(e: MotionEvent) {
+                if (pages.isEmpty()) return
+                // 捲動模式一次看得到好幾頁：用手指下面那頁
+                val list = binding.comicList
+                val index = list.findChildViewUnder(e.x, e.y)?.let { list.getChildAdapterPosition(it) }?.takeIf { it >= 0 } ?: currentPage
+                list.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+                showPageActions(index)
+            }
+
             override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
                 val width = binding.comicList.width
                 if (!scrollMode && width > 0) {
@@ -1037,10 +1102,13 @@ fun Activity.openComicArchive(uri: Uri) {
 }
 
 /** 從資料夾選單或資料夾內選單打開看本模式（上鎖的資料夾要先解鎖）。 */
-fun Activity.openComicReader(folder: String) {
+fun Activity.openComicReader(folder: String, pickCover: Boolean = false) {
     handleLockedFolderOpening(folder) { success ->
         if (success) {
-            startActivity(Intent(this, ComicReaderActivity::class.java).putExtra(ComicReaderActivity.EXTRA_PATH, folder))
+            startActivity(
+                Intent(this, ComicReaderActivity::class.java).putExtra(ComicReaderActivity.EXTRA_PATH, folder)
+                    .putExtra(ComicReaderActivity.EXTRA_PICK_COVER, pickCover)
+            )
         }
     }
 }

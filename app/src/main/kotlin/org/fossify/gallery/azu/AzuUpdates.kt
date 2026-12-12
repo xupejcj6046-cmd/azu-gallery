@@ -26,6 +26,9 @@ import java.net.URL
  */
 object AzuUpdates {
     private const val LATEST_URL = "https://api.github.com/repos/xupejcj6046-cmd/azu-gallery/releases/latest"
+    /** 贊助（azu23，使用者指定先放 Ko-fi） */
+    private const val KOFI_URL = "https://ko-fi.com/azucatcom"
+    private const val ECPAY_URL = "https://p.ecpay.com.tw/12F3153"
     private const val RELEASES_PAGE = "https://github.com/xupejcj6046-cmd/azu-gallery/releases/latest"
     // azu11 以前是一天查一次：當天裝了舊版，新版發佈後要等到隔天才提示（2026-11-29 使用者回報）
     private const val CHECK_INTERVAL = 60L * 60 * 1000
@@ -49,6 +52,8 @@ object AzuUpdates {
         AzuAboutHooks.checkForUpdates = { activity -> checkNow(activity) }
         AzuAboutHooks.showWhatsNew = { activity -> showWhatsNew(activity, markSeen = false) }
         AzuAboutHooks.reportProblem = { activity -> AzuReport.show(activity) }
+        AzuAboutHooks.donateUrl = KOFI_URL
+        AzuAboutHooks.donateEcpayUrl = ECPAY_URL
     }
 
     fun isCheckEnabled(context: Context) = prefs(context).getBoolean(KEY_ENABLED, true)

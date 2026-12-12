@@ -48,9 +48,8 @@ object AzuBatchRename {
         val moving = rows.filter { it.changed && it.problem == null }
         if (moving.isEmpty()) return
         // 互換名字的兩張圖大小、修改時間一模一樣：縮圖鍵不會變，做完替這幾個換縮圖鍵（很少見，平常是空的）
-        val staleThumbs = if (isFolders) emptySet() else AzuRenamePlan.staleThumbs(rows) { path ->
-            File(path).let { if (it.exists()) it.length() to it.lastModified() else null }
-        }
+        // （在背景量，見最下面：5000 張在主執行緒量檔案會超過 5 秒，系統當成沒回應）
+        var staleThumbs: Set<String> = emptySet()
         val stamp = System.currentTimeMillis() % 1_000_000
         val tempNames = HashSet<String>()
         val steps = AzuRenamePlan.steps(rows) { index ->
@@ -64,7 +63,7 @@ object AzuBatchRename {
         val tracker = AzuRenamePlan.Tracker(rows, steps)
         // 紀錄（最愛、標籤、資料庫路徑、封面）全部排在同一條背景執行緒，照檔案搬的順序一步一步跟著搬
         val records = java.util.concurrent.Executors.newSingleThreadExecutor()
-        val mtimes = if (isFolders) emptyMap() else moving.associate { it.item.path to File(it.item.path).lastModified() }
+        var mtimes: Map<String, Long> = emptyMap()
         val app = activity.applicationContext
         val main = Handler(Looper.getMainLooper())
 
@@ -110,6 +109,7 @@ object AzuBatchRename {
                 // 只換真的改好的（失敗退回原名的不用換）
                 val done = tracker.finished.map { it.second }.filter { it in staleThumbs }
                 AzuThumbKeys.bump(app, done)
+                AzuRenamePause.end()
                 main.post { onDone() }
             }
             records.shutdown()
@@ -147,6 +147,7 @@ object AzuBatchRename {
 
         fun step(index: Int) {
             if (activity.isDestroyed) {
+                records.execute { AzuRenamePause.end() }
                 records.shutdown() // 畫面已經關掉：排好的紀錄照樣搬完，只是不用再通知畫面
                 return
             }
@@ -154,6 +155,7 @@ object AzuBatchRename {
                 finish(null)
                 return
             }
+            AzuRenamePause.beat()
             val (from, to) = steps[index]
             progressText.text = activity.getString(R.string.azu_brn_progress, (tracker.finished.size + 1).coerceAtMost(moving.size), moving.size)
             // 目標已經有東西了（預覽之後才出現的）：停手，不蓋掉別人的檔案
@@ -161,7 +163,7 @@ object AzuBatchRename {
                 finish(index)
                 return
             }
-            if (to in tempNames) journals[to] = org.fossify.commons.helpers.AzuRenameJournal.begin(from, to, finalOfTemp[to] ?: from)
+            if (to in tempNames) journals[to] = org.fossify.commons.helpers.AzuRenameJournal.begin(from, to, finalOfTemp[to] ?: from, swap = true)
             activity.renameFile(from, to, !isFolders) { success, _ ->
                 main.post {
                     if (!success) {
@@ -179,6 +181,16 @@ object AzuBatchRename {
             }
         }
 
-        step(0)
+        // 媒體庫變動的監聽先暫停（不然通知會塞爆），量好檔案再開始搬
+        AzuRenamePause.begin()
+        ensureBackgroundThread {
+            if (!isFolders) {
+                staleThumbs = AzuRenamePlan.staleThumbs(rows) { path ->
+                    File(path).let { if (it.exists()) it.length() to it.lastModified() else null }
+                }
+                mtimes = moving.associate { it.item.path to File(it.item.path).lastModified() }
+            }
+            main.post { step(0) }
+        }
     }
 }

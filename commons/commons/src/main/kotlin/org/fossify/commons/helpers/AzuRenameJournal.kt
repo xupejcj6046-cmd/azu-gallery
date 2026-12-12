@@ -21,7 +21,8 @@ import java.util.Locale
 object AzuRenameJournal {
     enum class Done { FINISHED, REVERTED, CLEANED, LEFT_ALONE }
 
-    class Action(val done: Done, val oldPath: String, val tempPath: String, val finalPath: String?)
+    /** [swap]：批次改名互換名字的暫時名那一步。最愛、標籤這些紀錄已經跟到暫時名了，App 要從 [tempPath] 搬（不是 [oldPath]） */
+    class Action(val done: Done, val oldPath: String, val tempPath: String, val finalPath: String?, val swap: Boolean = false)
 
     @Volatile
     private var dir: File? = null
@@ -39,12 +40,16 @@ object AzuRenameJournal {
     fun logFile(): File? = dir?.parentFile?.let { File(it, "azu_rename_recovery.log") }
 
     /** 改名前呼叫；回傳紀錄檔，改完（不管成功或已經改回去）交給 end() */
-    fun begin(oldPath: String, tempPath: String, newPath: String): File? {
+    /**
+     * [swap] = true：批次改名互換名字（1 → 暫時名、3 → 1、暫時名 → 3）。被砍掉時原名可能已經被另一張佔走，
+     * 這是正常的；新名字空著就把暫時名搬過去完成。
+     */
+    fun begin(oldPath: String, tempPath: String, newPath: String, swap: Boolean = false): File? {
         val d = dir ?: return null
         return try {
             d.mkdirs()
             val entry = File(d, "${session.take(8)}_${counter.incrementAndGet()}.txt")
-            entry.writeText("$session\n$oldPath\n$tempPath\n$newPath\n")
+            entry.writeText("$session\n$oldPath\n$tempPath\n$newPath\n" + if (swap) "$SWAP\n" else "")
             entry
         } catch (e: Exception) {
             null
@@ -74,13 +79,20 @@ object AzuRenameJournal {
                 return@forEach
             }
             if (lines[0] == currentSession) return@forEach   // 這次執行自己正在改的
-            val action = fixOne(File(lines[1]), File(lines[2]), File(lines[3]))
+            val flags = lines.drop(4).toSet()
+            val swap = SWAP in flags
+            // 一筆出錯（例如沒有權限）不能讓前面已經修好的結果一起不見：那筆當成留著，下次再試
+            val action = try {
+                fixOne(File(lines[1]), File(lines[2]), File(lines[3]), swap)
+            } catch (e: Exception) {
+                Action(Done.LEFT_ALONE, lines[1], lines[2], null, swap)
+            }
             if (action?.done == Done.LEFT_ALONE) {
-                // 留著下次再試；紀錄檔只記第一次（第 5 行做記號）
-                if (lines.size < 5 || lines[4] != "logged") {
+                // 留著下次再試；紀錄檔只記第一次（第 5 行起做記號，swap 記號也要留著）
+                if (LOGGED !in flags) {
                     toLog.add(action)
                     try {
-                        entry.writeText(lines.take(4).joinToString("") { "$it\n" } + "logged\n")
+                        entry.writeText(lines.take(4).joinToString("") { "$it\n" } + (if (swap) "$SWAP\n" else "") + "$LOGGED\n")
                     } catch (ignored: Exception) {
                     }
                 }
@@ -96,15 +108,22 @@ object AzuRenameJournal {
 
     private fun isEmptyPlaceholder(f: File) = (f.isFile && f.length() == 0L) || (f.isDirectory && f.list()?.isEmpty() == true)
 
-    private fun fixOne(old: File, temp: File, new: File): Action? {
+    private const val SWAP = "swap"
+    private const val LOGGED = "logged"
+
+    private fun fixOne(old: File, temp: File, new: File, swap: Boolean): Action? {
         if (!temp.exists()) return null
         if (old.exists()) {
-            if (isEmptyPlaceholder(temp) && temp.delete()) return Action(Done.CLEANED, old.path, temp.path, old.path)
-            return Action(Done.LEFT_ALONE, old.path, temp.path, null)
+            // 互換的暫時名上一定是使用者的照片（是搬過去的，不是我們建的空白佔位檔）：就算 0 位元組也絕不刪
+            // （azu23 實測：砍掉後重開，被當成空白暫時檔刪了 3 張，其中 2 張其實有內容）
+            if (!swap && isEmptyPlaceholder(temp) && temp.delete()) return Action(Done.CLEANED, old.path, temp.path, old.path, swap)
+            // 互換名字：原名被另一張佔走是正常的，新名字空著就完成（不會蓋掉任何檔）
+            if (swap && !new.exists() && temp.renameTo(new)) return Action(Done.FINISHED, old.path, temp.path, new.path, swap)
+            return Action(Done.LEFT_ALONE, old.path, temp.path, null, swap)
         }
-        if (!new.exists() && temp.renameTo(new)) return Action(Done.FINISHED, old.path, temp.path, new.path)
-        if (!old.exists() && temp.renameTo(old)) return Action(Done.REVERTED, old.path, temp.path, old.path)
-        return Action(Done.LEFT_ALONE, old.path, temp.path, null)
+        if (!new.exists() && temp.renameTo(new)) return Action(Done.FINISHED, old.path, temp.path, new.path, swap)
+        if (!old.exists() && temp.renameTo(old)) return Action(Done.REVERTED, old.path, temp.path, old.path, swap)
+        return Action(Done.LEFT_ALONE, old.path, temp.path, null, swap)
     }
 
     private fun writeLog(actions: List<Action>) {

@@ -212,7 +212,7 @@
     <string name="azu_book_password">This file is password-protected and cannot be opened for now</string>
     <string name="azu_recent_books">Recently read comics</string>
     <string name="azu_recent_books_progress">Page %1$d of %2$d</string>
-    <string name="azu_recent_books_hint">Tap to continue reading; long-press to remove from this list (the file is not deleted)</string>
+    <string name="azu_recent_books_hint">Tap to continue reading; long-press to change the cover or remove it from this list (the file is not deleted)</string>
     <string name="azu_recent_books_pick">Choose file</string>
     <string name="azu_recent_books_clear">Clear history</string>
     <string name="azu_recent_books_cleared">Reading history cleared</string>
@@ -343,4 +343,14 @@
     <string name="azu_brn_failed">Renamed %1$d, %2$d not renamed.\nStopped at renaming \"%3$s\" to \"%4$s\" (the card may have been removed, or permission is missing). Items already renamed stay renamed.</string>
     <string name="azu_brn_stuck">These are left with a temporary name; rename them back by hand (original name after ←):</string>
     <string name="azu_brn_need_access">Batch rename needs \"All files access\" for Azu Gallery (otherwise the system asks for every file).</string>
+    <!-- azu23：看本長按頁面、最近看過長按、關於頁贊助 -->
+    <string name="azu_page_actions_title">Page %1$d</string>
+    <string name="azu_page_share">Share this page</string>
+    <string name="azu_page_save">Save this page</string>
+    <string name="azu_page_saved">Saved to %1$s</string>
+    <string name="azu_page_save_failed">Couldn\'t save this page</string>
+    <string name="azu_cover_confirm">Use page %1$d as this book\'s cover?</string>
+    <string name="azu_cover_pick_title">Pick a page for the cover</string>
+    <string name="azu_recent_change_cover">Change cover</string>
+    <string name="azu_recent_remove">Remove from list</string>
 </resources>

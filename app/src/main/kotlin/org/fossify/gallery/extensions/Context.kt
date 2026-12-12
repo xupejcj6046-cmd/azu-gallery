@@ -551,11 +551,14 @@ fun Context.rescanFolderMediaSync(path: String) {
                 try {
                     mediaDB.insertAll(media)
 
-                    cached.forEach { thumbnailItem ->
-                        if (!newMedia.contains(thumbnailItem)) {
-                            val mediumPath = (thumbnailItem as? Medium)?.path
-                            if (mediumPath != null) {
-                                deleteDBPath(mediumPath)
+                    // Azu 相簿：開 App 的改名修復做完才刪（暫時檔名的紀錄要先搬到新名字），等不到這次就不刪
+                    org.fossify.gallery.azu.AzuRecoveryGate.renameRecovery.runWhenDone {
+                        cached.forEach { thumbnailItem ->
+                            if (!newMedia.contains(thumbnailItem)) {
+                                val mediumPath = (thumbnailItem as? Medium)?.path
+                                if (mediumPath != null) {
+                                    deleteDBPath(mediumPath)
+                                }
                             }
                         }
                     }
@@ -1007,11 +1010,15 @@ fun Context.getCachedMedia(
             val mediaToDelete = ArrayList<Medium>()
             // creating a new thread intentionally, do not reuse the common background thread
             Thread {
-                media.filter { !getDoesFilePathExist(it.path, OTGPath) }.forEach {
-                    if (it.path.startsWith(recycleBinPath)) {
-                        deleteDBPath(it.path)
-                    } else {
-                        mediaToDelete.add(it)
+                // Azu 相簿：開 App 時的改名修復還沒更新完資料庫前，暫時檔名看起來「不見了」，不能當成刪掉（會連最愛一起刪）
+                // 等不到修復做完就這次不清（下次開 App 再清），不能照樣刪
+                org.fossify.gallery.azu.AzuRecoveryGate.renameRecovery.runWhenDone {
+                    media.filter { !getDoesFilePathExist(it.path, OTGPath) }.forEach {
+                        if (it.path.startsWith(recycleBinPath)) {
+                            deleteDBPath(it.path)
+                        } else {
+                            mediaToDelete.add(it)
+                        }
                     }
                 }
 

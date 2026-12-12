@@ -210,7 +210,7 @@
     <string name="azu_book_password">這個檔案有密碼，目前打不開</string>
     <string name="azu_recent_books">最近看過的漫畫</string>
     <string name="azu_recent_books_progress">看到第 %1$d／%2$d 頁</string>
-    <string name="azu_recent_books_hint">點一下接著看；長按從清單移除（不會刪檔案）</string>
+    <string name="azu_recent_books_hint">點一下接著看；長按可以換封面或從清單移除（不會刪檔案）</string>
     <string name="azu_recent_books_pick">選擇檔案</string>
     <string name="azu_recent_books_clear">清除紀錄</string>
     <string name="azu_recent_books_cleared">已清除最近看過的紀錄</string>
@@ -341,4 +341,14 @@
     <string name="azu_brn_failed">改好 %1$d 個，還有 %2$d 個沒改。\n停在「%3$s」改成「%4$s」這一步（可能是記憶卡被拔掉、或沒有權限）。已經改好的不會改回去。</string>
     <string name="azu_brn_stuck">這些停在暫時的名字，請手動改回原名（← 右邊是原本的名字）：</string>
     <string name="azu_brn_need_access">批次改名需要阿梓相簿的「全部檔案存取權」（不然系統會一個一個問）。</string>
+    <!-- azu23：看本長按頁面、最近看過長按、關於頁贊助 -->
+    <string name="azu_page_actions_title">第 %1$d 頁</string>
+    <string name="azu_page_share">分享這頁</string>
+    <string name="azu_page_save">儲存這頁</string>
+    <string name="azu_page_saved">已存到 %1$s</string>
+    <string name="azu_page_save_failed">沒有存成功</string>
+    <string name="azu_cover_confirm">把第 %1$d 頁設為這本的封面？</string>
+    <string name="azu_cover_pick_title">選一頁當封面</string>
+    <string name="azu_recent_change_cover">換封面</string>
+    <string name="azu_recent_remove">從清單移除</string>
 </resources>

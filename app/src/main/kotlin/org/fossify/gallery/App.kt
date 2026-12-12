@@ -42,22 +42,33 @@ class App : FossifyApp() {
         // 紀錄裡有檔名，放在不會被系統雲端備份帶走的地方
         org.fossify.commons.helpers.AzuRenameJournal.init(noBackupFilesDir)
         org.fossify.commons.helpers.ensureBackgroundThread {
-            val actions = try {
-                org.fossify.commons.helpers.AzuRenameJournal.recover()
-            } catch (e: Exception) {
-                emptyList()
-            }
-            val rescan = ArrayList<String>()
-            actions.forEach { a ->
-                val finalPath = a.finalPath
-                if (a.done == org.fossify.commons.helpers.AzuRenameJournal.Done.FINISHED && finalPath != null) {
-                    // 原本要改成新名字：標籤、我的最愛、資料庫的路徑跟著換
-                    updateDBMediaPath(a.oldPath, finalPath)
-                    rescan.add(a.oldPath)
+            var recovered = false
+            try {
+                val actions = org.fossify.commons.helpers.AzuRenameJournal.recover()
+                val rescan = ArrayList<String>()
+                actions.forEach { a ->
+                    val finalPath = a.finalPath
+                    if (a.done == org.fossify.commons.helpers.AzuRenameJournal.Done.FINISHED && finalPath != null) {
+                        // 原本要改成新名字：標籤、我的最愛、資料庫的路徑跟著換。
+                        // 批次改名互換名字的那一步，紀錄已經跟到暫時名了（原名現在是另一張的紀錄），要從暫時名搬
+                        updateDBMediaPath(if (a.swap) a.tempPath else a.oldPath, finalPath)
+                        rescan.add(if (a.swap) a.tempPath else a.oldPath)
+                    } else if (a.swap && a.done == org.fossify.commons.helpers.AzuRenameJournal.Done.REVERTED) {
+                        // 互換名字只做了第一步就被砍：檔案改回原名，紀錄也從暫時名搬回來
+                        updateDBMediaPath(a.tempPath, a.oldPath)
+                        rescan.add(a.tempPath)
+                    }
+                    a.finalPath?.let { rescan.add(it) }
                 }
-                a.finalPath?.let { rescan.add(it) }
+                if (rescan.isNotEmpty()) android.media.MediaScannerConnection.scanFile(this, rescan.toTypedArray(), null, null)
+                recovered = true
+            } catch (e: Exception) {
+                android.util.Log.w("AzuRename", "rename recovery failed", e)
+            } finally {
+                // 資料庫路徑也跟上了，「檔案不見就刪紀錄」的清理才可以跑（見 AzuRecoveryGate）；修復出錯就這次都不清
+                if (recovered) org.fossify.gallery.azu.AzuRecoveryGate.renameRecovery.open()
+                else org.fossify.gallery.azu.AzuRecoveryGate.renameRecovery.fail()
             }
-            if (rescan.isNotEmpty()) android.media.MediaScannerConnection.scanFile(this, rescan.toTypedArray(), null, null)
         }
         Picasso.setSingletonInstance(Picasso.Builder(this).downloader(object : Downloader {
             override fun load(request: Request) = Response.Builder().build()
