@@ -28,6 +28,7 @@ fun azuFolderRenamed(context: Context, oldDir: String, newDir: String) {
     try {
         ComicReaderActivity.moveFolderPrefs(context, oldDir, newDir)
         AzuRecentBooks.moveFolder(context, oldDir, newDir)
+        AzuBookCovers.moveFolder(context, oldDir, newDir) // azu23：裡面壓縮檔的自訂封面
     } catch (ignored: Exception) {
     }
     // 這個資料夾自己的設定也接過去。原本改名之後這些全部掉回預設值，

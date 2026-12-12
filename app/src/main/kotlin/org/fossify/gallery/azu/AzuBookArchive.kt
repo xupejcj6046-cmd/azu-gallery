@@ -409,6 +409,130 @@ object AzuBookArchive {
         }
     }
 
+    // ---- azu23：封面只讀第一頁（不整本解開） ----
+
+    sealed class FirstPage {
+        class Found(val name: String, val bytes: ByteArray) : FirstPage()
+
+        /** 打得開，但裡面沒有圖片（例如備份檔、程式的 zip）：不是漫畫，不列出來 */
+        object NoImages : FirstPage()
+
+        /** 打不開、有密碼、太慢、第一頁太大：列出來但用書本圖示 */
+        object Failed : FirstPage()
+    }
+
+    /** 這些名字裡，照看本的順序排第一的那頁（不是圖片的、__MACOSX、點開頭的都跳過） */
+    fun firstPageName(names: Iterable<String>): String? = names.filter { isPageName(it) }.minWithOrNull(nameOrder)
+
+    private const val COVER_SCAN_BYTES = 200L * 1024 * 1024
+    private const val COVER_PAGE_BYTES = 30L * 1024 * 1024
+
+    private class TooSlow : Exception()
+
+    /**
+     * 讀出第一頁的內容（做封面用）。要在背景執行緒呼叫，原檔只讀不寫。
+     * - zip：讀目錄就知道有哪些檔，只解那一頁。
+     * - rar／7z：先把檔名掃一遍（固實壓縮的 7z 這一步要邊解邊跳），再從頭讀到那一頁；
+     *   超過 [deadlineNanos]（System.nanoTime）或掃過超過 [maxScanBytes] 就放棄。
+     */
+    fun firstPage(
+        file: File,
+        deadlineNanos: Long,
+        maxScanBytes: Long = COVER_SCAN_BYTES,
+        maxPageBytes: Long = COVER_PAGE_BYTES,
+    ): FirstPage = try {
+        when (magicKind(file)) {
+            Kind.ZIP -> firstPageFromZip(file, maxPageBytes)
+            Kind.RAR, Kind.SEVEN_ZIP -> firstPageWithLibarchive(file, deadlineNanos, maxScanBytes, maxPageBytes)
+            else -> FirstPage.Failed
+        }
+    } catch (e: Throwable) {
+        // 壞檔、有密碼、太慢，或這支手機載入不了 libarchive
+        FirstPage.Failed
+    }
+
+    private fun firstPageFromZip(file: File, maxPageBytes: Long): FirstPage = withZip(file) { zip ->
+        val entry = zip.entries().asSequence().filter { isPageEntry(it) }.minWithOrNull(entryOrder) ?: return@withZip FirstPage.NoImages
+        if (entry.size > maxPageBytes) return@withZip FirstPage.Failed
+        val out = java.io.ByteArrayOutputStream()
+        val buffer = ByteArray(64 * 1024)
+        zip.getInputStream(entry).use { stream ->
+            while (true) {
+                val n = stream.read(buffer)
+                if (n < 0) break
+                if (out.size() + n > maxPageBytes) return@withZip FirstPage.Failed
+                out.write(buffer, 0, n)
+            }
+        }
+        if (out.size() == 0) FirstPage.Failed else FirstPage.Found(entry.name, out.toByteArray())
+    }
+
+    private fun <T> withLibarchive(file: File, block: (Long) -> T): T {
+        val archive = Archive.readNew()
+        try {
+            Archive.setCharset(archive, "UTF-8".toByteArray())
+            Archive.readSupportFilterAll(archive)
+            Archive.readSupportFormatRar(archive)
+            Archive.readSupportFormatRar5(archive)
+            Archive.readSupportFormat7zip(archive)
+            Archive.readOpenFileName(archive, file.path.toByteArray(), 64 * 1024)
+            return block(archive)
+        } finally {
+            try {
+                Archive.free(archive)
+            } catch (ignored: Exception) {
+            }
+        }
+    }
+
+    private fun firstPageWithLibarchive(file: File, deadlineNanos: Long, maxScanBytes: Long, maxPageBytes: Long): FirstPage {
+        // 第一遍：只看檔名（跳過內容）
+        val names = ArrayList<String>()
+        var scanned = 0L
+        withLibarchive(file) { archive ->
+            while (names.size < MAX_PAGES) {
+                if (System.nanoTime() > deadlineNanos || scanned > maxScanBytes) throw TooSlow()
+                val entry = Archive.readNextHeader(archive)
+                if (entry == 0L) break
+                if (ArchiveEntry.filetype(entry) != ArchiveEntry.AE_IFREG) continue
+                val name = ArchiveEntry.pathnameUtf8(entry) ?: entryName(ArchiveEntry.pathname(entry))
+                if (!isPageName(name)) continue
+                if (ArchiveEntry.isEncrypted(entry)) throw PasswordException()
+                if (ArchiveEntry.sizeIsSet(entry)) scanned += ArchiveEntry.size(entry)
+                names.add(name)
+            }
+        }
+        val wanted = firstPageName(names) ?: return FirstPage.NoImages
+        // 第二遍：讀到那一頁為止
+        return withLibarchive(file) { archive ->
+            val buffer = ByteBuffer.allocateDirect(64 * 1024)
+            while (true) {
+                if (System.nanoTime() > deadlineNanos) throw TooSlow()
+                val entry = Archive.readNextHeader(archive)
+                if (entry == 0L) return@withLibarchive FirstPage.Failed
+                if (ArchiveEntry.filetype(entry) != ArchiveEntry.AE_IFREG) continue
+                val name = ArchiveEntry.pathnameUtf8(entry) ?: entryName(ArchiveEntry.pathname(entry))
+                if (name != wanted) continue
+                if (ArchiveEntry.sizeIsSet(entry) && ArchiveEntry.size(entry) > maxPageBytes) return@withLibarchive FirstPage.Failed
+                val out = java.io.ByteArrayOutputStream()
+                val bytes = ByteArray(64 * 1024)
+                while (true) {
+                    buffer.clear()
+                    Archive.readData(archive, buffer)
+                    val n = buffer.position()
+                    if (n == 0) break
+                    if (out.size() + n > maxPageBytes) return@withLibarchive FirstPage.Failed
+                    buffer.flip()
+                    buffer.get(bytes, 0, n)
+                    out.write(bytes, 0, n)
+                }
+                return@withLibarchive if (out.size() == 0) FirstPage.Failed else FirstPage.Found(name, out.toByteArray())
+            }
+            @Suppress("UNREACHABLE_CODE")
+            FirstPage.Failed
+        }
+    }
+
     private fun sizeOf(dir: File): Long = dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
 
     /**
