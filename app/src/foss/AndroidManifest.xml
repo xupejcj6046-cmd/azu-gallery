@@ -78,6 +78,12 @@
             </intent-filter>
         </activity-alias>
 
+        <!-- Azu 相簿：漫畫檔（手機裡的漫畫壓縮檔，azu23） -->
+        <activity
+            android:name="org.fossify.gallery.azu.AzuComicsActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize"
+            android:exported="false" />
+
         <!-- Azu 相簿：統計 -->
         <activity
             android:name="org.fossify.gallery.azu.AzuStatsActivity"

@@ -35,12 +35,16 @@ object AzuVirtualFolders {
     private const val PINNED_ONCE = "virtual_folders_pinned"
     private const val TAGS_PINNED_ONCE = "tags_folder_pinned"
 
-    fun isVirtual(path: String?) = path == RECENT_EDITS || path == ON_THIS_DAY || path == TAGS
+    /** azu23：漫畫檔（手機裡的漫畫壓縮檔）。點下去是開「漫畫檔」畫面，格子裡的檔案是每本的封面小圖（只用來算本數、當格子封面） */
+    const val COMICS = "azu_comics"
+
+    fun isVirtual(path: String?) = path == RECENT_EDITS || path == ON_THIS_DAY || path == TAGS || path == COMICS
 
     fun name(context: Context, path: String): String? = when (path) {
         RECENT_EDITS -> context.getString(R.string.azu_recent_edits)
         ON_THIS_DAY -> context.getString(R.string.azu_on_this_day)
         TAGS -> context.getString(R.string.azu_tags)
+        COMICS -> context.getString(R.string.azu_comics)
         else -> null
     }
 
@@ -70,6 +74,7 @@ object AzuVirtualFolders {
         RECENT_EDITS -> ArrayList(recentEdits(context).map { File(it.first) })
         ON_THIS_DAY -> if (showOnThisDay(context)) ArrayList(onThisDay(context).map { File(it) }) else ArrayList()
         TAGS -> ArrayList(AzuTags.taggedPaths(context).filter { visible(context, it) && File(it).isFile }.map { File(it) })
+        COMICS -> AzuComics.coverFiles(context)
         else -> ArrayList()
     }
 

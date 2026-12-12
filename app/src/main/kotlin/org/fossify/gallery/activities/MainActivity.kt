@@ -351,6 +351,12 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
         org.fossify.gallery.azu.AzuAi.startIndexing(this) // Azu 相簿：有打開 AI 看圖搜尋才會動
         org.fossify.gallery.azu.AzuOcr.startIndexing(this) // Azu 相簿：有打開「搜尋圖片上的字」才會動（新照片在這時補讀）
         org.fossify.gallery.azu.AzuTags.relinkInBackground(this) // Azu 相簿：別的 App 搬檔、改名後，標籤認回來（最多一分鐘一次）
+        // azu23：漫畫壓縮檔的封面在背景做（最多一分鐘一次），有新做好的就重新整理主畫面，「漫畫檔」格子的本數才會更新
+        if (!mIsThirdPartyIntent) {
+            org.fossify.gallery.azu.AzuComics.refreshInBackground(this) {
+                runOnUiThread { if (!isDestroyed && !isFinishing) refreshItems() }
+            }
+        }
         // Azu 相簿：更新後顯示這版改了什麼；每天查一次有沒有新版。
         // 「顯示全部」模式下這個畫面會馬上換成照片牆，改由 MediaActivity 負責跳出。
         if (!mIsThirdPartyIntent && !config.showAll) {
@@ -1192,6 +1198,11 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
             org.fossify.gallery.azu.AzuTags.showBrowseDialog(this)
             return
         }
+        // azu23：「漫畫檔」點下去開漫畫檔畫面（格子裡的小圖只是封面，不能拿去給別的 App 選）
+        if (path == AzuVirtualFolders.COMICS) {
+            if (!mIsThirdPartyIntent) startActivity(Intent(this, org.fossify.gallery.azu.AzuComicsActivity::class.java))
+            return
+        }
         handleLockedFolderOpening(path) { success ->
             if (success) {
                 Intent(this, MediaActivity::class.java).apply {
@@ -1418,6 +1429,7 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
         // Azu 相簿：最近編輯、去年今天（沒有照片時 getFilesFrom 是空的，就不會出現）
         foldersToScan.removeAll { AzuVirtualFolders.isVirtual(it) }
         foldersToScan.add(0, AzuVirtualFolders.TAGS)
+        if (!mIsThirdPartyIntent) foldersToScan.add(0, AzuVirtualFolders.COMICS) // azu23
         foldersToScan.add(0, AzuVirtualFolders.ON_THIS_DAY)
         foldersToScan.add(0, AzuVirtualFolders.RECENT_EDITS)
         if (config.showRecycleBinAtFolders) {

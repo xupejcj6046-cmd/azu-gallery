@@ -240,6 +240,32 @@ object AzuBookCovers {
         }
     }
 
+    /**
+     * 做不出封面的書（有密碼、壞檔、太慢）在「漫畫檔」格子裡也要算一本：每本一張書本圖示的小圖（不同書不同檔名）。
+     */
+    fun placeholder(context: Context, archive: File): File? = try {
+        val dir = cacheDir(context)
+        dir.mkdirs()
+        val out = File(dir, stampFor(archive) + ".icon.jpg")
+        if (!out.isFile) {
+            val drawable = androidx.core.content.ContextCompat.getDrawable(context, org.fossify.gallery.R.drawable.azu_ic_book)!!
+            val height = (WIDTH * 1.42f).toInt()
+            val bitmap = Bitmap.createBitmap(WIDTH, height, Bitmap.Config.ARGB_8888)
+            val canvas = android.graphics.Canvas(bitmap)
+            canvas.drawColor(0xFFE0E0E0.toInt())
+            val size = WIDTH / 2
+            drawable.setBounds((WIDTH - size) / 2, (height - size) / 2, (WIDTH + size) / 2, (height + size) / 2)
+            drawable.draw(canvas)
+            val temp = File(dir, out.name + ".tmp")
+            temp.outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, 85, it) }
+            bitmap.recycle()
+            temp.renameTo(out)
+        }
+        out.takeIf { it.isFile }
+    } catch (e: Exception) {
+        null
+    }
+
     private fun trim(context: Context) {
         try {
             val files = cacheDir(context).listFiles() ?: return

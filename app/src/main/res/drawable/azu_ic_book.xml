@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Azu 相簿：漫畫沒有封面時的書本圖示（自己畫的簡單形狀） -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FF8A8A8A"
+        android:pathData="M6,2h11a2,2 0,0 1,2 2v16a2,2 0,0 1,-2 2H6a2,2 0,0 1,-2 -2V4a2,2 0,0 1,2 -2zM6,4v16h1V4H6zM9,4v16h8V4H9zM10.5,7h5v1.5h-5zM10.5,10h5v1.5h-5z" />
+</vector>

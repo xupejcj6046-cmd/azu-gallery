@@ -460,15 +460,13 @@ class DirectoryAdapter(
             }
         } else {
             val paths = getSelectedPaths().filter { !activity.isAStorageRootFolder(it) && !config.isFolderProtected(it) } as ArrayList<String>
-            // Azu 相簿：一次改多個資料夾時，也把裡面照片的最愛、標籤、看本進度接到新路徑（跟改一個資料夾一樣）
-            val renamed = java.util.Collections.synchronizedList(ArrayList<Pair<String, String>>())
-            RenameItemsDialog(activity, paths, onRenamed = { oldPath, newPath -> renamed.add(oldPath to newPath) }) {
-                ensureBackgroundThread {
-                    renamed.toList().forEach { (oldPath, newPath) ->
-                        org.fossify.gallery.azu.azuFolderRenamed(activity.applicationContext, oldPath, newPath)
-                    }
-                    listener?.refreshItems()
-                }
+            // Azu 相簿 azu23：多選資料夾改名換成新的對話框（尋找取代、流水號、預覽、撞名擋下）；
+            // 每改好一個就把裡面照片的最愛、標籤、看本進度、自訂封面接到新路徑（AzuBatchRename → azuFolderRenamed）
+            if (paths.isEmpty()) return
+            val items = paths.map { org.fossify.gallery.azu.AzuRenamePlan.Item(it, true, java.io.File(it).lastModified(), 0L) }
+            org.fossify.gallery.azu.AzuBatchRenameDialog(activity, items, isFolders = true, onPattern = null) {
+                listener?.refreshItems()
+                finishActMode()
             }
         }
     }

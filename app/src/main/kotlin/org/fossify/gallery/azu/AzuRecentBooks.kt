@@ -7,8 +7,11 @@ import android.net.Uri
 import android.provider.DocumentsContract
 import android.view.Gravity
 import android.view.ViewGroup
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import com.bumptech.glide.Glide
+import com.bumptech.glide.signature.ObjectKey
 import org.fossify.commons.extensions.baseConfig
 import org.fossify.commons.extensions.getAlertDialogBuilder
 import org.fossify.commons.extensions.handleLockedFolderOpening
@@ -221,18 +224,33 @@ object AzuRecentBooks {
             setPadding(pad, dp(8), pad, 0)
         }
         var dialog: androidx.appcompat.app.AlertDialog? = null
+        val covers = ArrayList<Pair<Book, ImageView>>()
         books.forEach { book ->
             val progress = if (book.total > 0) {
                 activity.getString(R.string.azu_recent_books_progress, (book.page + 1).coerceAtMost(book.total), book.total)
             } else {
                 ""
             }
-            column.addView(MyTextView(activity).apply {
-                text = if (progress.isEmpty()) book.title else "${book.title}\n$progress"
-                textSize = 16f
-                minimumHeight = dp(56)
+            // azu23：每一列左邊放封面（自訂 → 主畫面設的 → 第一頁），還沒讀到時先放書本圖示
+            val cover = ImageView(activity).apply {
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                setImageResource(R.drawable.azu_ic_book)
+                contentDescription = null
+            }
+            covers.add(book to cover)
+            val row = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
+                minimumHeight = dp(72)
                 setPadding(0, dp(6), 0, dp(6))
+                isClickable = true
+                isFocusable = true
+                addView(cover, LinearLayout.LayoutParams(dp(48), dp(68)).apply { marginEnd = dp(14) })
+                addView(MyTextView(activity).apply {
+                    text = if (progress.isEmpty()) book.title else "${book.title}\n$progress"
+                    textSize = 16f
+                    gravity = Gravity.CENTER_VERTICAL
+                }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
                 setOnClickListener {
                     dialog?.dismiss()
                     open(activity, book)
@@ -243,7 +261,8 @@ object AzuRecentBooks {
                     activity.toast(R.string.azu_recent_books_removed)
                     true
                 }
-            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            }
+            column.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
         column.addView(MyTextView(activity).apply {
             text = activity.getString(R.string.azu_recent_books_hint)
@@ -260,8 +279,31 @@ object AzuRecentBooks {
             }
             .setNegativeButton(org.fossify.commons.R.string.cancel, null)
             .apply {
-                activity.setupDialogStuff(scroll, this, titleText = activity.getString(R.string.azu_recent_books)) { dialog = it }
+                activity.setupDialogStuff(scroll, this, titleText = activity.getString(R.string.azu_recent_books)) {
+                    dialog = it
+                    loadCovers(activity, covers) { dialog?.isShowing == true }
+                }
             }
+    }
+
+    /** 一本一本在背景找封面（壓縮檔第一次要讀一下），找到就換上去；對話框關掉就停 */
+    private fun loadCovers(activity: Activity, covers: List<Pair<Book, ImageView>>, isOpen: () -> Boolean) {
+        ensureBackgroundThread {
+            for ((book, view) in covers) {
+                if (activity.isDestroyed || activity.isFinishing || !isOpen()) break
+                val file = try {
+                    AzuBookCovers.coverFor(activity, book.kind, book.target)
+                } catch (e: Exception) {
+                    null
+                } ?: continue
+                activity.runOnUiThread {
+                    if (activity.isDestroyed || activity.isFinishing) return@runOnUiThread
+                    Glide.with(activity).load(file).signature(ObjectKey("${file.path}:${file.lastModified()}"))
+                        .override(view.layoutParams.width, view.layoutParams.height).centerCrop()
+                        .placeholder(R.drawable.azu_ic_book).error(R.drawable.azu_ic_book).into(view)
+                }
+            }
+        }
     }
 
     private fun open(activity: Activity, book: Book) {

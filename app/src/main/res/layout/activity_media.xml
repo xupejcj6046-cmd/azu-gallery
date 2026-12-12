@@ -55,10 +55,21 @@
             android:textSize="@dimen/bigger_text_size"
             android:visibility="gone" />
 
+        <!-- Azu 相簿 azu23：這個資料夾裡的漫畫壓縮檔（有才顯示），點了用看本打開 -->
+        <androidx.recyclerview.widget.RecyclerView
+            android:id="@+id/azu_comics_strip"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:clipToPadding="false"
+            android:paddingStart="@dimen/small_margin"
+            android:paddingEnd="@dimen/small_margin"
+            android:visibility="gone" />
+
         <androidx.swiperefreshlayout.widget.SwipeRefreshLayout
             android:id="@+id/media_refresh_layout"
             android:layout_width="match_parent"
-            android:layout_height="wrap_content">
+            android:layout_height="wrap_content"
+            android:layout_below="@+id/azu_comics_strip">
 
             <com.qtalk.recyclerviewfastscroller.RecyclerViewFastScroller
                 android:id="@+id/media_fastscroller"

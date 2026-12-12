@@ -316,7 +316,7 @@ class MediaFetcher(val context: Context) {
             FAVORITES -> favoritePaths.filter { (showHidden || !it.contains("/.")) && !AzuLock.inLockedFolder(it) { p -> config.isFolderProtected(p) } }
                 .map { File(it) }.toMutableList() as ArrayList<File>
             RECYCLE_BIN -> deletedMedia.map { File(it.path) }.toMutableList() as ArrayList<File>
-            AzuVirtualFolders.RECENT_EDITS, AzuVirtualFolders.ON_THIS_DAY, AzuVirtualFolders.TAGS -> AzuVirtualFolders.files(context, folder) // Azu 相簿
+            AzuVirtualFolders.RECENT_EDITS, AzuVirtualFolders.ON_THIS_DAY, AzuVirtualFolders.TAGS, AzuVirtualFolders.COMICS -> AzuVirtualFolders.files(context, folder) // Azu 相簿
             else -> File(folder).listFiles()?.toMutableList() ?: return media
         }
 

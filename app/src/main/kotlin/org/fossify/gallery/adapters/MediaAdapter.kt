@@ -341,7 +341,15 @@ class MediaAdapter(
                 }
             }
         } else {
-            RenameDialog(activity, getSelectedPaths(), true) {
+            // Azu 相簿 azu23：多選改名換成新的對話框（尋找取代、流水號、預覽、撞名擋下）；原本的「格式」改名從對話框裡還能切過去
+            val items = getSelectedItems().map { org.fossify.gallery.azu.AzuRenamePlan.Item(it.path, false, it.modified, it.taken) }
+            val paths = getSelectedPaths()
+            org.fossify.gallery.azu.AzuBatchRenameDialog(activity, items, isFolders = false, onPattern = {
+                RenameDialog(activity, paths, true) {
+                    listener?.refreshItems()
+                    finishActMode()
+                }
+            }) {
                 listener?.refreshItems()
                 finishActMode()
             }

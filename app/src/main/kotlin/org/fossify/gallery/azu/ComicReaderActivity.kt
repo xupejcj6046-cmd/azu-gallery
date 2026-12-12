@@ -56,6 +56,13 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
+import androidx.recyclerview.widget.GridLayoutManager
+import android.widget.FrameLayout
+import android.widget.TextView
+import android.graphics.Color
+import org.fossify.commons.extensions.getAlertDialogBuilder
+import org.fossify.commons.extensions.setupDialogStuff
+import org.fossify.commons.extensions.getProperPrimaryColor
 
 /**
  * Azu 相簿：看本模式。把一個資料夾當成一本書看。
@@ -83,6 +90,9 @@ class ComicReaderActivity : SimpleActivity() {
         private const val MENU_KEEP_SCREEN_ON = 2
         private const val MENU_PREV_BOOK = 3
         private const val MENU_NEXT_BOOK = 4
+        private const val MENU_OVERVIEW = 5
+        private const val MENU_SET_COVER = 6
+        private const val MENU_RESET_COVER = 7
         private const val MAX_SIBLINGS_CHECKED = 200
 
         private fun isPage(file: File) =
@@ -283,6 +293,7 @@ class ComicReaderActivity : SimpleActivity() {
         keepScreenOn = prefs.getBoolean("keep_screen_on", true)
         applyKeepScreenOn()
         binding.comicMore.setOnClickListener { showMoreMenu() }
+        binding.comicPageNumber.setOnClickListener { if (pages.size > 1) showOverview() } // azu23：點頁碼打開頁面總覽
         binding.comicNextBook.setOnClickListener { nextBook?.let { openBook(it) } }
         setupSeekBar()
         findSiblingBooks()
@@ -316,21 +327,31 @@ class ComicReaderActivity : SimpleActivity() {
     }
 
     /** 記到「最近看過的漫畫」（主畫面選單「打開漫畫檔」會列出來） */
-    private fun recordRecent() {
+    /** 這本書在「最近看過」和封面設定裡用的種類和位置；暫存區裡的書（沒有來源）回傳 null */
+    private fun bookTarget(): Pair<String, String>? {
         val archive = archivePath
         val uri = sourceUri
-        val (kind, target) = when {
+        return when {
             archive != null -> AzuRecentBooks.KIND_FILE to archive
             bookKey == folder -> AzuRecentBooks.KIND_FOLDER to folder
             uri != null -> AzuRecentBooks.KIND_URI to uri.toString()
-            else -> return
+            else -> null
         }
+    }
+
+    private fun recordRecent() {
+        val uri = sourceUri
+        val (kind, target) = bookTarget() ?: return
         val book = AzuRecentBooks.Book(kind, target, bookTitle, currentPage, pages.size, System.currentTimeMillis())
         val appContext = applicationContext
+        val firstPage = pages.firstOrNull()
+        val archive = archivePath?.let { File(it) }
         ensureBackgroundThread {
             // 只能透過網址讀的：要有「之後還能讀」的權限才記，不然清單裡點了也打不開
             if (kind == AzuRecentBooks.KIND_URI && !AzuRecentBooks.hasPersistedRead(appContext, uri!!)) return@ensureBackgroundThread
             AzuRecentBooks.record(appContext, book)
+            // azu23：壓縮檔順便用已經解好的第一頁做自動封面（從選檔畫面開的書只有這個機會）
+            if (kind != AzuRecentBooks.KIND_FOLDER && firstPage != null) AzuBookCovers.rememberFromPage(appContext, target, archive, firstPage)
         }
     }
 
@@ -624,6 +645,12 @@ class ComicReaderActivity : SimpleActivity() {
             menu.add(0, MENU_KEEP_SCREEN_ON, 1, R.string.azu_comic_keep_screen_on).setCheckable(true).isChecked = keepScreenOn
             prevBook?.let { menu.add(0, MENU_PREV_BOOK, 2, getString(R.string.azu_comic_prev_book, bookName(it))) }
             nextBook?.let { menu.add(0, MENU_NEXT_BOOK, 3, getString(R.string.azu_comic_next_book, bookName(it))) }
+            // azu23：頁面總覽、自訂封面
+            if (pages.size > 1) menu.add(0, MENU_OVERVIEW, 4, R.string.azu_comic_overview)
+            bookTarget()?.let { (kind, target) ->
+                menu.add(0, MENU_SET_COVER, 5, R.string.azu_comic_set_cover)
+                if (AzuBookCovers.hasCustom(this@ComicReaderActivity, kind, target)) menu.add(0, MENU_RESET_COVER, 6, R.string.azu_comic_reset_cover)
+            }
             setOnMenuItemClickListener { item ->
                 when (item.itemId) {
                     MENU_VOLUME_KEYS -> {
@@ -639,10 +666,99 @@ class ComicReaderActivity : SimpleActivity() {
 
                     MENU_PREV_BOOK -> prevBook?.let { openBook(it) }
                     MENU_NEXT_BOOK -> nextBook?.let { openBook(it) }
+                    MENU_OVERVIEW -> showOverview()
+                    MENU_SET_COVER -> setCurrentPageAsCover()
+                    MENU_RESET_COVER -> resetCover()
                 }
                 true
             }
             show()
+        }
+    }
+
+    // ---- azu23：頁面總覽、自訂封面 ----
+
+    /** 頁面總覽：直放 3 欄、橫放 5 欄的縮圖，現在這頁有框，點一下跳過去。縮圖只放記憶體（Glide），不另外存檔 */
+    private fun showOverview() {
+        if (pages.isEmpty()) return
+        val density = resources.displayMetrics.density
+        val landscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        val span = if (landscape) 5 else 3
+        val gap = (6 * density).roundToInt()
+        val cellWidth = ((resources.displayMetrics.widthPixels * 0.9f) / span).roundToInt()
+        val cellHeight = (cellWidth * 1.45f).roundToInt()
+        val primary = getProperPrimaryColor()
+        var dialog: androidx.appcompat.app.AlertDialog? = null
+        val list = RecyclerView(this).apply {
+            layoutManager = GridLayoutManager(this@ComicReaderActivity, span)
+            setPadding(gap, gap, gap, gap)
+            clipToPadding = false
+        }
+        list.adapter = object : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
+            override fun getItemCount() = pages.size
+
+            override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
+                val cell = FrameLayout(parent.context).apply {
+                    layoutParams = RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, cellHeight)
+                    setPadding(gap / 2, gap / 2, gap / 2, gap / 2)
+                    addView(ImageView(parent.context).apply { scaleType = ImageView.ScaleType.CENTER_CROP }, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+                    addView(TextView(parent.context).apply {
+                        setTextColor(Color.WHITE)
+                        textSize = 12f
+                        setShadowLayer(4f, 0f, 0f, Color.BLACK)
+                        setPadding(gap, gap / 2, gap, gap / 2)
+                    }, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.END))
+                }
+                return object : RecyclerView.ViewHolder(cell) {}
+            }
+
+            override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
+                val cell = holder.itemView as FrameLayout
+                val image = cell.getChildAt(0) as ImageView
+                val label = cell.getChildAt(1) as TextView
+                label.text = (position + 1).toString()
+                cell.background = if (position == currentPage) {
+                    android.graphics.drawable.GradientDrawable().apply { setStroke((3 * density).roundToInt(), primary) }
+                } else {
+                    null
+                }
+                Glide.with(image).load(pages[position]).override(cellWidth, cellHeight).centerCrop().into(image)
+                cell.contentDescription = getString(R.string.azu_page_number, position + 1, pages.size)
+                cell.setOnClickListener {
+                    dialog?.dismiss()
+                    jumpToPage(position)
+                }
+            }
+        }
+        (list.layoutManager as GridLayoutManager).scrollToPositionWithOffset(currentPage, cellHeight)
+        getAlertDialogBuilder()
+            .setNegativeButton(org.fossify.commons.R.string.cancel, null)
+            .apply {
+                setupDialogStuff(list, this, titleText = getString(R.string.azu_comic_overview)) { dialog = it }
+            }
+    }
+
+    /** 把現在這頁設成這本的封面（資料夾：跟主畫面「更換封面」同一份設定；壓縮檔：縮成小圖存起來） */
+    private fun setCurrentPageAsCover() {
+        val (kind, target) = bookTarget() ?: return
+        val page = pages.getOrNull(currentPage) ?: return
+        val appContext = applicationContext
+        ensureBackgroundThread {
+            val ok = try {
+                AzuBookCovers.setCustom(appContext, kind, target, page)
+            } catch (e: Exception) {
+                false
+            }
+            runOnUiThread { toast(if (ok) R.string.azu_comic_cover_set else R.string.azu_comic_cover_failed) }
+        }
+    }
+
+    private fun resetCover() {
+        val (kind, target) = bookTarget() ?: return
+        val appContext = applicationContext
+        ensureBackgroundThread {
+            AzuBookCovers.clearCustom(appContext, kind, target)
+            runOnUiThread { toast(R.string.azu_comic_cover_reset) }
         }
     }
 
