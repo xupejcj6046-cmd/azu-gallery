@@ -168,4 +168,27 @@ object AzuRenamePlan {
         }
         return first + direct + viaTemp
     }
+
+    /**
+     * 照 [steps] 一步一步改名時記帳：哪些已經改到最後的名字、哪些還停在暫時名字。
+     * [stepDone] 回傳這一步實際搬的 (舊, 新)：最愛、標籤、資料庫路徑要照這個順序一步一步跟著搬，
+     * 互換名字（1→暫時→3、3→1）時才不會先搬過去又被搬回來。
+     */
+    class Tracker(rows: List<Row>, private val steps: List<Pair<String, String>>) {
+        private val originalOfFinal = rows.filter { it.changed && it.problem == null }.associate { key(it.newPath) to it.item.path }
+        private val tempOrigin = LinkedHashMap<String, String>()
+        val finished = ArrayList<Pair<String, String>>()
+
+        fun stepDone(index: Int): Pair<String, String> {
+            val (from, to) = steps[index]
+            val original = tempOrigin.remove(from) ?: from
+            if (originalOfFinal[key(to)] == original) finished.add(original to to) else tempOrigin[to] = original
+            return from to to
+        }
+
+        /** 停在暫時名字的：暫時名字 → 原本的名字 */
+        fun stuck(): Map<String, String> = tempOrigin
+
+        fun originalOf(path: String) = tempOrigin[path] ?: path
+    }
 }

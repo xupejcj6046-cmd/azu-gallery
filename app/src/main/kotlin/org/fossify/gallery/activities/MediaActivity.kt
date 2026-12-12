@@ -907,17 +907,22 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
         }
     }
 
+    /** Azu 相簿 azu23：照片格子一律排在漫畫封面橫列下面（這裡重設版面參數時，xml 裡的 layout_below 會被蓋掉） */
+    private fun azuBelowStrip(width: Int, height: Int) = RelativeLayout.LayoutParams(width, height).apply {
+        addRule(RelativeLayout.BELOW, R.id.azu_comics_strip)
+    }
+
     private fun setupGridLayoutManager() {
         val layoutManager = binding.mediaGrid.layoutManager as MyGridLayoutManager
         if (config.scrollHorizontally) {
             layoutManager.orientation = RecyclerView.HORIZONTAL
-            binding.mediaRefreshLayout.layoutParams = RelativeLayout.LayoutParams(
+            binding.mediaRefreshLayout.layoutParams = azuBelowStrip(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
         } else {
             layoutManager.orientation = RecyclerView.VERTICAL
-            binding.mediaRefreshLayout.layoutParams = RelativeLayout.LayoutParams(
+            binding.mediaRefreshLayout.layoutParams = azuBelowStrip(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             )
@@ -942,7 +947,7 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
         val layoutManager = binding.mediaGrid.layoutManager as MyGridLayoutManager
         layoutManager.spanCount = 1
         layoutManager.orientation = RecyclerView.VERTICAL
-        binding.mediaRefreshLayout.layoutParams = RelativeLayout.LayoutParams(
+        binding.mediaRefreshLayout.layoutParams = azuBelowStrip(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT
         )

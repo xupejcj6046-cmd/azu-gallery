@@ -192,4 +192,47 @@ class AzuRenamePlanTest {
         assertEquals("照片_0001.jpg", rows.first { it.oldName == "IMG_00001.jpg" }.newName)
         assertTrue("5000 筆算了 $ms ms", ms < 2000)
     }
+
+    /** azu23 實測抓到：互換名字時，最愛、標籤等紀錄要照檔案實際搬的每一步（舊名→暫時名→新名）依序搬，不能各自直接從舊名搬到新名 */
+    @Test
+    fun recordsFollowEveryStepInSwap() {
+        val rows = plan(listOf(file("/d/1.jpg"), file("/d/2.jpg"), file("/d/3.jpg")), Options(numbering = true, pattern = "#", descending = true))
+        val steps = AzuRenamePlan.steps(rows) { "tmp$it.jpg" }
+        val tracker = AzuRenamePlan.Tracker(rows, steps)
+        val favorites = hashSetOf("/d/1.jpg")
+        steps.indices.forEach { i ->
+            val (from, to) = tracker.stepDone(i)
+            if (favorites.remove(from)) favorites.add(to)
+        }
+        assertEquals(setOf("/d/3.jpg"), favorites)
+        assertEquals(setOf("/d/1.jpg" to "/d/3.jpg", "/d/3.jpg" to "/d/1.jpg"), tracker.finished.toSet())
+        assertTrue(tracker.stuck().isEmpty())
+    }
+
+    @Test
+    fun stoppedHalfwayListsTempNames() {
+        val rows = plan(listOf(file("/d/1.jpg"), file("/d/3.jpg")), Options(numbering = true, pattern = "#", descending = true))
+        val steps = AzuRenamePlan.steps(rows) { "tmp$it.jpg" }
+        val tracker = AzuRenamePlan.Tracker(rows, steps)
+        tracker.stepDone(0) // 只做完第一步（搬到暫時名字）就停了
+        assertTrue(tracker.finished.isEmpty())
+        assertEquals(mapOf(steps[0].second to steps[0].first), tracker.stuck())
+        assertEquals(steps[0].first, tracker.originalOf(steps[0].second))
+    }
+
+    /** 5000 個檔案：預覽要算得快（每改一個字都會重算），也不能變成 O(n²) */
+    @Test
+    fun fiveThousandFilesPlanQuickly() {
+        val items = (1..5000).map { file("/d/IMG_%05d.jpg".format(it), modified = it.toLong()) }
+        val existing = items.mapTo(HashSet()) { it.path }
+        val options = Options(find = "IMG", replace = "P", numbering = true, pattern = "*_####", order = Order.MODIFIED, descending = true)
+        plan(items, options, existing) // 先暖機
+        val start = System.nanoTime()
+        val rows = plan(items, options, existing)
+        val steps = AzuRenamePlan.steps(rows) { "tmp$it.jpg" }
+        val ms = (System.nanoTime() - start) / 1_000_000
+        assertTrue(AzuRenamePlan.canRun(rows))
+        assertEquals(5000, steps.size)
+        assertTrue("5000 個算了 $ms ms", ms < 1000)
+    }
 }
