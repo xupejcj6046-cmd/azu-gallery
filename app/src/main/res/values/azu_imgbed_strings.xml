@@ -19,9 +19,12 @@
     <string name="azu_imgbed_wifi_only">Upload on Wi-Fi only</string>
     <string name="azu_imgbed_list">Upload history</string>
 
-    <string name="azu_imgbed_key_desc">Create an upload key (starts with azk_) under \"My files\" on azu-cat.com and paste it here.\n\nThe key is stored encrypted on this phone and is not included in backups or phone transfers. After saving, only the first 8 characters are shown; the full key cannot be viewed or copied again.\n\nIf the key leaks, revoke it under \"My files\" on azu-cat.com and create a new one.</string>
+    <string name="azu_imgbed_key_desc">Open azu-cat.com in this phone\'s browser, go to \"My files\", create an upload key, tap \"Copy\" on the \"For Azu Gallery\" line, and paste it here. Pasting the whole \"Bearer azk_…\" line also works.\n\nThe key is stored encrypted on this phone and is not included in backups or phone transfers. After saving, only the first 8 characters are shown; the full key cannot be viewed or copied again.\n\nIf the key leaks, revoke it under \"My files\" on azu-cat.com and create a new one.</string>
     <string name="azu_imgbed_key_hint">Key starting with azk_</string>
-    <string name="azu_imgbed_key_bad_format">Wrong format: it must be azk_ followed by 40 letters or digits</string>
+    <string name="azu_imgbed_key_bad_format">Paste the key that starts with azk_: on azu-cat.com \"My files\", tap \"Copy\" on the \"For Azu Gallery\" line</string>
+    <string name="azu_imgbed_key_empty">No key pasted yet</string>
+    <string name="azu_imgbed_key_bad_length">Incomplete key: azk_ must be followed by 40 characters, found %d. Copy the whole key again on azu-cat.com</string>
+    <string name="azu_imgbed_key_bad_char">The key contains other characters (only letters and digits are allowed). Copy the whole key again on azu-cat.com</string>
     <string name="azu_imgbed_key_checking">Checking the key with the image host…</string>
     <string name="azu_imgbed_key_bad">The key is wrong or revoked. Create a new one under \"My files\" on azu-cat.com</string>
     <string name="azu_imgbed_key_banned">This account is banned and cannot upload</string>

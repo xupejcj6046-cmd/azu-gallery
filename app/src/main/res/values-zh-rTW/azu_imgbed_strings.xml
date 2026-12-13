@@ -19,9 +19,12 @@
     <string name="azu_imgbed_wifi_only">只用 Wi-Fi 上傳</string>
     <string name="azu_imgbed_list">上傳紀錄</string>
 
-    <string name="azu_imgbed_key_desc">到 azu-cat.com 的「我的檔案」產生一把上傳金鑰（azk_ 開頭），貼在這裡。\n\n金鑰加密存在這支手機，不會被備份或換機帶走；存好後只顯示前 8 碼，不能再看到或複製完整金鑰。\n\n如果金鑰外流，到 azu-cat.com 的「我的檔案」作廢再產生一把。</string>
+    <string name="azu_imgbed_key_desc">用這支手機的瀏覽器打開 azu-cat.com →「我的檔案」→ 產生上傳金鑰，按「給阿梓相簿」那行的「複製」，回來貼在這裡。整行「Bearer azk_…」貼進來也可以。\n\n金鑰加密存在這支手機，不會被備份或換機帶走；存好後只顯示前 8 碼，不能再看到或複製完整金鑰。\n\n如果金鑰外流，到 azu-cat.com 的「我的檔案」作廢再產生一把。</string>
     <string name="azu_imgbed_key_hint">azk_ 開頭的金鑰</string>
-    <string name="azu_imgbed_key_bad_format">格式不對：要是 azk_ 開頭，後面 40 個英文字母或數字</string>
+    <string name="azu_imgbed_key_bad_format">請貼 azk_ 開頭的金鑰：到 azu-cat.com「我的檔案」，按「給阿梓相簿」那行的「複製」</string>
+    <string name="azu_imgbed_key_empty">還沒貼上金鑰</string>
+    <string name="azu_imgbed_key_bad_length">金鑰不完整：azk_ 後面要有 40 個字，現在是 %d 個。請回 azu-cat.com 按「複製」整把重貼</string>
+    <string name="azu_imgbed_key_bad_char">金鑰裡混進了其他字（只能是英文字母和數字）。請回 azu-cat.com 按「複製」整把重貼</string>
     <string name="azu_imgbed_key_checking">正在跟圖床確認金鑰…</string>
     <string name="azu_imgbed_key_bad">金鑰不對或已作廢，請到 azu-cat.com 的「我的檔案」重新產生</string>
     <string name="azu_imgbed_key_banned">這個帳號被停權，不能上傳</string>

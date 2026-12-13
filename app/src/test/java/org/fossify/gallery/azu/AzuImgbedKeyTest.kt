@@ -71,6 +71,68 @@ class AzuImgbedKeyTest {
     }
 
     @Test
+    fun 網站複製的Bearer整行貼進來_自動去掉() {
+        val k = fakeKey()
+        listOf(
+            "Bearer $k",
+            "bearer $k",
+            "BEARER   $k",
+            "Bearer\t$k",
+            "Bearer\n$k\n",
+            "  Bearer $k  ",
+            "Bearer$k",
+            "Authorization: Bearer $k",
+            "authorization：Bearer $k",
+        ).forEach { assertEquals(it, k, AzuImgbedKey.normalize(it)) }
+    }
+
+    @Test
+    fun 引號_換行_零寬字元_折行空白都去掉() {
+        val k = fakeKey()
+        listOf(
+            "\"$k\"",
+            "'$k'",
+            "“$k”",
+            "「$k」",
+            "`$k`",
+            "\"Bearer $k\"",
+            "Bearer \"$k\"",
+            "﻿$k​",
+            "\r\n$k\r\n",
+            k.substring(0, 20) + "\n" + k.substring(20),
+            k.substring(0, 10) + " " + k.substring(10),
+        ).forEach {
+            val n = AzuImgbedKey.normalize(it)
+            assertEquals(it, k, n)
+            assertTrue(it, AzuImgbedKey.isValidFormat(n))
+        }
+    }
+
+    @Test
+    fun 不是金鑰的字不會被硬湊成金鑰() {
+        // 只去掉開頭的 Bearer：中間或後面的 Bearer、不是 azk_ 的東西都保留，讓格式檢查擋下
+        assertFalse(AzuImgbedKey.isValidFormat(AzuImgbedKey.normalize("Bearerx azk_" + "A".repeat(40))))
+        assertFalse(AzuImgbedKey.isValidFormat(AzuImgbedKey.normalize("https://azu-cat.com/me")))
+        assertFalse(AzuImgbedKey.isValidFormat(AzuImgbedKey.normalize("azk_AbCd…")))
+        assertEquals("", AzuImgbedKey.normalize("   \n "))
+        assertEquals("", AzuImgbedKey.normalize("Bearer "))
+    }
+
+    @Test
+    fun 格式錯在哪_給具體原因() {
+        assertNull(AzuImgbedKey.problem(fakeKey()))
+        assertEquals(AzuImgbedKey.Problem.EMPTY, AzuImgbedKey.problem(""))
+        assertEquals(AzuImgbedKey.Problem.NO_PREFIX, AzuImgbedKey.problem("https://azu-cat.com/me"))
+        assertEquals(AzuImgbedKey.Problem.NO_PREFIX, AzuImgbedKey.problem("AZK_" + "A".repeat(40)))
+        assertEquals(AzuImgbedKey.Problem.WRONG_LENGTH, AzuImgbedKey.problem("azk_AbCd"))
+        assertEquals(4, AzuImgbedKey.bodyLength("azk_AbCd"))
+        assertEquals(AzuImgbedKey.Problem.WRONG_LENGTH, AzuImgbedKey.problem("azk_" + "A".repeat(41)))
+        assertEquals(41, AzuImgbedKey.bodyLength("azk_" + "A".repeat(41)))
+        assertEquals(AzuImgbedKey.Problem.BAD_CHAR, AzuImgbedKey.problem("azk_AbCd…"))
+        assertEquals(AzuImgbedKey.Problem.BAD_CHAR, AzuImgbedKey.problem("azk_" + "A".repeat(39) + "-"))
+    }
+
+    @Test
     fun 存了讀回一樣_密文檔裡找不到明文() {
         val key = fakeKey()
         val store = AzuImgbedKey.Store(File(dir, "azu_imgbed"), JvmSealer())

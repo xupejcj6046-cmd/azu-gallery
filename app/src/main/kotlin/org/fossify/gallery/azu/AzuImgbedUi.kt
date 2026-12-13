@@ -201,8 +201,16 @@ object AzuImgbedSettings {
                 }
                 dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener { button ->
                     val key = AzuImgbedKey.normalize(input.text.toString())
-                    if (!AzuImgbedKey.isValidFormat(key)) {
-                        say(activity.getString(R.string.azu_imgbed_key_bad_format))
+                    val problem = AzuImgbedKey.problem(key)
+                    if (problem != null) {
+                        say(
+                            when (problem) {
+                                AzuImgbedKey.Problem.EMPTY -> activity.getString(R.string.azu_imgbed_key_empty)
+                                AzuImgbedKey.Problem.NO_PREFIX -> activity.getString(R.string.azu_imgbed_key_bad_format)
+                                AzuImgbedKey.Problem.BAD_CHAR -> activity.getString(R.string.azu_imgbed_key_bad_char)
+                                AzuImgbedKey.Problem.WRONG_LENGTH -> activity.getString(R.string.azu_imgbed_key_bad_length, AzuImgbedKey.bodyLength(key))
+                            }
+                        )
                         return@setOnClickListener
                     }
                     button.isEnabled = false

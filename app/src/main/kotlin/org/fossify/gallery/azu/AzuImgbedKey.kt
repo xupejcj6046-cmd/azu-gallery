@@ -29,10 +29,40 @@ object AzuImgbedKey {
     private const val ALIAS = "azu_imgbed_v1"
     private val MAGIC = byteArrayOf('A'.code.toByte(), 'Z'.code.toByte(), 'K'.code.toByte(), '1'.code.toByte())
 
-    /** 貼上的字去掉前後空白；格式要是 azk_ 加 40 個英數字 */
-    fun normalize(input: String): String = input.trim()
+    private val INVISIBLE = Regex("[\\u200B-\\u200D\\u2060\\uFEFF]")
+    private val QUOTES = "\"'`“”‘’「」『』"
+    private val AUTH_HEADER = Regex("(?i)^authorization\\s*[:：]\\s*")
+    private val BEARER = Regex("(?i)^bearer(\\s+|(?=azk_)|$)")
+    private val SPACES = Regex("\\s+")
+
+    /**
+     * 整理貼上的字（2026-12-13 使用者實測：網站唯一的複製按鈕給的是「Bearer azk_…」，貼進來一定格式錯）：
+     * 去掉前後空白、換行、看不見的零寬字元、包住的引號，開頭的「Authorization:」「Bearer 」（不分大小寫），
+     * 最後去掉中間所有空白（金鑰本身沒有空白，複製時被折行才會混進來）。格式要是 azk_ 加 40 個英數字。
+     */
+    fun normalize(input: String): String {
+        var s = INVISIBLE.replace(input, "").trim().trim { it in QUOTES }.trim()
+        s = AUTH_HEADER.replace(s, "")
+        s = BEARER.replace(s, "")
+        s = s.trim().trim { it in QUOTES }
+        return SPACES.replace(s, "")
+    }
 
     fun isValidFormat(key: String) = FORMAT.matches(key)
+
+    /** 格式哪裡不對，好給具體的錯誤訊息；null＝格式對 */
+    enum class Problem { EMPTY, NO_PREFIX, WRONG_LENGTH, BAD_CHAR }
+
+    fun problem(key: String): Problem? = when {
+        FORMAT.matches(key) -> null
+        key.isEmpty() -> Problem.EMPTY
+        !key.startsWith(PREFIX) -> Problem.NO_PREFIX
+        !key.substring(PREFIX.length).all { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' } -> Problem.BAD_CHAR
+        else -> Problem.WRONG_LENGTH
+    }
+
+    /** azk_ 後面有幾個字（錯誤訊息用） */
+    fun bodyLength(key: String) = if (key.startsWith(PREFIX)) key.length - PREFIX.length else key.length
 
     /** 加密、解密的方法（手機上用 Keystore；電腦上的測試換成一般的 AES） */
     interface Sealer {
