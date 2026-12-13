@@ -44,6 +44,17 @@ object AzuReport {
     private const val CRASH_FILE = "azu_last_crash.txt"
     private const val MAX_CRASH_CHARS = 6000
 
+    private val MASK_KEY = Regex("(?i)azk_[A-Za-z0-9]*")
+    private val MASK_BEARER = Regex("(?i)\\b(Bearer)\\s+\\S+")
+    private val MASK_AUTH_LINE = Regex("(?im)^.*Authorization\\s*[:=].*$")
+
+    /**
+     * azu24：圖床金鑰不能出現在閃退紀錄和回報裡。存檔前和送出前都過一次：
+     * azk_ 開頭的字串、Bearer 後面的值、有 Authorization: 的那一行，一律換成 ***（就算以後哪裡不小心印了也送不出去）。
+     */
+    internal fun mask(text: String): String =
+        text.replace(MASK_AUTH_LINE, "***").replace(MASK_BEARER, "$1 ***").replace(MASK_KEY, "***")
+
     /** App 啟動時呼叫：之後閃退會先把錯誤訊息存下來，再照系統原本的方式處理 */
     fun installCrashRecorder(context: Context) {
         val appContext = context.applicationContext
@@ -53,7 +64,7 @@ object AzuReport {
                 val time = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
                 val text = "$time  ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})  thread=${thread.name}\n" +
                     Log.getStackTraceString(error).take(MAX_CRASH_CHARS)
-                File(appContext.filesDir, CRASH_FILE).writeText(text)
+                File(appContext.filesDir, CRASH_FILE).writeText(mask(text)) // azu24：存檔前先遮掉金鑰
             } catch (ignored: Throwable) {
             }
             if (previous != null) previous.uncaughtException(thread, error) else android.os.Process.killProcess(android.os.Process.myPid())
@@ -189,7 +200,7 @@ object AzuReport {
      */
     fun show(activity: Activity, heading: String = activity.getString(R.string.azu_report_template)) {
         if (activity.isFinishing || activity.isDestroyed) return
-        val report = heading + "\n\n" + deviceInfo(activity)
+        val report = mask(heading + "\n\n" + deviceInfo(activity))
         val padding = (20 * activity.resources.displayMetrics.density).toInt()
         val input = EditText(activity).apply {
             setText(report)
@@ -214,7 +225,7 @@ object AzuReport {
             .setNeutralButton(R.string.azu_report_copy) { _, _ ->
                 try {
                     val clipboard = activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                    clipboard.setPrimaryClip(ClipData.newPlainText("Azu", input.text.toString()))
+                    clipboard.setPrimaryClip(ClipData.newPlainText("Azu", mask(input.text.toString())))
                     activity.toast(R.string.azu_report_copied)
                 } catch (e: Exception) {
                     activity.toast(org.fossify.commons.R.string.unknown_error_occurred)
@@ -254,7 +265,7 @@ object AzuReport {
     }
 
     private fun openForm(activity: Activity, text: String) {
-        val body = "App: Azu 相簿 ${BuildConfig.VERSION_NAME}\n" + text.trim()
+        val body = mask("App: Azu 相簿 ${BuildConfig.VERSION_NAME}\n" + text.trim())
         val (url, truncated) = formUrl(body)
         try {
             activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
@@ -277,7 +288,7 @@ object AzuReport {
         try {
             val send = Intent(Intent.ACTION_SEND).setType("text/plain")
                 .putExtra(Intent.EXTRA_SUBJECT, activity.getString(R.string.azu_report_subject, BuildConfig.VERSION_NAME))
-                .putExtra(Intent.EXTRA_TEXT, text)
+                .putExtra(Intent.EXTRA_TEXT, mask(text))
             activity.startActivity(Intent.createChooser(send, activity.getString(R.string.azu_report_send)))
         } catch (e: Exception) {
             activity.toast(org.fossify.commons.R.string.unknown_error_occurred)
