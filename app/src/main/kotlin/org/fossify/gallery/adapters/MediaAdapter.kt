@@ -211,6 +211,7 @@ class MediaAdapter(
             findItem(R.id.cab_set_as).isVisible = isOneItemSelected
             findItem(R.id.cab_resize).isVisible = canResize(selectedItems)
             findItem(R.id.cab_azu_tags).isVisible = !isInRecycleBin // Azu 相簿
+            findItem(R.id.cab_azu_imgbed).isVisible = !isInRecycleBin && !isAGetIntent && org.fossify.gallery.azu.AzuImgbedAdd.isAvailable(activity) // Azu 相簿 azu24
             findItem(R.id.cab_azu_collage).isVisible = !isInRecycleBin && selectedItems.count { it.isImage() } in 2..AzuCollageActivity.MAX_IMAGES // Azu 相簿
             findItem(R.id.cab_confirm_selection).isVisible = isAGetIntent && allowMultiplePicks && selectedKeys.isNotEmpty()
             findItem(R.id.cab_restore_recycle_bin_files).isVisible = selectedPaths.all { it.startsWith(activity.recycleBinPath) }
@@ -253,6 +254,10 @@ class MediaAdapter(
             R.id.cab_set_as -> setAs()
             R.id.cab_resize -> resize()
             R.id.cab_azu_tags -> org.fossify.gallery.azu.AzuTags.showEditDialog(activity, getSelectedPaths()) { finishActMode() } // Azu 相簿
+            R.id.cab_azu_imgbed -> { // Azu 相簿 azu24：上傳到圖床（批次）
+                org.fossify.gallery.azu.AzuImgbedAdd.start(activity, getSelectedPaths(), single = false)
+                finishActMode()
+            }
             R.id.cab_azu_collage -> { // Azu 相簿：拼圖
                 AzuCollageActivity.start(activity, getSelectedItems().filter { it.isImage() }.map { it.path })
                 finishActMode()

@@ -94,6 +94,13 @@
         android:showAsAction="never"
         android:title="@string/azu_tags"
         app:showAsAction="never" />
+    <!-- Azu 相簿 azu24：上傳到圖床（設定裡開了才顯示） -->
+    <item
+        android:id="@+id/cab_azu_imgbed"
+        android:showAsAction="never"
+        android:title="@string/azu_imgbed_upload"
+        android:visible="false"
+        app:showAsAction="never" />
     <item
         android:id="@+id/cab_resize"
         android:showAsAction="never"

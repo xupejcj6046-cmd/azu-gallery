@@ -220,6 +220,8 @@ dependencies {
     implementation(libs.androidx.lifecycle.runtime)
     implementation(libs.androidx.constraintlayout)
     implementation(libs.androidx.documentfile)
+    // Azu 相簿 azu24：圖床上傳排隊（一次傳一個、有網路才跑、App 被關掉或重開機後接著傳）
+    implementation(libs.androidx.work.runtime)
     implementation(libs.androidx.media3.exoplayer)
     implementation(libs.sanselan)
     implementation(libs.androidphotofilters)

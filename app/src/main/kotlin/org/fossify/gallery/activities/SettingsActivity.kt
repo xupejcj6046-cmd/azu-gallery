@@ -112,6 +112,7 @@ class SettingsActivity : SimpleActivity() {
         setupShowRecycleBinLast()
         setupEmptyRecycleBin()
         setupAzuBinDays()
+        setupAzuImgbed()
         setupAzuAiSearch()
         setupAzuOcrSearch()
         setupAzuClearOriginals()
@@ -136,6 +137,7 @@ class SettingsActivity : SimpleActivity() {
             binding.settingsFileOperationsLabel,
             binding.settingsBottomActionsLabel,
             binding.settingsRecycleBinLabel,
+            binding.azuSettingsImgbedLabel,
             binding.settingsMigratingLabel
         ).forEach {
             it.setTextColor(getProperPrimaryColor())
@@ -375,6 +377,20 @@ class SettingsActivity : SimpleActivity() {
                 binding.azuSettingsBinDays.text = azuBinDaysText(it)
             }
         }
+    }
+
+    // Azu 相簿 azu24：圖床上傳（azu-cat.com）。金鑰的對話框、測試、存放在 AzuImgbedSettings
+    private fun setupAzuImgbed() {
+        org.fossify.gallery.azu.AzuImgbedSettings.bind(
+            this,
+            enabled = binding.azuSettingsImgbedEnabled, enabledHolder = binding.azuSettingsImgbedEnabledHolder,
+            options = binding.azuSettingsImgbedOptions,
+            keyValue = binding.azuSettingsImgbedKey, keyHolder = binding.azuSettingsImgbedKeyHolder,
+            holdValue = binding.azuSettingsImgbedHold, holdHolder = binding.azuSettingsImgbedHoldHolder,
+            copyValue = binding.azuSettingsImgbedCopy, copyHolder = binding.azuSettingsImgbedCopyHolder,
+            wifi = binding.azuSettingsImgbedWifi, wifiHolder = binding.azuSettingsImgbedWifiHolder,
+            listHolder = binding.azuSettingsImgbedListHolder,
+        )
     }
 
     // Azu 相簿：有新版時提示（對話框勾了「不再提示」之後可以在這裡打開）

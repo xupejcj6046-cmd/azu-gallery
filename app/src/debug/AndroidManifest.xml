@@ -1,9 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 只在 debug 版：讀字測速畫面（量手機上每張要多久），正式版沒有 -->
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <application>
+<!-- 只在 debug 版：讀字測速畫面（量手機上每張要多久）、圖床上傳的測試設定（假伺服器、本機圖床），正式版都沒有 -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <!-- azu24：只有 debug 版放行連到本機測試伺服器（10.0.2.2、localhost）的 http -->
+    <application
+        android:networkSecurityConfig="@xml/network_security_config"
+        tools:ignore="UnusedAttribute">
         <activity
             android:name="org.fossify.gallery.azu.AzuOcrBenchActivity"
             android:exported="true" />
+        <!-- azu24：用 adb 設定測試用的圖床網址和假金鑰（見 tools/fake-imgbed/README.md） -->
+        <activity
+            android:name="org.fossify.gallery.azu.AzuImgbedDebugActivity"
+            android:exported="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
     </application>
 </manifest>

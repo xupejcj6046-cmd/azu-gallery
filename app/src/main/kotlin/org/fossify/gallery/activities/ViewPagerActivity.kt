@@ -334,6 +334,9 @@ class ViewPagerActivity : BaseViewerActivity(), ViewPager.OnPageChangeListener, 
                 // Azu 相簿：下排已經有標籤鈕就不用在「⋮」裡再放一次
                 findItem(R.id.menu_azu_tags).isVisible = !currentMedium.getIsInRecycleBin() &&
                     visibleBottomActions and org.fossify.gallery.helpers.BOTTOM_ACTION_AZU_TAGS == 0
+                // Azu 相簿 azu24：上傳到圖床（設定裡開了才有；回收桶裡的不傳）
+                findItem(R.id.menu_azu_imgbed).isVisible = org.fossify.gallery.azu.AzuImgbedAdd.isAvailable(this@ViewPagerActivity) &&
+                    !currentMedium.getIsInRecycleBin()
                 // Azu 相簿：動態相片多一顆「播放」。還沒查過的先不顯示，背景查完再更新一次
                 val motionPath = currentMedium.path
                 val isMotion = org.fossify.gallery.azu.AzuMotionPhoto.known(motionPath)
@@ -409,6 +412,7 @@ class ViewPagerActivity : BaseViewerActivity(), ViewPager.OnPageChangeListener, 
                 R.id.menu_azu_revert -> azuRevertOriginal()
                 R.id.menu_azu_motion -> azuPlayMotionPhoto() // Azu 相簿
                 R.id.menu_azu_tags -> org.fossify.gallery.azu.AzuTags.showEditDialog(this, listOf(getCurrentPath())) // Azu 相簿
+                R.id.menu_azu_imgbed -> org.fossify.gallery.azu.AzuImgbedAdd.start(this, listOf(getCurrentPath()), single = true) // Azu 相簿 azu24
                 else -> return@setOnMenuItemClickListener false
             }
             return@setOnMenuItemClickListener true

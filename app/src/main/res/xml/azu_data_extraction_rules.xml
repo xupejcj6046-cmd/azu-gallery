@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Azu 相簿 azu24：Android 12 以上的雲端備份和換機搬資料規則。
+  圖床的金鑰（加密檔）、上傳紀錄（有刪除連結）、WorkManager 的排程資料庫都不備份、不搬；其他照原本一樣。
+  （Keystore 裡的鑰匙本來就不會被備份，就算加密檔被帶走也解不開。）
+-->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="root" path="no_backup/azu_imgbed" />
+        <exclude domain="root" path="no_backup/azu_imgbed.db" />
+        <exclude domain="root" path="no_backup/azu_imgbed.db-journal" />
+        <exclude domain="root" path="no_backup/androidx.work.workdb" />
+        <exclude domain="database" path="androidx.work.workdb" />
+        <exclude domain="sharedpref" path="azu_imgbed_debug.xml" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="root" path="no_backup/azu_imgbed" />
+        <exclude domain="root" path="no_backup/azu_imgbed.db" />
+        <exclude domain="root" path="no_backup/azu_imgbed.db-journal" />
+        <exclude domain="root" path="no_backup/androidx.work.workdb" />
+        <exclude domain="database" path="androidx.work.workdb" />
+        <exclude domain="sharedpref" path="azu_imgbed_debug.xml" />
+    </device-transfer>
+</data-extraction-rules>

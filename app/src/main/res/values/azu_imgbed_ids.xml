@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- azu24：上傳清單每一列縮圖目前載入的是哪個檔 -->
+    <item name="azu_imgbed_thumb_path" type="id" />
+</resources>

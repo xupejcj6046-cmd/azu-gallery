@@ -351,6 +351,7 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
         org.fossify.gallery.azu.AzuAi.startIndexing(this) // Azu 相簿：有打開 AI 看圖搜尋才會動
         org.fossify.gallery.azu.AzuOcr.startIndexing(this) // Azu 相簿：有打開「搜尋圖片上的字」才會動（新照片在這時補讀）
         org.fossify.gallery.azu.AzuTags.relinkInBackground(this) // Azu 相簿：別的 App 搬檔、改名後，標籤認回來（最多一分鐘一次）
+        org.fossify.gallery.azu.AzuImgbed.kickAsync(this) // Azu 相簿 azu24：圖床上傳排隊還有沒傳完的就接著傳（強制停止後要靠這裡）
         // azu23：漫畫壓縮檔的封面在背景做（最多一分鐘一次），有新做好的就重新整理主畫面，「漫畫檔」格子的本數才會更新
         if (!mIsThirdPartyIntent) {
             org.fossify.gallery.azu.AzuComics.refreshInBackground(this) {

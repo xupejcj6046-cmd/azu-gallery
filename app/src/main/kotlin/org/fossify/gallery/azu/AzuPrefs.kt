@@ -38,4 +38,41 @@ object AzuPrefs {
     fun setBinDays(context: Context, days: Int) {
         prefs(context).edit().putInt(BIN_DAYS, days).apply()
     }
+
+    // ---- azu24：圖床上傳（azu-cat.com）。金鑰不放這裡（這個檔會被備份），放在 AzuImgbedKey ----
+    private const val IMGBED_ENABLED = "imgbed_enabled"
+    private const val IMGBED_HOLD = "imgbed_hold"
+    private const val IMGBED_COPY_BBCODE = "imgbed_copy_bbcode"
+    private const val IMGBED_WIFI_ONLY = "imgbed_wifi_only"
+
+    /** 啟用圖床上傳（預設關：沒開的話上傳選單不出現，App 不會連圖床） */
+    fun imgbedEnabled(context: Context) = prefs(context).getBoolean(IMGBED_ENABLED, false)
+
+    fun setImgbedEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(IMGBED_ENABLED, enabled).apply()
+    }
+
+    /** 保存時間（圖床的代號：1d、7d、30d、90d、365d、keep），預設永久 */
+    fun imgbedHold(context: Context): String {
+        val v = prefs(context).getString(IMGBED_HOLD, AzuImgbedPolicy.HOLD_DEFAULT)
+        return if (v in AzuImgbedPolicy.HOLDS) v!! else AzuImgbedPolicy.HOLD_DEFAULT
+    }
+
+    fun setImgbedHold(context: Context, hold: String) {
+        if (hold in AzuImgbedPolicy.HOLDS) prefs(context).edit().putString(IMGBED_HOLD, hold).apply()
+    }
+
+    /** 傳完複製巴哈語法（預設關＝複製圖片網址；影片一律複製檔案頁網址） */
+    fun imgbedCopyBbcode(context: Context) = prefs(context).getBoolean(IMGBED_COPY_BBCODE, false)
+
+    fun setImgbedCopyBbcode(context: Context, bbcode: Boolean) {
+        prefs(context).edit().putBoolean(IMGBED_COPY_BBCODE, bbcode).apply()
+    }
+
+    /** 只用 Wi-Fi 上傳（預設關：什麼網路都傳，影片在手機網路下先問） */
+    fun imgbedWifiOnly(context: Context) = prefs(context).getBoolean(IMGBED_WIFI_ONLY, false)
+
+    fun setImgbedWifiOnly(context: Context, wifiOnly: Boolean) {
+        prefs(context).edit().putBoolean(IMGBED_WIFI_ONLY, wifiOnly).apply()
+    }
 }

@@ -26,9 +26,13 @@
         android:name="android.permission.MANAGE_MEDIA"
         tools:ignore="ProtectedPermissions" />
 
-    <uses-permission
-        android:name="android.permission.ACCESS_NETWORK_STATE"
-        tools:node="remove" />
+    <!--
+      Azu 相簿 azu24：圖床上傳排隊要知道「有沒有網路、是不是 Wi-Fi」（WorkManager 的網路條件），所以不再拿掉這個權限。
+      前景服務只在真的在傳檔的時候開（通知「上傳中 3／20」），類型是 dataSync（Android 14 起必須宣告）。
+    -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
 
     <uses-permission
         android:name="android.permission.CAMERA"
@@ -46,6 +50,8 @@
     <application
         android:name="org.fossify.gallery.App"
         android:allowBackup="true"
+        android:dataExtractionRules="@xml/azu_data_extraction_rules"
+        android:fullBackupContent="@xml/azu_backup_rules"
         android:appCategory="image"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_launcher_name"
@@ -346,6 +352,23 @@
             android:name=".jobs.NewPhotoFetcher"
             android:exported="true"
             android:permission="android.permission.BIND_JOB_SERVICE" />
+
+        <!-- Azu 相簿 azu24：圖床上傳清單 -->
+        <activity
+            android:name=".azu.AzuImgbedActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize"
+            android:exported="false" />
+
+        <!-- Azu 相簿 azu24：上傳通知上的按鈕（暫停、複製網址、複製全部、改成 30 天），只收自己 App 發的 -->
+        <receiver
+            android:name=".azu.AzuImgbedReceiver"
+            android:exported="false" />
+
+        <!-- Azu 相簿 azu24：WorkManager 的前景服務宣告 dataSync 類型（傳檔時才開） -->
+        <service
+            android:name="androidx.work.impl.foreground.SystemForegroundService"
+            android:foregroundServiceType="dataSync"
+            tools:node="merge" />
 
         <!-- Azu 相簿：用圖片上的字搜尋，App 關著時只在充電中讀字（BIND_JOB_SERVICE 是系統規定排程要掛的，不是 App 要的權限） -->
         <service

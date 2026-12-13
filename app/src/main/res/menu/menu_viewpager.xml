@@ -60,6 +60,12 @@
         android:id="@+id/menu_azu_tags"
         android:title="@string/azu_tags"
         app:showAsAction="never" />
+    <!-- Azu 相簿 azu24：上傳到圖床（設定裡開了才顯示） -->
+    <item
+        android:id="@+id/menu_azu_imgbed"
+        android:title="@string/azu_imgbed_upload"
+        android:visible="false"
+        app:showAsAction="never" />
     <!-- Azu 相簿：動態相片（照片裡附的那一小段影片） -->
     <item
         android:id="@+id/menu_azu_motion"

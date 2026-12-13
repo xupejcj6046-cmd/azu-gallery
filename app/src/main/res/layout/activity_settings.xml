@@ -1210,6 +1210,150 @@
                 android:id="@+id/settings_recycle_bin_divider"
                 layout="@layout/divider" />
 
+            <!-- Azu 相簿 azu24：圖床上傳（azu-cat.com），預設關；沒開的話下面幾項不顯示 -->
+            <TextView
+                android:id="@+id/azu_settings_imgbed_label"
+                style="@style/SettingsSectionLabelStyle"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/azu_imgbed_section" />
+
+            <!-- 啟用圖床上傳 -->
+            <RelativeLayout
+                android:id="@+id/azu_settings_imgbed_enabled_holder"
+                style="@style/SettingsHolderSwitchStyle"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content">
+
+                <org.fossify.commons.views.MyMaterialSwitch
+                    android:id="@+id/azu_settings_imgbed_enabled"
+                    style="@style/SettingsSwitchStyle"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="@string/azu_imgbed_enable" />
+
+            </RelativeLayout>
+
+            <LinearLayout
+                android:id="@+id/azu_settings_imgbed_options"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical">
+
+            <!-- 上傳金鑰（只顯示前 8 碼） -->
+            <RelativeLayout
+                android:id="@+id/azu_settings_imgbed_key_holder"
+                style="@style/SettingsHolderTextViewStyle"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content">
+
+                <org.fossify.commons.views.MyTextView
+                    android:id="@+id/azu_settings_imgbed_key_label"
+                    style="@style/SettingsTextLabelStyle"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="@string/azu_imgbed_key" />
+
+                <org.fossify.commons.views.MyTextView
+                    android:id="@+id/azu_settings_imgbed_key"
+                    style="@style/SettingsTextValueStyle"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_below="@+id/azu_settings_imgbed_key_label" />
+
+            </RelativeLayout>
+
+            <!-- 保存時間 -->
+            <RelativeLayout
+                android:id="@+id/azu_settings_imgbed_hold_holder"
+                style="@style/SettingsHolderTextViewStyle"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content">
+
+                <org.fossify.commons.views.MyTextView
+                    android:id="@+id/azu_settings_imgbed_hold_label"
+                    style="@style/SettingsTextLabelStyle"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="@string/azu_imgbed_hold" />
+
+                <org.fossify.commons.views.MyTextView
+                    android:id="@+id/azu_settings_imgbed_hold"
+                    style="@style/SettingsTextValueStyle"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_below="@+id/azu_settings_imgbed_hold_label" />
+
+            </RelativeLayout>
+
+            <!-- 傳完複製 -->
+            <RelativeLayout
+                android:id="@+id/azu_settings_imgbed_copy_holder"
+                style="@style/SettingsHolderTextViewStyle"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content">
+
+                <org.fossify.commons.views.MyTextView
+                    android:id="@+id/azu_settings_imgbed_copy_label"
+                    style="@style/SettingsTextLabelStyle"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="@string/azu_imgbed_copy" />
+
+                <org.fossify.commons.views.MyTextView
+                    android:id="@+id/azu_settings_imgbed_copy"
+                    style="@style/SettingsTextValueStyle"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_below="@+id/azu_settings_imgbed_copy_label" />
+
+            </RelativeLayout>
+
+            <!-- 只用 Wi-Fi 上傳 -->
+            <RelativeLayout
+                android:id="@+id/azu_settings_imgbed_wifi_holder"
+                style="@style/SettingsHolderSwitchStyle"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content">
+
+                <org.fossify.commons.views.MyMaterialSwitch
+                    android:id="@+id/azu_settings_imgbed_wifi"
+                    style="@style/SettingsSwitchStyle"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="@string/azu_imgbed_wifi_only" />
+
+            </RelativeLayout>
+
+            <!-- 上傳紀錄 -->
+            <RelativeLayout
+                android:id="@+id/azu_settings_imgbed_list_holder"
+                style="@style/SettingsHolderTextViewStyle"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content">
+
+                <org.fossify.commons.views.MyTextView
+                    android:id="@+id/azu_settings_imgbed_list_label"
+                    style="@style/SettingsTextLabelStyle"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="@string/azu_imgbed_list" />
+
+                <org.fossify.commons.views.MyTextView
+                    android:id="@+id/azu_settings_imgbed_list"
+                    style="@style/SettingsTextValueStyle"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_below="@+id/azu_settings_imgbed_list_label" />
+
+            </RelativeLayout>
+
+            </LinearLayout>
+
+            <include
+                android:id="@+id/azu_settings_imgbed_divider"
+                layout="@layout/divider" />
+
             <TextView
                 android:id="@+id/settings_migrating_label"
                 style="@style/SettingsSectionLabelStyle"

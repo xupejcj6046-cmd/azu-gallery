@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Azu 相簿 azu24：Android 11 以下的雲端備份規則。
+  圖床的金鑰（加密檔）、上傳紀錄（有刪除連結）、WorkManager 的排程資料庫都放在 no_backup，本來就不會被備份；
+  這裡再明寫排除一次，多一層保險。其他照原本一樣備份。
+-->
+<full-backup-content>
+    <exclude domain="root" path="no_backup/azu_imgbed" />
+    <exclude domain="root" path="no_backup/azu_imgbed.db" />
+    <exclude domain="root" path="no_backup/azu_imgbed.db-journal" />
+    <exclude domain="root" path="no_backup/androidx.work.workdb" />
+    <exclude domain="database" path="androidx.work.workdb" />
+    <exclude domain="sharedpref" path="azu_imgbed_debug.xml" />
+</full-backup-content>
