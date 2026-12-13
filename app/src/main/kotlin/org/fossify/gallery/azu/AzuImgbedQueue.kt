@@ -168,6 +168,9 @@ class AzuImgbedQueue private constructor(context: Context) :
         val ids = ArrayList<Long>(items.size)
         db.beginTransaction()
         try {
+            // 批次編號用加入的時間；同一毫秒加兩批的話往後推，不然兩批會被當成同一批（審查抓到）
+            val lastBatch = db.rawQuery("SELECT MAX(batch) FROM items", null).use { c -> if (c.moveToFirst() && !c.isNull(0)) c.getLong(0) else 0L }
+            val batch = maxOf(now, lastBatch + 1)
             for (n in items) {
                 ids += db.insertOrThrow("items", null, ContentValues().apply {
                     put("path", n.path)
@@ -180,7 +183,7 @@ class AzuImgbedQueue private constructor(context: Context) :
                     put("state", WAITING)
                     put("auto_copy", if (autoCopy) 1 else 0)
                     put("wifi", if (n.wifi) 1 else 0)
-                    put("batch", now)
+                    put("batch", batch)
                     put("added", now)
                 })
             }
@@ -247,8 +250,15 @@ class AzuImgbedQueue private constructor(context: Context) :
 
     fun clearDone() = writableDatabase.delete("items", "state=?", arrayOf(DONE.toString()))
 
-    /** 「全部取消」：還沒傳的（等待、暫停、失敗、待確認）從清單拿掉，傳好的留著 */
-    fun cancelPending() = writableDatabase.delete("items", "state IN ($WAITING,$PAUSED,$FAILED,$UNKNOWN)", null)
+    /**
+     * 「全部取消」：還沒傳的（等待、暫停、失敗、待確認）從清單拿掉，傳好的留著。
+     * 正在傳、還沒整個送出去的也拿掉（審查抓到：原本它斷線後會變回「等待」，下次打開相簿又被傳上去）；
+     * 已經整個送出去的留著，等伺服器的結果（可能已經存好，要留網址和刪除連結）。
+     */
+    fun cancelPending() = inTx { db ->
+        db.delete("items", "state IN ($WAITING,$PAUSED,$FAILED,$UNKNOWN)", null)
+        db.delete("items", "state=$UPLOADING AND sent_all=0", null)
+    }
 
     /** 長期名額滿了：剩下還沒傳的改成 30 天 */
     fun shortenPending(hold: String) = writableDatabase.execSQL("UPDATE items SET hold=? WHERE state IN ($WAITING,$PAUSED)", arrayOf(hold))

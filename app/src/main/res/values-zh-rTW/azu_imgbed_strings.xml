@@ -69,6 +69,7 @@
     <string name="azu_imgbed_r_missing">檔案不見了</string>
     <string name="azu_imgbed_r_permission">沒有讀取權限</string>
     <string name="azu_imgbed_r_network">網路一直失敗（自動重試了 5 次）</string>
+    <string name="azu_imgbed_r_background">在背景傳太久被系統停掉好幾次（檔案太大或網路太慢），請打開相簿再按重試</string>
     <string name="azu_imgbed_r_redirect">伺服器回應不對（轉址），沒有跟過去</string>
     <string name="azu_imgbed_r_blocked">這個檔被站方下架過，不能再傳</string>
     <string name="azu_imgbed_r_forbidden">伺服器拒收</string>
@@ -130,5 +131,6 @@
     <string name="azu_imgbed_notif_done_batch">這批傳完了：成功 %1$d 個、沒傳成 %2$d 個</string>
     <string name="azu_imgbed_notif_copy_all">複製全部</string>
     <string name="azu_imgbed_copied_url">已複製網址</string>
+    <string name="azu_imgbed_copied_bbcode">已複製巴哈語法</string>
     <string name="azu_imgbed_copied_all">已複製 %d 個網址</string>
 </resources>

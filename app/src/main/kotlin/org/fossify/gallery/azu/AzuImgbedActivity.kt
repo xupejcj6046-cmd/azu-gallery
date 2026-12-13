@@ -265,7 +265,7 @@ class AzuImgbedActivity : SimpleActivity() {
             AzuImgbedQueue.DONE -> {
                 val link = if (item.isVideo) item.page ?: item.url else item.url
                 link?.let { list += getString(R.string.azu_imgbed_copy_url_action) to { AzuImgbed.copy(this, it, getString(R.string.azu_imgbed_copied_url)) } }
-                item.bbcode?.let { list += getString(R.string.azu_imgbed_copy_bbcode_action) to { AzuImgbed.copy(this, it, getString(R.string.azu_imgbed_copied_url)) } }
+                item.bbcode?.let { list += getString(R.string.azu_imgbed_copy_bbcode_action) to { AzuImgbed.copy(this, it, getString(R.string.azu_imgbed_copied_bbcode)) } }
             }
 
             AzuImgbedQueue.UNKNOWN -> {

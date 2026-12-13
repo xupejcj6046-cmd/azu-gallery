@@ -56,6 +56,7 @@ object AzuImgbedText {
         "missing" -> context.getString(R.string.azu_imgbed_r_missing)
         "permission" -> context.getString(R.string.azu_imgbed_r_permission)
         "network" -> context.getString(R.string.azu_imgbed_r_network)
+        "background" -> context.getString(R.string.azu_imgbed_r_background)
         "redirect" -> context.getString(R.string.azu_imgbed_r_redirect)
         "blocked" -> context.getString(R.string.azu_imgbed_r_blocked)
         "forbidden" -> context.getString(R.string.azu_imgbed_r_forbidden)

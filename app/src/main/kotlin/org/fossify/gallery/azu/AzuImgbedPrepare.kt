@@ -130,8 +130,9 @@ object AzuImgbedPrepare {
                 Format.GIF -> AzuImgbedClean.containsAny(file, XMP_GPS, ignoreCase = false)
                 Format.WEBM -> AzuImgbedClean.containsAny(file, WEBM_GPS, ignoreCase = true)
                 Format.AVIF, Format.MP4 -> {
-                    // 用 AzuLocationStrip 看：它是照副檔名選讀法，所以複本名字要對；這裡只讀，不用複製
-                    strippable(file, format) == null
+                    // 用 AzuLocationStrip 看：它是照副檔名選讀法，所以複本名字要對；這裡只讀，不用複製。
+                    // XMP 裡寫的位置（剪輯軟體存的 uuid 區塊）AzuLocationStrip 不處理：看到就不傳（沒位置時會直接送原檔）
+                    strippable(file, format) == null || AzuImgbedClean.containsAny(file, XMP_GPS, ignoreCase = false)
                 }
             }
         } catch (e: IOException) {

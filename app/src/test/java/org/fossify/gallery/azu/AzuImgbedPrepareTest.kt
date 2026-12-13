@@ -437,6 +437,17 @@ class AzuImgbedPrepareTest {
     }
 
     @Test
+    fun MP4的XMP寫了位置_沒有xyz也不傳() {
+        // 審查抓到：©xyz 是空的（AzuLocationStrip 找到 0 處）時原本直接送原檔，沒看 XMP 裡的 GPSLatitude
+        val xmp = box("uuid", ByteArray(16) + "<x:xmpmeta><exif:GPSLatitude>25,1.98N</exif:GPSLatitude></x:xmpmeta>".toByteArray())
+        val src = File(dir, "edited.mp4").apply { writeBytes(mp4(box("mvhd", ByteArray(100)), box("udta", xmp))) }
+        val before = snap(src)
+        assertEquals(Reject.LOCATION, (AzuImgbedPrepare.check(src) as Check.Bad).reason)
+        assertEquals(Reject.LOCATION, (AzuImgbedPrepare.prepare(src, work) as Result.Bad).reason)
+        assertUntouched(before, src)
+    }
+
+    @Test
     fun GoPro整條GPS軌跡_去不掉就不傳() {
         val stsd = box("stsd", ByteArray(8) + box("gpmd", ByteArray(16)))
         val trak = box("trak", box("mdia", box("minf", box("stbl", stsd))))

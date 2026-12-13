@@ -52,6 +52,12 @@ object AzuImgbed {
     /** 這個程序裡上傳工作是不是正在跑（同一時間只會有一個） */
     val running = AtomicBoolean(false)
 
+    /**
+     * 工作正在跑時有人 kick（按繼續、加入新的）：記下來，工作結束時再排一次。
+     * 不然「剛按暫停又馬上按繼續」「工作正要結束時加了新的」會被略過，要等下次打開相簿才傳（審查抓到）。
+     */
+    val rerun = AtomicBoolean(false)
+
     fun workDir(context: Context) = File(context.applicationContext.cacheDir, "azu_upload")
 
     /**
@@ -73,7 +79,10 @@ object AzuImgbed {
     fun kick(context: Context) {
         val app = context.applicationContext
         if (!AzuPrefs.imgbedEnabled(app)) return
-        if (running.get()) return
+        if (running.get()) {
+            rerun.set(true)
+            return
+        }
         val q = AzuImgbedQueue.get(app)
         if (q.count(AzuImgbedQueue.WAITING) == 0 && q.count(AzuImgbedQueue.UPLOADING) == 0) return
         // 系統已經在跑（別的程序狀態還沒同步過來）就不要取代它
@@ -84,6 +93,22 @@ object AzuImgbed {
         }
         if (infos.any { it.state == WorkInfo.State.RUNNING }) return
         schedule(app, 0)
+    }
+
+    /** 工作結束後補排：等系統把這次工作的狀態改成「不在跑」（最多約 5 秒）再 kick，不然 kick 會以為還在跑 */
+    fun kickAfterFinish(context: Context) {
+        val app = context.applicationContext
+        org.fossify.commons.helpers.ensureBackgroundThread {
+            try {
+                for (i in 0 until 20) {
+                    val infos = WorkManager.getInstance(app).getWorkInfosForUniqueWork(WORK_NAME).get(5, TimeUnit.SECONDS)
+                    if (infos.none { it.state == WorkInfo.State.RUNNING }) break
+                    Thread.sleep(250)
+                }
+                kick(app)
+            } catch (ignored: Exception) {
+            }
+        }
     }
 
     fun kickAsync(context: Context) {
@@ -239,10 +264,12 @@ object AzuImgbed {
  * 要等的話排一個延後的工作接在自己後面，然後結束（不佔前景服務）。
  */
 class AzuImgbedWorker(context: Context, params: WorkerParameters) : Worker(context, params) {
-    private val call = AzuImgbedClient.Call()
+    /** 目前這一個檔的連線。每個檔一個新的：逾時、取消的旗標不能留給下一個檔（審查抓到：逾時後後面的檔全部秒失敗） */
+    @Volatile
+    private var call: AzuImgbedClient.Call? = null
 
     override fun onStopped() {
-        call.cancel() // 斷線；傳到一半的回到等待（已經送完的標待確認）
+        call?.cancel() // 斷線；傳到一半的回到等待（已經送完的標待確認）
     }
 
     override fun doWork(): Result {
@@ -260,6 +287,7 @@ class AzuImgbedWorker(context: Context, params: WorkerParameters) : Worker(conte
         } finally {
             AzuImgbed.running.set(false)
             NotificationManagerCompat.from(ctx).cancel(AzuImgbed.NOTIF_PROGRESS)
+            if (AzuImgbed.rerun.getAndSet(false)) AzuImgbed.kickAfterFinish(ctx)
         }
         return Result.success()
     }
@@ -322,7 +350,7 @@ class AzuImgbedWorker(context: Context, params: WorkerParameters) : Worker(conte
             }
             val total = doneThisRun + q.count(AzuImgbedQueue.WAITING)
             if (!foreground) foreground = startForeground(ctx, doneThisRun + 1, total, item.name)
-            upload(ctx, q, store, item, doneThisRun + 1, total)
+            upload(ctx, q, store, item, doneThisRun + 1, total, foreground)
             doneThisRun++
         }
     }
@@ -386,7 +414,7 @@ class AzuImgbedWorker(context: Context, params: WorkerParameters) : Worker(conte
         return Source.Bad(if (f.exists()) "permission" else "missing")
     }
 
-    private fun upload(ctx: Context, q: AzuImgbedQueue, store: AzuImgbedKey.Store, item: AzuImgbedQueue.Item, index: Int, total: Int) {
+    private fun upload(ctx: Context, q: AzuImgbedQueue, store: AzuImgbedKey.Store, item: AzuImgbedQueue.Item, index: Int, total: Int, foreground: Boolean) {
         q.update(item.id, ContentValues().apply { put("state", AzuImgbedQueue.UPLOADING); put("sent_all", 0) })
         val dir = File(AzuImgbed.workDir(ctx), item.id.toString())
         try {
@@ -419,6 +447,9 @@ class AzuImgbedWorker(context: Context, params: WorkerParameters) : Worker(conte
             val endpoint = AzuImgbedClient.endpoint(AzuImgbedEndpoint.override(ctx))
             var lastPercent = -1
             var lastAt = 0L
+            val c = AzuImgbedClient.Call()
+            call = c
+            if (isStopped) c.cancel() // onStopped 在換新連線之前就來了
             val response = run {
                 // 金鑰只在這裡解密、只放在這個區域變數
                 val key = store.load() ?: run {
@@ -429,7 +460,7 @@ class AzuImgbedWorker(context: Context, params: WorkerParameters) : Worker(conte
                 }
                 AzuImgbedClient.upload(
                     endpoint, AzuImgbedEndpoint.DEBUG_ALLOWED, key, prepared.file, prepared.format.mime,
-                    if (prepared.format.video) "video" else "image", item.hold, prepared.sha256, call,
+                    if (prepared.format.video) "video" else "image", item.hold, prepared.sha256, c,
                     AzuImgbedEndpoint.fileTimeoutMs(ctx) ?: AzuImgbedPolicy.FILE_TIMEOUT_MS,
                 ) { sent, len ->
                     if (sent == len) q.update(item.id, ContentValues().apply { put("sent_all", 1) })
@@ -442,24 +473,44 @@ class AzuImgbedWorker(context: Context, params: WorkerParameters) : Worker(conte
                     }
                 }
             }
-            handle(ctx, q, item, prepared, response, notes)
+            handle(ctx, q, item, prepared, response, notes, c, foreground)
         } finally {
             dir.deleteRecursively() // 去位置的複本傳完就刪
         }
     }
 
-    private fun handle(ctx: Context, q: AzuImgbedQueue, item: AzuImgbedQueue.Item, prepared: AzuImgbedPrepare.Prepared, r: AzuImgbedClient.Response, notes: List<String>) {
+    private fun handle(
+        ctx: Context, q: AzuImgbedQueue, item: AzuImgbedQueue.Item, prepared: AzuImgbedPrepare.Prepared, r: AzuImgbedClient.Response, notes: List<String>,
+        c: AzuImgbedClient.Call, foreground: Boolean,
+    ) {
         val now = System.currentTimeMillis()
         // 使用者按了暫停、系統停掉工作：不算失敗。沒送完的回到等待；送完的照樣當待確認（伺服器可能已經存好）
-        if (r.status == null && call.cancelled && !call.timedOut) {
+        if (r.status == null && c.cancelled && !c.timedOut) {
             if (r.sentAll) q.saveWindow(q.window().record(now))
+            // 沒開成前景服務時，系統大約 10 分鐘就會停掉工作：大檔會一直從頭重傳、耗流量（審查抓到）。
+            // 這種「不是使用者按的」停止要算次數，超過 5 次就標失敗，讓使用者打開相簿再按重試
+            val systemStop = !r.sentAll && !foreground && !q.userPaused() && AzuPrefs.imgbedEnabled(ctx)
+            val tries = item.tries + 1
             q.update(item.id, ContentValues().apply {
-                if (r.sentAll) {
-                    put("state", AzuImgbedQueue.UNKNOWN); put("reason", "unknown")
-                } else {
-                    put("state", AzuImgbedQueue.WAITING); put("next_at", 0)
+                when {
+                    r.sentAll -> {
+                        put("state", AzuImgbedQueue.UNKNOWN); put("reason", "unknown")
+                    }
+
+                    systemStop && tries > AzuImgbedPolicy.RETRY_DELAYS.size -> {
+                        put("state", AzuImgbedQueue.FAILED); put("reason", "background"); put("tries", tries)
+                    }
+
+                    systemStop -> {
+                        put("state", AzuImgbedQueue.WAITING); put("next_at", 0); put("tries", tries)
+                    }
+
+                    else -> {
+                        put("state", AzuImgbedQueue.WAITING); put("next_at", 0)
+                    }
                 }
             })
+            if (systemStop && tries > AzuImgbedPolicy.RETRY_DELAYS.size) batchFinished(ctx, q, item.batch)
             return
         }
         if (AzuImgbedPolicy.countsTowardWindow(r.status, r.reason)) q.saveWindow(q.window().record(now))

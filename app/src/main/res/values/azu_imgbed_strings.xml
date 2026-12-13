@@ -69,6 +69,7 @@
     <string name="azu_imgbed_r_missing">The file is gone</string>
     <string name="azu_imgbed_r_permission">No permission to read the file</string>
     <string name="azu_imgbed_r_network">Network kept failing (retried 5 times)</string>
+    <string name="azu_imgbed_r_background">The system kept stopping the upload in the background (too slow or too big). Open the gallery and tap Retry</string>
     <string name="azu_imgbed_r_redirect">Unexpected server response (redirect), not followed</string>
     <string name="azu_imgbed_r_blocked">This file was taken down by the site and cannot be uploaded again</string>
     <string name="azu_imgbed_r_forbidden">Rejected by the server</string>
@@ -130,5 +131,6 @@
     <string name="azu_imgbed_notif_done_batch">Batch finished: %1$d uploaded, %2$d not</string>
     <string name="azu_imgbed_notif_copy_all">Copy all</string>
     <string name="azu_imgbed_copied_url">Link copied</string>
+    <string name="azu_imgbed_copied_bbcode">BBCode copied</string>
     <string name="azu_imgbed_copied_all">%d links copied</string>
 </resources>
