@@ -440,6 +440,7 @@ class ViewPagerActivity : BaseViewerActivity(), ViewPager.OnPageChangeListener, 
             }
             // Azu 相簿：先寫到暫存檔再一次換上（中途閃退，目前的照片不會變成壞檔）；記憶卡這類不能直接寫的才照原本的方式
             fun afterWritten() {
+                // writeBack 已經改過一次；走 SAF（replaceViaSaf）換上的也要改回原圖的修改時間
                 File(path).setLastModified(backup.lastModified())
                 AzuOriginals.forget(this, path)
                 rescanPaths(arrayListOf(path)) {
@@ -452,14 +453,7 @@ class ViewPagerActivity : BaseViewerActivity(), ViewPager.OnPageChangeListener, 
                 }
             }
             ensureBackgroundThread {
-                val safe = try {
-                    org.fossify.gallery.azu.AzuSafeWrite.replace(File(path), verify = { it.length() == backup.length() }) { o ->
-                        backup.inputStream().use { it.copyTo(o) }
-                        true
-                    }
-                } catch (e: Exception) {
-                    org.fossify.gallery.azu.AzuSafeWrite.Result.FAILED
-                }.let { r ->
+                val safe = AzuOriginals.writeBack(backup, File(path)).let { r ->
                     // 記憶卡（Android 8～10 走 SAF）：一樣先寫暫存檔再用 renameDocument 換上，換不上才直接寫
                     if (r != org.fossify.gallery.azu.AzuSafeWrite.Result.NO_DIRECT_ACCESS) r else try {
                         org.fossify.gallery.azu.AzuSafeWrite.replaceViaSaf(this, File(path)) { o ->

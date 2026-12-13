@@ -37,4 +37,13 @@
         <item name="android:textSize">14sp</item>
         <item name="android:background">?attr/selectableItemBackground</item>
     </style>
+
+    <!-- 編輯器「調整」那排的選項（亮度、對比…）：外框高 32dp（背景上下各內縮 4dp），按得到的範圍還是 40dp。
+         左右留白 5dp、間隔 2+2dp，6 個選項加「全部重設」在 360dp 寬的手機剛好放得下 -->
+    <style name="AzuEditorAdjustChip" parent="AzuEditorChip">
+        <item name="android:paddingStart">5dp</item>
+        <item name="android:paddingEnd">5dp</item>
+        <item name="android:layout_marginStart">2dp</item>
+        <item name="android:layout_marginEnd">2dp</item>
+    </style>
 </resources>

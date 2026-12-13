@@ -112,19 +112,49 @@ object AzuOriginals {
     fun backup(context: Context, path: String): Boolean = lock.withLock {
         cleanup(context)
         if (has(context, path)) return true
-        val src = File(path)
-        if (!src.isFile || !src.canRead()) return false
-        val folder = dir(context).apply { mkdirs() }
-        val dst = File(folder, UUID.randomUUID().toString() + if (src.extension.isNotEmpty()) "." + src.extension else "")
+        val dst = copyOriginal(File(path), dir(context)) ?: return false
         try {
-            src.copyTo(dst, overwrite = true)
-            if (dst.length() != src.length()) throw IllegalStateException("copy size mismatch")
-            dst.setLastModified(src.lastModified())
             prefs(context).edit().putString(key(path), dst.name).commit().also { changed() }
         } catch (e: Exception) {
             dst.delete()
             false
         }
+    }
+
+    /**
+     * 把原圖複製一份到 [folder]（隨機檔名、副檔名照舊），大小要對得上，修改時間設成跟原圖一樣。
+     * 失敗回傳 null，不留半份檔案。
+     */
+    internal fun copyOriginal(src: File, folder: File): File? {
+        if (!src.isFile || !src.canRead()) return null
+        folder.mkdirs()
+        val dst = File(folder, UUID.randomUUID().toString() + if (src.extension.isNotEmpty()) "." + src.extension else "")
+        return try {
+            src.copyTo(dst, overwrite = true)
+            if (dst.length() != src.length()) throw IllegalStateException("copy size mismatch")
+            dst.setLastModified(src.lastModified())
+            dst
+        } catch (e: Exception) {
+            dst.delete()
+            null
+        }
+    }
+
+    /**
+     * 看圖頁「復原成原始照片」：把留著的原圖寫回 [target]。先寫暫存檔、大小對得上才一次換上（中途閃退照片不會壞），
+     * 換上後修改時間改回原圖的。回傳 NO_DIRECT_ACCESS 表示這個位置要走 SAF（呼叫的地方另外處理）。
+     */
+    fun writeBack(backup: File, target: File): AzuSafeWrite.Result {
+        val r = try {
+            AzuSafeWrite.replace(target, verify = { it.length() == backup.length() }) { o ->
+                backup.inputStream().use { it.copyTo(o) }
+                true
+            }
+        } catch (e: Exception) {
+            AzuSafeWrite.Result.FAILED
+        }
+        if (r == AzuSafeWrite.Result.OK) target.setLastModified(backup.lastModified())
+        return r
     }
 
     /** 復原完成後呼叫：刪掉留著的原圖 */

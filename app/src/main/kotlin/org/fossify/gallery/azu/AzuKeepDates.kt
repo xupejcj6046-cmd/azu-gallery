@@ -41,13 +41,8 @@ object AzuKeepDates {
 
     /** 把舊的 EXIF（拍攝日期、時區…）抄到 path；路徑寫不進去就改走 SAF。回傳有沒有寫成功 */
     fun writeExif(context: Context, exif: ExifInterface?, path: String): Boolean {
+        if (copyExifDates(exif, path)) return true
         if (exif == null) return true
-        try {
-            exif.copyNonDimensionAttributesTo(ExifInterface(path))
-        } catch (ignored: Exception) {
-        }
-        // copyNonDimensionAttributesTo 存檔失敗不會丟出來，所以讀回來看日期有沒有真的寫進去
-        if (sameDates(exif, path)) return true
         val uri = documentUri(context, path) ?: return false
         try {
             context.contentResolver.openFileDescriptor(uri, "rw")?.use { pfd ->
@@ -55,6 +50,20 @@ object AzuKeepDates {
             }
         } catch (ignored: Exception) {
         }
+        return sameDates(exif, path)
+    }
+
+    /**
+     * 用檔案路徑把舊的 EXIF 抄到 path，讀回來確認日期（拍攝日期、時區）真的寫進去了。
+     * 沒有舊 EXIF 回傳 true（沒東西要抄）。寫不進去回傳 false（呼叫的地方可以改走 SAF）。
+     */
+    fun copyExifDates(exif: ExifInterface?, path: String): Boolean {
+        if (exif == null) return true
+        try {
+            exif.copyNonDimensionAttributesTo(ExifInterface(path))
+        } catch (ignored: Exception) {
+        }
+        // copyNonDimensionAttributesTo 存檔失敗不會丟出來，所以讀回來看日期有沒有真的寫進去
         return sameDates(exif, path)
     }
 
@@ -80,14 +89,19 @@ object AzuKeepDates {
      */
     fun restore(context: Context, path: String, time: Long): Boolean {
         if (time <= 0L) return true
-        val file = File(path)
-        val ok = try {
+        val ok = restoreFileTime(File(path), time)
+        context.updateLastModified(path, time)
+        return ok
+    }
+
+    /** 只改檔案本身的修改時間（不碰媒體庫）。time 不知道（0）就不動、回傳 true；改不了回傳 false */
+    fun restoreFileTime(file: File, time: Long): Boolean {
+        if (time <= 0L) return true
+        return try {
             file.setLastModified(time) && Math.abs(file.lastModified() - time) < 2000
         } catch (e: Exception) {
             false
         }
-        context.updateLastModified(path, time)
-        return ok
     }
 
     /**

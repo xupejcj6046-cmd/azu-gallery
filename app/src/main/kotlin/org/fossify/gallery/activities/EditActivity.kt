@@ -69,6 +69,7 @@ import org.fossify.gallery.adapters.FiltersAdapter
 import org.fossify.gallery.azu.AzuAdjust
 import org.fossify.gallery.azu.AzuAdjustParams
 import org.fossify.gallery.azu.AzuGeometryView
+import org.fossify.gallery.azu.AzuChipColors
 import org.fossify.gallery.azu.AzuKeepDates
 import org.fossify.gallery.azu.AzuMarkupView
 import org.fossify.gallery.azu.AzuPrefs
@@ -1971,13 +1972,41 @@ class EditActivity : BaseCropActivity() {
         azuRefreshAdjustPreview()
     }
 
+    /** 調整那排選項的背景：圓角 4dp、1dp 邊框，上下各內縮 4dp（外框 32dp 高，按得到的範圍還是整個 40dp），按下有水波紋 */
+    private fun azuAdjustChipBackground(fill: Int, stroke: Int, ripple: Int): android.graphics.drawable.Drawable {
+        val density = resources.displayMetrics.density
+        val radius = 4 * density
+        val inset = (4 * density).toInt()
+        fun shape(color: Int, strokeColor: Int?) = android.graphics.drawable.GradientDrawable().apply {
+            cornerRadius = radius
+            setColor(color)
+            if (strokeColor != null) setStroke(max(1, density.toInt()), strokeColor)
+        }
+        val content = android.graphics.drawable.InsetDrawable(shape(fill, stroke), 0, inset, 0, inset)
+        val mask = android.graphics.drawable.InsetDrawable(shape(android.graphics.Color.WHITE, null), 0, inset, 0, inset)
+        return android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(ripple), content, mask)
+    }
+
     private fun updateAzuAdjustUi() {
         val actions = binding.azuEditorAdjustActions
-        val primary = getProperPrimaryColor()
+        // azu24：每個選項有細邊框看得出是按鈕；選中的用主色填底、字加粗（字是黑或白，挑對比大的）。
+        // 編輯器背景跟著主題（深色／淺色），邊框和分隔線用文字顏色加透明度，兩種主題都看得到
+        val text = azuTopRowColor()
+        val fill = AzuChipColors.selectedFill(getProperPrimaryColor())
+        val onFill = AzuChipColors.onFill(fill)
         azuAdjustChips().forEachIndexed { index, chip ->
-            chip.setTextColor(if (index == azuAdjustKey) primary else azuTopRowColor())
+            val selected = index == azuAdjustKey
+            chip.isSelected = selected
+            chip.background = if (selected) {
+                azuAdjustChipBackground(fill, fill, AzuChipColors.ripple(onFill))
+            } else {
+                azuAdjustChipBackground(android.graphics.Color.TRANSPARENT, AzuChipColors.border(text), AzuChipColors.ripple(text))
+            }
+            chip.setTextColor(if (selected) onFill else text)
+            chip.typeface = android.graphics.Typeface.create(chip.typeface, if (selected) android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL)
         }
-        actions.azuAdjReset.setTextColor(azuTopRowColor())
+        actions.azuAdjDivider.setBackgroundColor(AzuChipColors.divider(text))
+        actions.azuAdjReset.setTextColor(text)
         actions.azuAdjAuto.setTextColor(getProperPrimaryColor())
         actions.azuAdjValue.setTextColor(azuTopRowColor())
         val value = azuAdjustValue(azuAdjustKey)

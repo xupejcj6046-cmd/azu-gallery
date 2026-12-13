@@ -111,7 +111,7 @@
     <string name="azu_discard_changes">Discard your changes?</string>
     <string name="azu_save">Save</string>
     <string name="azu_send">Send (saves a copy, then share)</string>
-    <string name="azu_save_keep_original">Save (keeps the original, revert later from the photo menu)</string>
+    <string name="azu_save_keep_original">Overwrite original (original is backed up, restore from the photo menu)</string>
     <string name="azu_save_copy">Save as copy (keeps the original untouched)</string>
     <string name="azu_backup_failed">Could not keep the original, please save as a copy</string>
     <string name="azu_revert_original">Revert to original</string>
@@ -129,14 +129,16 @@
     <string name="azu_history_nothing_redo">Nothing to redo</string>
     <string name="azu_history_reset_done">Back to the original. Use "Redo step" to bring changes back.</string>
     <string name="azu_edit_shared_label">Edit with Azu Gallery</string>
-    <string name="azu_save_and_share">Save and share (keeps the original)</string>
+    <string name="azu_save_and_share">Overwrite and share (original is backed up)</string>
     <string name="azu_save_to_gallery">Save to gallery (as a new photo)</string>
     <string name="azu_save_to_gallery_and_share">Save to gallery and share</string>
     <string name="azu_whats_new_title">Updated to %s</string>
     <string name="azu_whats_new_text">• New \"Upload to image host\" (azu-cat.com): turn on \"Image host upload\" in settings and paste your personal key, then upload from \"More\" while viewing, or after selecting several files, and get a link or BBCode
 • Before uploading, the location is always removed on the phone (for JPG, PNG and WebP also camera serial numbers and owner name); the original file is never changed, and files whose location cannot be removed are not uploaded
 • Many files are queued and uploaded gradually (at most 20 every 15 minutes), continuing even after the app is closed or the phone restarts; \"Upload history\" lets you copy links, retry or pause
-• The key is stored encrypted on the phone, never backed up, and only its first 8 characters are shown; the feature is off by default and the app does not contact the image host unless you turn it on</string>
+• The key is stored encrypted on the phone, never backed up, and only its first 8 characters are shown; the feature is off by default and the app does not contact the image host unless you turn it on
+• In the editor, the first save option is now called \"Overwrite original\" and says the original is backed up first and can be restored from the photo menu
+• The editor\'s \"Adjust\" row (brightness, contrast…) now has outlined buttons; the selected one is filled and bold, and \"Reset all\" is set apart by a divider</string>
     <string name="azu_got_it">Got it</string>
     <string name="azu_update_title">New version available</string>
     <string name="azu_update_message">Azu Gallery %1$s is available (you have %2$s).\n\nTap "Download" to download the installer in your browser, then open it to update. Your data and settings are kept.</string>

@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Azu 相簿：編輯器「調整」面板。選項左右只留 7dp：7 個中文選項在 360dp 寬的手機上剛好放得下，不用左右滑才看得到「全部重設」 -->
+<!-- Azu 相簿：編輯器「調整」面板。6 個選項是有細邊框的小按鈕（邊框、選中的填色在 EditActivity.updateAzuAdjustUi 照主題顏色畫），
+     「全部重設」不加邊框、前面用分隔線隔開。左右留白都很小：全部加起來約 352dp，360dp 寬的手機不用左右滑也看得到「全部重設」 -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
@@ -18,51 +19,47 @@
 
             <TextView
                 android:id="@+id/azu_adj_brightness"
-                style="@style/AzuEditorChip"
-                android:paddingStart="7dp"
-                android:paddingEnd="7dp"
+                style="@style/AzuEditorAdjustChip"
                 android:text="@string/azu_adj_brightness" />
 
             <TextView
                 android:id="@+id/azu_adj_contrast"
-                style="@style/AzuEditorChip"
-                android:paddingStart="7dp"
-                android:paddingEnd="7dp"
+                style="@style/AzuEditorAdjustChip"
                 android:text="@string/azu_adj_contrast" />
 
             <TextView
                 android:id="@+id/azu_adj_saturation"
-                style="@style/AzuEditorChip"
-                android:paddingStart="7dp"
-                android:paddingEnd="7dp"
+                style="@style/AzuEditorAdjustChip"
                 android:text="@string/azu_adj_saturation" />
 
             <TextView
                 android:id="@+id/azu_adj_warmth"
-                style="@style/AzuEditorChip"
-                android:paddingStart="7dp"
-                android:paddingEnd="7dp"
+                style="@style/AzuEditorAdjustChip"
                 android:text="@string/azu_adj_warmth" />
 
             <TextView
                 android:id="@+id/azu_adj_sharpness"
-                style="@style/AzuEditorChip"
-                android:paddingStart="7dp"
-                android:paddingEnd="7dp"
+                style="@style/AzuEditorAdjustChip"
                 android:text="@string/azu_adj_sharpness" />
 
             <TextView
                 android:id="@+id/azu_adj_vignette"
-                style="@style/AzuEditorChip"
-                android:paddingStart="7dp"
-                android:paddingEnd="7dp"
+                style="@style/AzuEditorAdjustChip"
                 android:text="@string/azu_adj_vignette" />
+
+            <View
+                android:id="@+id/azu_adj_divider"
+                android:layout_width="1dp"
+                android:layout_height="20dp"
+                android:layout_gravity="center_vertical"
+                android:layout_marginStart="3dp"
+                android:layout_marginEnd="3dp" />
 
             <TextView
                 android:id="@+id/azu_adj_reset"
                 style="@style/AzuEditorChip"
-                android:paddingStart="7dp"
-                android:paddingEnd="7dp"
+                android:paddingStart="5dp"
+                android:paddingEnd="5dp"
                 android:text="@string/azu_adj_reset" />
         </LinearLayout>
     </HorizontalScrollView>
@@ -89,7 +86,10 @@
             android:layout_height="wrap_content"
             android:layout_weight="1"
             android:max="200"
-            android:progress="100" />
+            android:progress="100"
+            android:saveEnabled="false" />
+        <!-- azu24：不讓系統自己記滑桿位置。畫面重建時（改顯示大小等）選項會回到「亮度」，
+             系統還原的舊位置會觸發監聽、把別的選項的值寫進亮度；位置一律由 updateAzuAdjustUi 照數值設 -->
 
         <TextView
             android:id="@+id/azu_adj_value"
