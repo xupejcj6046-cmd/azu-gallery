@@ -1240,7 +1240,30 @@
                 android:layout_height="wrap_content"
                 android:orientation="vertical">
 
-            <!-- 上傳金鑰（只顯示前 8 碼） -->
+            <!-- 一鍵連結 azu-cat 帳號（2026-12-13）：開瀏覽器按允許，自動回來存好金鑰 -->
+            <RelativeLayout
+                android:id="@+id/azu_settings_imgbed_link_holder"
+                style="@style/SettingsHolderTextViewStyle"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content">
+
+                <org.fossify.commons.views.MyTextView
+                    android:id="@+id/azu_settings_imgbed_link_label"
+                    style="@style/SettingsTextLabelStyle"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="@string/azu_imgbed_link" />
+
+                <org.fossify.commons.views.MyTextView
+                    android:id="@+id/azu_settings_imgbed_link"
+                    style="@style/SettingsTextValueStyle"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_below="@+id/azu_settings_imgbed_link_label" />
+
+            </RelativeLayout>
+
+            <!-- 進階：手動貼上金鑰（只顯示前 8 碼） -->
             <RelativeLayout
                 android:id="@+id/azu_settings_imgbed_key_holder"
                 style="@style/SettingsHolderTextViewStyle"
@@ -1252,7 +1275,7 @@
                     style="@style/SettingsTextLabelStyle"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="@string/azu_imgbed_key" />
+                    android:text="@string/azu_imgbed_key_manual" />
 
                 <org.fossify.commons.views.MyTextView
                     android:id="@+id/azu_settings_imgbed_key"

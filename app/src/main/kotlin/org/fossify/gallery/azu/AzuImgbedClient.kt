@@ -232,6 +232,93 @@ object AzuImgbedClient {
 
     enum class KeyCheck { OK, BAD_KEY, BANNED, NETWORK, OTHER }
 
+    // ---------- 一鍵連結（2026-12-13）：跟上傳一樣只送到 azu-cat.com（debug 版另外可以是本機測試伺服器），不跟轉址、不 Log ----------
+
+    /** 上傳網址換成同一台主機的其他路徑（一鍵連結、取消連結用）；主機不對就回 null */
+    fun sibling(endpoint: URL, debugAllowed: Boolean, path: String): URL? {
+        val ok = (endpoint.protocol == "https" && endpoint.host == RELEASE_HOST && (endpoint.port == -1 || endpoint.port == 443) && endpoint.userInfo == null) ||
+            (debugAllowed && endpoint.host in DEBUG_HOSTS)
+        return if (ok) URL(endpoint.protocol, endpoint.host, endpoint.port, path) else null
+    }
+
+    enum class Exchange { OK, BAD_CODE, MAX, BANNED, NETWORK, OTHER }
+
+    class ExchangeResult(val result: Exchange, val key: String? = null, val account: String? = null, val provider: String? = null, val message: String? = null)
+
+    /** 拿一次性代碼＋verifier 換上傳金鑰（POST /api/app/token）。code、verifier 呼叫前已經檢查過格式（只有英數和 -_.~），直接放進 JSON */
+    fun exchange(endpoint: URL, debugAllowed: Boolean, code: String, verifier: String): ExchangeResult {
+        val url = sibling(endpoint, debugAllowed, "/api/app/token") ?: return ExchangeResult(Exchange.OTHER)
+        var conn: HttpURLConnection? = null
+        return try {
+            val body = "{\"code\":\"$code\",\"verifier\":\"$verifier\"}".toByteArray(Charsets.UTF_8)
+            conn = url.openConnection() as HttpURLConnection
+            conn.instanceFollowRedirects = false
+            conn.useCaches = false
+            conn.connectTimeout = CONNECT_TIMEOUT_MS
+            conn.readTimeout = 30_000
+            conn.requestMethod = "POST"
+            conn.doOutput = true
+            conn.setFixedLengthStreamingMode(body.size)
+            conn.setRequestProperty("Content-Type", "application/json")
+            conn.setRequestProperty("Accept", "application/json")
+            conn.outputStream.use { it.write(body) }
+            val status = conn.responseCode
+            if (status in 300..399) return ExchangeResult(Exchange.OTHER, message = "HTTP $status")
+            val raw = (if (status >= 400) conn.errorStream else conn.inputStream)?.let { readLimited(it) }
+            val json = raw?.let { runCatching { AzuMiniJson.parseObject(String(it, Charsets.UTF_8)) }.getOrNull() } ?: return ExchangeResult(Exchange.OTHER, message = "HTTP $status")
+            val message = (json["error"] as? String)?.take(300)
+            val key = json["key"] as? String
+            when {
+                status == 200 && key != null && AzuImgbedKey.isValidFormat(key) ->
+                    ExchangeResult(Exchange.OK, key, (json["account"] as? String)?.take(64), (json["provider"] as? String)?.take(20))
+                status == 400 && json["reason"] == "code" -> ExchangeResult(Exchange.BAD_CODE, message = message)
+                status == 409 && json["reason"] == "max" -> ExchangeResult(Exchange.MAX, message = message)
+                status == 403 && json["reason"] == "banned" -> ExchangeResult(Exchange.BANNED, message = message)
+                else -> ExchangeResult(Exchange.OTHER, message = message ?: "HTTP $status")
+            }
+        } catch (e: IOException) {
+            ExchangeResult(Exchange.NETWORK)
+        } finally {
+            try {
+                conn?.disconnect()
+            } catch (ignored: Exception) {
+            }
+        }
+    }
+
+    enum class Revoke { OK, ALREADY_GONE, NETWORK, OTHER }
+
+    /** 取消連結：用金鑰作廢這一把（POST /api/keys/self-revoke）。401＝網站上已經沒有這把 */
+    fun selfRevoke(endpoint: URL, debugAllowed: Boolean, key: String): Revoke {
+        val url = sibling(endpoint, debugAllowed, "/api/keys/self-revoke") ?: return Revoke.OTHER
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = url.openConnection() as HttpURLConnection
+            conn.instanceFollowRedirects = false
+            conn.useCaches = false
+            conn.connectTimeout = CONNECT_TIMEOUT_MS
+            conn.readTimeout = 30_000
+            conn.requestMethod = "POST"
+            conn.doOutput = true
+            conn.setFixedLengthStreamingMode(0)
+            conn.setRequestProperty("Authorization", "Bearer $key")
+            conn.setRequestProperty("Accept", "application/json")
+            conn.outputStream.close()
+            when (conn.responseCode) {
+                200 -> Revoke.OK
+                401 -> Revoke.ALREADY_GONE
+                else -> Revoke.OTHER
+            }
+        } catch (e: IOException) {
+            Revoke.NETWORK
+        } finally {
+            try {
+                conn?.disconnect()
+            } catch (ignored: Exception) {
+            }
+        }
+    }
+
     /**
      * 測試金鑰：送一個空本文的請求（Content-Length: 0）。金鑰不對回 401、對的話回 411「沒有收到檔案」，
      * 圖床在檢查長度之後才扣 15 分鐘的名額，所以不會用掉名額。

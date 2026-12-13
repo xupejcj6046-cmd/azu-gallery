@@ -385,6 +385,7 @@ class SettingsActivity : SimpleActivity() {
             this,
             enabled = binding.azuSettingsImgbedEnabled, enabledHolder = binding.azuSettingsImgbedEnabledHolder,
             options = binding.azuSettingsImgbedOptions,
+            linkValue = binding.azuSettingsImgbedLink, linkHolder = binding.azuSettingsImgbedLinkHolder,
             keyValue = binding.azuSettingsImgbedKey, keyHolder = binding.azuSettingsImgbedKeyHolder,
             holdValue = binding.azuSettingsImgbedHold, holdHolder = binding.azuSettingsImgbedHoldHolder,
             copyValue = binding.azuSettingsImgbedCopy, copyHolder = binding.azuSettingsImgbedCopyHolder,

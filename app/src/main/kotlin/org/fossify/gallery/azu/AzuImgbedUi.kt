@@ -83,6 +83,7 @@ object AzuImgbedSettings {
         activity: BaseSimpleActivity,
         enabled: MyMaterialSwitch, enabledHolder: View,
         options: View,
+        linkValue: TextView, linkHolder: View,
         keyValue: TextView, keyHolder: View,
         holdValue: TextView, holdHolder: View,
         copyValue: TextView, copyHolder: View,
@@ -94,6 +95,7 @@ object AzuImgbedSettings {
             enabled.isChecked = on
             options.visibility = if (on) View.VISIBLE else View.GONE
             keyValue.text = keyText(activity)
+            linkValue.text = linkText(activity)
             holdValue.text = AzuImgbedText.hold(activity, AzuPrefs.imgbedHold(activity))
             copyValue.text = activity.getString(if (AzuPrefs.imgbedCopyBbcode(activity)) R.string.azu_imgbed_copy_bbcode else R.string.azu_imgbed_copy_url)
             wifi.isChecked = AzuPrefs.imgbedWifiOnly(activity)
@@ -115,6 +117,18 @@ object AzuImgbedSettings {
             refresh()
         }
         keyHolder.setOnClickListener { keyDialog(activity) { refresh() } }
+        linkHolder.setOnClickListener {
+            if (AzuImgbedLink.store(activity).linkedAccount() != null && AzuImgbedKey.store(activity).state() == AzuImgbedKey.State.OK) {
+                // 已連結：取消連結（網站上那把一起作廢）或重新連結
+                activity.getAlertDialogBuilder()
+                    .setPositiveButton(R.string.azu_imgbed_unlink) { _, _ -> AzuImgbedLink.unlink(activity) { refresh() } }
+                    .setNeutralButton(R.string.azu_imgbed_relink) { _, _ -> AzuImgbedLink.start(activity) }
+                    .setNegativeButton(org.fossify.commons.R.string.cancel, null)
+                    .apply { activity.setupDialogStuff(AzuImgbedText.messageView(activity, activity.getString(R.string.azu_imgbed_unlink_confirm)), this) }
+            } else {
+                AzuImgbedLink.start(activity)
+            }
+        }
         holdHolder.setOnClickListener {
             val items = AzuImgbedPolicy.holdItems { AzuImgbedText.hold(activity, it) }
             RadioGroupDialog(activity, items, AzuImgbedPolicy.HOLDS.indexOf(AzuPrefs.imgbedHold(activity))) {
@@ -144,6 +158,13 @@ object AzuImgbedSettings {
             AzuImgbedKey.State.BROKEN -> context.getString(R.string.azu_imgbed_key_broken)
             AzuImgbedKey.State.NONE -> context.getString(R.string.azu_imgbed_key_none)
         }
+    }
+
+    fun linkText(context: Context): String {
+        val account = AzuImgbedLink.store(context).linkedAccount()
+        val key = AzuImgbedKey.store(context)
+        return if (account != null && key.state() == AzuImgbedKey.State.OK) context.getString(R.string.azu_imgbed_link_on, account, (key.shortName() ?: "azk_") + "…")
+        else context.getString(R.string.azu_imgbed_link_off)
     }
 
     /** 貼上金鑰 → 檢查格式 → 送空本文測一次（不吃名額）→ 通過才加密存起來 */
@@ -189,6 +210,7 @@ object AzuImgbedSettings {
                         .setPositiveButton(R.string.azu_imgbed_key_clear) { _, _ ->
                             ensureBackgroundThread {
                                 store.clear()
+                                AzuImgbedLink.store(activity).setLinked(null)
                                 val q = AzuImgbedQueue.get(activity)
                                 AzuImgbed.stop(activity)
                                 if (q.count(AzuImgbedQueue.WAITING) > 0 || q.count(AzuImgbedQueue.UPLOADING) > 0) q.setPause(AzuImgbed.NO_KEY, null, null)
@@ -222,6 +244,7 @@ object AzuImgbedSettings {
                         if (result == AzuImgbedClient.KeyCheck.OK) {
                             saved = try {
                                 store.save(key)
+                                AzuImgbedLink.store(activity).setLinked(null) // 手動貼的：不算「已連結」（取消連結時網站不知道是哪一把）
                                 true
                             } catch (e: Exception) {
                                 false

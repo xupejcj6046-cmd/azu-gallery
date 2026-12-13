@@ -353,6 +353,27 @@
             android:exported="true"
             android:permission="android.permission.BIND_JOB_SERVICE" />
 
+        <!-- Azu 相簿：一鍵連結 azu-cat 帳號（2026-12-13）。只接 https://azu-cat.com/app/callback：
+             正式版靠網站的 assetlinks.json 驗證（autoVerify，別的 App 搶不走）；沒驗證到時網站備用頁用 intent:// 指定這個套件。
+             收到的代碼沒有這支手機存的 verifier 也換不到金鑰（PKCE），state 不是這支手機發出的直接拒絕 -->
+        <activity
+            android:name=".azu.AzuImgbedLinkActivity"
+            android:configChanges="orientation|keyboardHidden|keyboard|navigation|screenSize|screenLayout|smallestScreenSize|uiMode|locale|layoutDirection|density|fontScale"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:launchMode="singleTop"
+            android:theme="@style/TranslucentTheme">
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:host="azu-cat.com"
+                    android:path="/app/callback"
+                    android:scheme="https" />
+            </intent-filter>
+        </activity>
+
         <!-- Azu 相簿 azu24：圖床上傳清單 -->
         <activity
             android:name=".azu.AzuImgbedActivity"
