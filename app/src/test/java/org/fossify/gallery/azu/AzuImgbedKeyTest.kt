@@ -102,6 +102,18 @@ class AzuImgbedKeyTest {
     }
 
     @Test
+    fun 檔案在但解不開_不能拿來解除沒有金鑰的暫停() {
+        // 模擬器實測抓到：工作用「檔案在不在」判斷能不能繼續，解不開時會一直清暫停又設暫停、空轉
+        val store = AzuImgbedKey.Store(File(dir, "azu_imgbed"), JvmSealer())
+        store.save(fakeKey())
+        assertTrue(store.canUse())
+        val gone = AzuImgbedKey.Store(File(dir, "azu_imgbed"), JvmSealer().also { it.destroyed = true })
+        assertTrue(gone.hasFile())
+        assertFalse(gone.canUse())
+        assertFalse(AzuImgbedKey.Store(File(dir, "empty"), JvmSealer()).canUse())
+    }
+
+    @Test
     fun 密文被改過或檔案壞掉_當作沒有金鑰() {
         val sealer = JvmSealer()
         val store = AzuImgbedKey.Store(File(dir, "azu_imgbed"), sealer)

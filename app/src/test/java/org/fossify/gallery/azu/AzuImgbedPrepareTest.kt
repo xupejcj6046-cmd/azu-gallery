@@ -475,4 +475,19 @@ class AzuImgbedPrepareTest {
         assertTrue(AzuImgbedClean.tiffHasPrivate(fakeExifTiff(ByteArray(10))))
         assertArrayEquals("MM".toByteArray(), kept.copyOf(2))
     }
+
+    @Test
+    fun 上傳到一半被砍掉_留下的暫存檔在下次工作開始時清掉() {
+        // 模擬器實測：當掉、重開機時那一筆去掉位置後的暫存檔會留在快取，原本要等一天才清
+        val root = File(dir, "azu_upload")
+        File(root, "49/clean").mkdirs()
+        File(root, "49/clean/upload.jpg").writeBytes(ByteArray(100))
+        File(root, "62").mkdirs()
+        File(root, "62/x.part").writeBytes(ByteArray(10))
+        AzuImgbedPrepare.clearLeftovers(root)
+        assertTrue(root.isDirectory)
+        assertEquals(0, root.listFiles()!!.size)
+        // 資料夾不存在也不會出錯
+        AzuImgbedPrepare.clearLeftovers(File(dir, "nothing"))
+    }
 }

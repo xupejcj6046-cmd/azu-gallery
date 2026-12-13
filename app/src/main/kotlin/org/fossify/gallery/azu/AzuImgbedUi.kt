@@ -86,7 +86,7 @@ object AzuImgbedSettings {
         holdValue: TextView, holdHolder: View,
         copyValue: TextView, copyHolder: View,
         wifi: MyMaterialSwitch, wifiHolder: View,
-        listHolder: View,
+        listValue: TextView, listHolder: View,
     ) {
         fun refresh() {
             val on = AzuPrefs.imgbedEnabled(activity)
@@ -96,6 +96,15 @@ object AzuImgbedSettings {
             holdValue.text = AzuImgbedText.hold(activity, AzuPrefs.imgbedHold(activity))
             copyValue.text = activity.getString(if (AzuPrefs.imgbedCopyBbcode(activity)) R.string.azu_imgbed_copy_bbcode else R.string.azu_imgbed_copy_url)
             wifi.isChecked = AzuPrefs.imgbedWifiOnly(activity)
+            ensureBackgroundThread {
+                val q = AzuImgbedQueue.get(activity)
+                val text = activity.getString(
+                    R.string.azu_imgbed_summary,
+                    q.count(AzuImgbedQueue.WAITING) + q.count(AzuImgbedQueue.UPLOADING), q.count(AzuImgbedQueue.DONE),
+                    q.count(AzuImgbedQueue.FAILED) + q.count(AzuImgbedQueue.UNKNOWN),
+                )
+                activity.runOnUiThread { listValue.text = text }
+            }
         }
         refresh()
         enabledHolder.setOnClickListener {
@@ -150,10 +159,11 @@ object AzuImgbedSettings {
         }
         val input = EditText(activity).apply {
             hint = activity.getString(R.string.azu_imgbed_key_hint)
-            // 密碼型：鍵盤不記、不建議字
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-            imeOptions = android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+            // 先設單行再設密碼型（反過來的話單行會把「顯示成圓點」蓋掉，模擬器上實測抓到）：鍵盤不記、不建議字、畫面不顯示金鑰
             isSingleLine = true
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            transformationMethod = android.text.method.PasswordTransformationMethod.getInstance()
+            imeOptions = android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
             setTextColor(activity.getProperTextColor())
         }
         val status = MyTextView(activity).apply {

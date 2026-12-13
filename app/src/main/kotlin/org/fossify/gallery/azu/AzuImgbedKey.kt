@@ -108,6 +108,9 @@ object AzuImgbedKey {
 
         fun hasFile() = keyFile.isFile
 
+        /** 真的解得開才算有金鑰（解密一次但不留下結果）；工作用它決定能不能解除「沒有金鑰」的暫停 */
+        fun canUse(): Boolean = state() == State.OK
+
         /** 畫面上顯示的前 8 碼，例如 azk_AbCd */
         fun shortName(): String? = try {
             hintFile.takeIf { it.isFile }?.readText()?.take(4)?.let { PREFIX + it }

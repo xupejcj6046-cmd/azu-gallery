@@ -23,8 +23,8 @@ object AzuImgbedClient {
     const val RELEASE_URL = "https://azu-cat.com/api/upload"
     private const val RELEASE_HOST = "azu-cat.com"
 
-    /** debug 版才能用的本機測試伺服器（模擬器連電腦是 10.0.2.2，真手機用 adb reverse 連 localhost） */
-    private val DEBUG_HOSTS = setOf("10.0.2.2", "localhost", "127.0.0.1")
+    /** debug 版才能用的本機測試伺服器；清單放在 debug 版的 AzuImgbedEndpoint，正式版是空的（正式版安裝檔裡不留本機網址） */
+    private val DEBUG_HOSTS get() = AzuImgbedEndpoint.DEBUG_HOSTS
 
     private const val CONNECT_TIMEOUT_MS = 20_000
     private const val READ_TIMEOUT_MS = 120_000

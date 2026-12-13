@@ -389,7 +389,7 @@ class SettingsActivity : SimpleActivity() {
             holdValue = binding.azuSettingsImgbedHold, holdHolder = binding.azuSettingsImgbedHoldHolder,
             copyValue = binding.azuSettingsImgbedCopy, copyHolder = binding.azuSettingsImgbedCopyHolder,
             wifi = binding.azuSettingsImgbedWifi, wifiHolder = binding.azuSettingsImgbedWifiHolder,
-            listHolder = binding.azuSettingsImgbedListHolder,
+            listValue = binding.azuSettingsImgbedList, listHolder = binding.azuSettingsImgbedListHolder,
         )
     }
 

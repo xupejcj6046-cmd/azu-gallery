@@ -10,6 +10,9 @@ import android.content.Context
 object AzuImgbedEndpoint {
     const val DEBUG_ALLOWED = false
 
+    /** 正式版沒有本機測試主機 */
+    val DEBUG_HOSTS: Set<String> = emptySet()
+
     @Suppress("UNUSED_PARAMETER")
     fun override(context: Context): String? = null
 

@@ -50,6 +50,11 @@ object AzuImgbedPrepare {
 
     private fun ascii(b: ByteArray, at: Int, n: Int) = String(b, at, n, Charsets.ISO_8859_1)
 
+    /** 清掉上傳暫存資料夾裡的東西（只在工作開始、確定沒有別的上傳在跑時呼叫）；裡面是去掉位置後的副本，不是原檔 */
+    fun clearLeftovers(workDir: File) {
+        workDir.listFiles()?.forEach { it.deleteRecursively() }
+    }
+
     /** 檔案開頭 → 格式；圖床不收的回傳 null（跟 worker/filetype.js 的 detectType 一樣） */
     fun sniff(b: ByteArray): Format? = sniffDetail(b).first
 

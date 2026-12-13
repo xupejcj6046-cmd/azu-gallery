@@ -267,6 +267,8 @@ class AzuImgbedWorker(context: Context, params: WorkerParameters) : Worker(conte
     private fun loop(ctx: Context) {
         val q = AzuImgbedQueue.get(ctx)
         q.recoverInterrupted()
+        // 上次被砍掉（當掉、重開機）時留下的暫存副本；running 旗標保證這時沒有別的上傳在用
+        AzuImgbedPrepare.clearLeftovers(AzuImgbed.workDir(ctx))
         val store = AzuImgbedKey.store(ctx)
         val started = SystemClock.elapsedRealtime()
         var foreground = false
@@ -278,7 +280,8 @@ class AzuImgbedWorker(context: Context, params: WorkerParameters) : Worker(conte
             if (pause != null) {
                 val until = q.pauseUntil()
                 when {
-                    pause == AzuImgbed.NO_KEY -> if (store.hasFile()) q.setPause(null, null, null) else return
+                    // 只看檔案在不在的話，解不開時會清暫停→讀不到→又暫停，一直空轉
+                    pause == AzuImgbed.NO_KEY -> if (store.canUse()) q.setPause(null, null, null) else return
                     until == null -> return // 金鑰失效、停權、長期名額滿了：等使用者處理
                     until > now -> {
                         AzuImgbed.schedule(ctx, until - now, fromWorker = true)

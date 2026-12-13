@@ -44,7 +44,12 @@ class AzuImgbedDebugActivity : Activity() {
         if (x.getBoolean("delete_keystore")) AzuImgbedKey.KeystoreSealer.destroy()
         x.getString("key")?.let {
             AzuImgbedKey.store(app).save(AzuImgbedKey.normalize(it))
-            if (q.pauseKind() == AzuImgbed.NO_KEY || q.pauseKind() == AzuImgbedPolicy.PauseKind.KEY.name) q.setPause(null, null, null)
+            // 跟設定頁存金鑰的做法一樣：金鑰相關的暫停一併解除
+            val kind = q.pauseKind()
+            if (kind == AzuImgbed.NO_KEY || kind == AzuImgbedPolicy.PauseKind.KEY.name || kind == AzuImgbedPolicy.PauseKind.BANNED.name) {
+                q.setPause(null, null, null)
+                AzuImgbed.cancelPauseNotification(app)
+            }
             Log.i(TAG, "key saved: " + AzuImgbedKey.store(app).shortName() + "…")
         }
         if (x.getBoolean("reset")) {
