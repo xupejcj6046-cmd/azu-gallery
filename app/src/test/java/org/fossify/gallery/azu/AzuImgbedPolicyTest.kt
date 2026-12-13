@@ -19,6 +19,30 @@ class AzuImgbedPolicyTest {
     private fun classify(a: Attempt, tries: Int = 1, checksumRetried: Boolean = false, dailyDay: Long? = null) =
         AzuImgbedPolicy.classify(a, tries, checksumRetried, now, dailyDay)
 
+    // ---- 設定頁保存時間選單（12/13 realme 選「1 天」閃退的回歸測試） ----
+
+    @Test
+    fun 保存時間選單_每個選項照對話框的回傳方式送回來_都對得到而且不會閃退() {
+        val items = AzuImgbedPolicy.holdItems { "標籤$it" }
+        assertEquals(AzuImgbedPolicy.HOLDS.size, items.size)
+        items.forEachIndexed { i, item ->
+            // RadioGroupDialog.itemSelected(i) 做的事：callback(items[i].value)
+            assertEquals(i, item.id)
+            assertEquals(AzuImgbedPolicy.HOLDS[i], AzuImgbedPolicy.holdFromChoice(items[i].value))
+        }
+        assertEquals("1d", AzuImgbedPolicy.holdFromChoice(items.first { it.value == "1d" }.value))
+    }
+
+    @Test
+    fun 保存時間選單_看不懂的值不改設定() {
+        assertEquals(null, AzuImgbedPolicy.holdFromChoice("2d"))
+        assertEquals(null, AzuImgbedPolicy.holdFromChoice(99))
+        assertEquals(null, AzuImgbedPolicy.holdFromChoice(-1))
+        assertEquals(null, AzuImgbedPolicy.holdFromChoice(null))
+        assertEquals(null, AzuImgbedPolicy.holdFromChoice(1L))
+        assertEquals("7d", AzuImgbedPolicy.holdFromChoice(1)) // 舊寫法（第幾項）也接受
+    }
+
     // ---- 表格逐列 ----
 
     @Test

@@ -45,6 +45,21 @@ object AzuImgbedPolicy {
     val HOLDS = listOf("1d", "7d", "30d", "90d", "365d", "keep")
     const val HOLD_DEFAULT = "keep"
 
+    /**
+     * 設定頁保存時間選單回傳的值 → 保存時間；看不懂的回 null（不改設定）。
+     * RadioGroupDialog 回傳的是 RadioItem.value（選單項目放的是 "1d" 這種字串），不是第幾項。
+     * 12/13 使用者在 realme 選「1 天」閃退：原本把回傳值當 Int 轉型（ClassCastException）。數字也接受（第幾項），兩種都不會再閃退。
+     */
+    /** 保存時間選單的項目（設定頁用這個建，測試也用同一個，避免兩邊對不起來） */
+    fun holdItems(label: (String) -> String): ArrayList<org.fossify.commons.models.RadioItem> =
+        HOLDS.mapIndexedTo(ArrayList()) { i, h -> org.fossify.commons.models.RadioItem(i, label(h), h) }
+
+    fun holdFromChoice(value: Any?): String? = when (value) {
+        is String -> value.takeIf { it in HOLDS }
+        is Int -> HOLDS.getOrNull(value)
+        else -> null
+    }
+
     /** 90 天以上、永久算「長期」，另外吃全站每天的長期名額 */
     fun isLongHold(hold: String) = hold == "90d" || hold == "365d" || hold == "keep"
 

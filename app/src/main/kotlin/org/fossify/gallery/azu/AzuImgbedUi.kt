@@ -116,9 +116,9 @@ object AzuImgbedSettings {
         }
         keyHolder.setOnClickListener { keyDialog(activity) { refresh() } }
         holdHolder.setOnClickListener {
-            val items = AzuImgbedPolicy.HOLDS.mapIndexed { i, h -> RadioItem(i, AzuImgbedText.hold(activity, h), h) } as ArrayList<RadioItem>
+            val items = AzuImgbedPolicy.holdItems { AzuImgbedText.hold(activity, it) }
             RadioGroupDialog(activity, items, AzuImgbedPolicy.HOLDS.indexOf(AzuPrefs.imgbedHold(activity))) {
-                AzuPrefs.setImgbedHold(activity, AzuImgbedPolicy.HOLDS[it as Int])
+                AzuImgbedPolicy.holdFromChoice(it)?.let { hold -> AzuPrefs.setImgbedHold(activity, hold) }
                 refresh()
             }
         }
