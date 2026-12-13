@@ -262,7 +262,8 @@ object AzuImgbedClean {
                     if (len < 2) throw Broken("segment length")
                     val payload = inp.exactly(len - 2)
                     when (marker) {
-                        0xE0 -> if (startsWith(payload, JFIF_ID)) out.segment(marker, payload) // JFXX（小縮圖）不抄
+                        // JFIF 只抄前 14 個位元組（版本、解析度），縮圖寬高寫 0、後面的 RGB 縮圖不抄（可能是裁切前的畫面）；JFXX（小縮圖）不抄
+                        0xE0 -> if (startsWith(payload, JFIF_ID) && payload.size >= 14) out.segment(marker, payload.copyOf(14).also { it[12] = 0; it[13] = 0 })
                         0xE1 -> if (!exifWritten && startsWith(payload, EXIF_ID)) {
                             exifWritten = true
                             val filtered = try {
@@ -325,6 +326,7 @@ object AzuImgbedClean {
                 val payload = inp.exactly(len - 2)
                 when (marker) {
                     0xE1 -> if (!startsWith(payload, EXIF_ID) || tiffHasPrivate(payload, EXIF_ID.size, payload.size)) ok = false
+                    0xE0 -> if (!startsWith(payload, JFIF_ID) || payload.size != 14 || payload[12].toInt() != 0 || payload[13].toInt() != 0) ok = false // 帶縮圖的 JFIF、JFXX 要重做
                     0xE2 -> if (!startsWith(payload, ICC_ID)) ok = false
                     in 0xE3..0xED, 0xEF, 0xFE -> ok = false
                     0xDA -> { marker = copyScan(inp, NullOut); continue@loop }

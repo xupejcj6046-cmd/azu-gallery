@@ -29,8 +29,8 @@ object AzuLocationStrip {
         0xBE, 0x7A, 0xCF, 0xCB, 0x97, 0xA9, 0x42, 0xE8, 0x9C, 0x71, 0x99, 0x94, 0x91, 0xE3, 0xAF, 0xAC,
     ).map { it.toByte() }.toByteArray()
 
-    /** 整條 GPS 軌跡的資料軌：GoPro（gpmd）、Google 的相機動態資料（camm）、DJI 新機種的飛行資料（djmd） */
-    private val TELEMETRY = setOf("gpmd", "camm", "djmd")
+    /** 整條 GPS 軌跡的資料軌：GoPro（gpmd）、Google 的相機動態資料（camm）、DJI 新機種的飛行資料（djmd）、Sony 相機的即時資料（rtmd） */
+    private val TELEMETRY = setOf("gpmd", "camm", "djmd", "rtmd")
 
     /** 文字字幕軌的種類。部分空拍機（DJI）把每一秒的座標寫在字幕裡 */
     private val TEXT_TRACK = setOf("tx3g", "text", "wvtt", "sbtt", "stxt")
@@ -331,6 +331,9 @@ object AzuLocationStrip {
                         walk(box.dataStart, box.end, depth + 1)
                     }
 
+                    // 行車紀錄器（Novatek 方案，Viofo、70mai 等）：moov 裡一個「gps 」索引，指到一段段以「GPS 」開頭的 free 區塊，
+                    // 整條路線都在裡面，抹不乾淨，跟 GoPro 一樣當成去不掉（安全審查 12/13 抓到：原本整段照送）
+                    "free", "skip" -> if (startsWithGps(raf, box)) throw Unsupported()
                     "moov", "udta", "ilst" -> walk(box.dataStart, box.end, depth + 1)
                     "meta" -> {
                         // MP4 的 meta 前面多 4 個位元組（版本），QuickTime 的沒有
@@ -340,11 +343,20 @@ object AzuLocationStrip {
                         found += keyedLocation(raf, childStart, box.end, patch)
                         walk(childStart, box.end, depth + 1)
                     }
+
+                    else -> if (box.type.lowercase().startsWith("gps")) throw Unsupported()
                 }
             }
         }
         walk(0, raf.length(), 0)
         return found
+    }
+
+    /** free／skip 區塊開頭附近有「GPS 」：行車紀錄器的座標段（一般影片的 free 是補空用的 0） */
+    private fun startsWithGps(raf: RandomAccessFile, box: Box): Boolean {
+        val n = minOf(64L, box.end - box.dataStart)
+        if (n < 4) return false
+        return String(readBytes(raf, box.dataStart, n), Charsets.ISO_8859_1).contains("GPS ")
     }
 
     /** 影片裡的 XMP：有位置就整段換成空白（跟照片一樣） */

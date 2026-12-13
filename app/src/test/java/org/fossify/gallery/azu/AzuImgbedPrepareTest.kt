@@ -456,6 +456,46 @@ class AzuImgbedPrepareTest {
         assertEquals(Reject.LOCATION, (AzuImgbedPrepare.prepare(src, work) as Result.Bad).reason)
     }
 
+    @Test
+    fun JFIF裡的縮圖_複本上拿掉() {
+        // JFIF 1.02 可以在 APP0 放 RGB 縮圖（可能是裁切前的畫面）；安全審查 12/13：原本整段照抄、也被當成乾淨
+        val thumb = "THUMBNAILRGB".toByteArray() // 2×2 RGB＝12 個位元組
+        val app0 = seg(0xE0, "JFIF\u0000".toByteArray(Charsets.ISO_8859_1) + byteArrayOf(1, 2, 0, 0, 1, 0, 1, 2, 2) + thumb)
+        val base = encode(image(), "jpg")
+        val src = File(dir, "jfif_thumb.jpg").apply { writeBytes(byteArrayOf(0xFF.toByte(), 0xD8.toByte()) + app0 + base.copyOfRange(2, base.size)) }
+        assertFalse(AzuImgbedClean.jpegIsClean(src))
+        val p = prepareOk(src)
+        assertTrue(p.temp)
+        assertFalse(String(p.file.readBytes(), Charsets.ISO_8859_1).contains("THUMBNAILRGB"))
+        assertTrue(AzuImgbedClean.jpegIsClean(p.file))
+    }
+
+    @Test
+    fun 行車紀錄器的GPS段_去不掉就不傳() {
+        // Novatek 方案：moov 裡有「gps 」索引，座標在以「GPS 」開頭的 free 區塊（安全審查 12/13：原本整段照送）
+        val gpsIndex = File(dir, "DASH_A.mp4").apply { writeBytes(mp4(box("mvhd", ByteArray(100)), box("gps ", ByteArray(16)))) }
+        assertEquals(Reject.LOCATION, (AzuImgbedPrepare.check(gpsIndex) as Check.Bad).reason)
+        val gpsFree = File(dir, "DASH_B.mp4").apply {
+            writeBytes(mp4(box("mvhd", ByteArray(100))) + box("free", ByteArray(4) + "GPS ".toByteArray() + "+25.0330+121.5654".toByteArray()))
+        }
+        assertEquals(Reject.LOCATION, (AzuImgbedPrepare.check(gpsFree) as Check.Bad).reason)
+        assertEquals(Reject.LOCATION, (AzuImgbedPrepare.prepare(gpsFree, work) as Result.Bad).reason)
+    }
+
+    @Test
+    fun Sony的即時資料軌_去不掉就不傳() {
+        val stsd = box("stsd", ByteArray(8) + box("rtmd", ByteArray(16)))
+        val src = File(dir, "C0001.mp4").apply { writeBytes(mp4(box("trak", box("mdia", box("minf", box("stbl", stsd)))))) }
+        assertEquals(Reject.LOCATION, (AzuImgbedPrepare.check(src) as Check.Bad).reason)
+    }
+
+    @Test
+    fun 一般影片的free補空區塊_照常直接送() {
+        val src = File(dir, "phone.mp4").apply { writeBytes(mp4(box("mvhd", ByteArray(100)), box("free", ByteArray(64))) + box("free", ByteArray(32))) }
+        val p = prepareOk(src)
+        assertFalse(p.temp)
+    }
+
     // ---------------- 其他 ----------------
 
     @Test

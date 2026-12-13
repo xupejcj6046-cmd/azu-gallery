@@ -8,11 +8,14 @@
         tools:ignore="UnusedAttribute">
         <activity
             android:name="org.fossify.gallery.azu.AzuOcrBenchActivity"
-            android:exported="true" />
-        <!-- azu24：用 adb 設定測試用的圖床網址和假金鑰（見 tools/fake-imgbed/README.md） -->
+            android:exported="true"
+            android:permission="android.permission.DUMP" />
+        <!-- azu24：用 adb 設定測試用的圖床網址和假金鑰（見 tools/fake-imgbed/README.md）。
+             要 DUMP 權限：adb shell 有、一般 App 沒有（安全審查 12/13：不然手機上別的 App 能把網址改到自己那裡、拿走金鑰） -->
         <activity
             android:name="org.fossify.gallery.azu.AzuImgbedDebugActivity"
             android:exported="true"
+            android:permission="android.permission.DUMP"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
     </application>
 </manifest>
