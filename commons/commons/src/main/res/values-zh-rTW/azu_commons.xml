@@ -5,6 +5,10 @@
     <string name="azu_about_report_problem">回報問題</string>
     <string name="azu_about_donate">請我喝杯咖啡</string>
     <string name="azu_about_donate_ecpay">綠界贊助（台灣：信用卡／超商／ATM）</string>
+    <!-- azu24：出處標示（GPL-3.0）。%s 是原專案名稱 -->
+    <string name="azu_about_based_on">改自 %s（不是官方版本）</string>
+    <string name="azu_about_license">授權：GNU GPL v3.0</string>
+    <string name="azu_about_license_detail">自由軟體，不提供任何擔保；點這裡看授權全文</string>
     <!-- 批量改名：插入欄位、預覽 -->
     <string name="azu_rename_pattern_help" formatted="false">%Y 年、%M 月、%D 日、%h 時、%m 分、%s 秒（拍攝時間，沒有就用檔案時間）\n%i 流水號、%n 原檔名、%f 資料夾名稱、%x 寬x高、%t 標籤</string>
     <string name="azu_rename_field_date">日期</string>

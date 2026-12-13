@@ -129,11 +129,25 @@ class AboutActivity : BaseComposeActivity() {
                         onWhatsNewClick = AzuAboutHooks.showWhatsNew?.let { hook -> { hook(this@AboutActivity) } },
                         onReportProblemClick = AzuAboutHooks.reportProblem?.let { hook -> { hook(this@AboutActivity) } },
                         onDonateClick = AzuAboutHooks.donateUrl?.let { url -> { launchViewIntent(url) } },
-                        onDonateEcpayClick = AzuAboutHooks.donateEcpayUrl?.let { url -> { launchViewIntent(url) } }
+                        onDonateEcpayClick = AzuAboutHooks.donateEcpayUrl?.let { url -> { launchViewIntent(url) } },
+                        // azu24：出處標示（改自哪個專案、原專案連結、授權）
+                        basedOn = azuBasedOn(),
+                        onBasedOnClick = AzuAboutHooks.basedOnUrl?.let { url -> { launchViewIntent(url) } },
+                        onSourceLicenseClick = if (isAzuFork) {
+                            { launchViewIntent("$azuRepoUrl/blob/main/LICENSE") }
+                        } else {
+                            null
+                        }
                     )
                 }
             }
         }
+    }
+
+    private fun azuBasedOn(): Pair<String, String>? {
+        val name = AzuAboutHooks.basedOnName ?: return null
+        val url = AzuAboutHooks.basedOnUrl ?: return null
+        return name to url
     }
 
     private fun getGithubUrl(): String {

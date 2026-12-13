@@ -100,6 +100,9 @@ internal fun OtherSection(
     onReportProblemClick: (() -> Unit)? = null, // Azu 相簿
     onDonateClick: (() -> Unit)? = null,        // Azu 相簿：請我喝杯咖啡（Ko-fi）
     onDonateEcpayClick: (() -> Unit)? = null,   // Azu 相簿：綠界贊助
+    basedOn: Pair<String, String>? = null,      // azu24：出處（名稱、原專案網址）
+    onBasedOnClick: (() -> Unit)? = null,
+    onSourceLicenseClick: (() -> Unit)? = null, // azu24：本程式的授權（GPL-3.0）
 ) {
     SettingsGroup(title = {
         SettingsTitleTextComponent(
@@ -120,6 +123,29 @@ internal fun OtherSection(
             text = stringResource(id = R.string.privacy_policy),
             icon = R.drawable.ic_policy_outline_vector
         )
+        // azu24：出處標示，照 GPL-3.0 寫明改自哪個專案、原專案在哪、用什麼授權
+        if (basedOn != null && onBasedOnClick != null) {
+            SettingsListItem(
+                tint = SimpleTheme.colorScheme.onSurface,
+                click = onBasedOnClick,
+                text = stringResource(id = R.string.azu_about_based_on, basedOn.first),
+                description = basedOn.second.removePrefix("https://"),
+                icon = R.drawable.ic_info_outline_vector,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        if (onSourceLicenseClick != null) {
+            SettingsListItem(
+                tint = SimpleTheme.colorScheme.onSurface,
+                click = onSourceLicenseClick,
+                text = stringResource(id = R.string.azu_about_license),
+                description = stringResource(id = R.string.azu_about_license_detail),
+                icon = R.drawable.ic_article_outline_vector,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
         TwoLinerTextItem(
             click = onLicenseClick,
             text = stringResource(id = R.string.third_party_licences),

@@ -14,4 +14,10 @@ object AzuAboutHooks {
     var donateUrl: String? = null
     /** 綠界贊助（台灣：信用卡／超商／ATM），放在 Ko-fi 旁邊 */
     var donateEcpayUrl: String? = null
+    /**
+     * azu24：出處標示（GPL-3.0）。設定後「關於」頁的「其他」多兩項：
+     * 「改自 <名稱>」（點了開原專案）、「授權：GPL-3.0」（點了開分支版的 LICENSE）。
+     */
+    var basedOnName: String? = null
+    var basedOnUrl: String? = null
 }

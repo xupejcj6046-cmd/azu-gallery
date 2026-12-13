@@ -54,7 +54,13 @@ object AzuUpdates {
         AzuAboutHooks.reportProblem = { activity -> AzuReport.show(activity) }
         AzuAboutHooks.donateUrl = KOFI_URL
         AzuAboutHooks.donateEcpayUrl = ECPAY_URL
+        // azu24：出處標示（GPL-3.0；測試者沒認出是 Fossify 改的）
+        AzuAboutHooks.basedOnName = UPSTREAM_NAME
+        AzuAboutHooks.basedOnUrl = UPSTREAM_URL
     }
+
+    const val UPSTREAM_NAME = "Fossify Gallery"
+    const val UPSTREAM_URL = "https://github.com/FossifyOrg/Gallery"
 
     fun isCheckEnabled(context: Context) = prefs(context).getBoolean(KEY_ENABLED, true)
 

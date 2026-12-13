@@ -138,7 +138,13 @@
 • Many files are queued and uploaded gradually (at most 20 every 15 minutes), continuing even after the app is closed or the phone restarts; \"Upload history\" lets you copy links, retry or pause
 • The key is stored encrypted on the phone, never backed up, and only its first 8 characters are shown; the feature is off by default and the app does not contact the image host unless you turn it on
 • In the editor, the first save option is now called \"Overwrite original\" and says the original is backed up first and can be restored from the photo menu
-• The editor\'s \"Adjust\" row (brightness, contrast…) now has outlined buttons; the selected one is filled and bold, and \"Reset all\" is set apart by a divider</string>
+• The editor\'s \"Adjust\" row (brightness, contrast…) now has outlined buttons; the selected one is filled and bold, and \"Reset all\" is set apart by a divider
+• Changing the sort order now shows: in date-grouped views (such as \"Show all folders content\") the date groups follow ascending/descending, and sorting by name or size turns date grouping off until you sort by date again. \"Recently edited\" no longer shows a sort button that did nothing
+• The recycle bin now always stays in the folder list, even when it is empty
+• \"About\" now says this app is based on Fossify Gallery, links to the original project and shows the license (GPL-3.0)</string>
+    <!-- azu24：排序跟日期分組一起看（AzuSortGrouping） -->
+    <string name="azu_sort_grouping_off">Date groups would hide this order, so grouping is off now. It comes back when you sort by date again.</string>
+    <string name="azu_sort_grouping_restored">Grouped by date again</string>
     <string name="azu_got_it">Got it</string>
     <string name="azu_update_title">New version available</string>
     <string name="azu_update_message">Azu Gallery %1$s is available (you have %2$s).\n\nTap "Download" to download the installer in your browser, then open it to update. Your data and settings are kept.</string>

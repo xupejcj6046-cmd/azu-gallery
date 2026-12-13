@@ -42,6 +42,7 @@ import org.fossify.commons.extensions.beVisibleIf
 import org.fossify.commons.extensions.containsNoMedia
 import org.fossify.commons.extensions.convertToBitmap
 import org.fossify.commons.extensions.doesThisOrParentHaveNoMedia
+import org.fossify.commons.extensions.getColoredDrawableWithColor
 import org.fossify.commons.extensions.getContrastColor
 import org.fossify.commons.extensions.getFilenameFromPath
 import org.fossify.commons.extensions.getProperBackgroundColor
@@ -1033,20 +1034,31 @@ class DirectoryAdapter(
                     }
                 )
 
-                activity.loadImage(
-                    type = thumbnailType,
-                    path = directory.tmb,
-                    target = dirThumbnail,
-                    horizontalScroll = scrollHorizontally,
-                    animateGifs = animateGifs,
-                    cropThumbnails = cropThumbnails,
-                    roundCorners = roundedCorners,
-                    signature = directory.getKey(),
-                    onError = {
-                        dirThumbnail.scaleType = ImageView.ScaleType.CENTER
-                        dirThumbnail.setImageDrawable(AppCompatResources.getDrawable(activity, R.drawable.ic_vector_warning_colored))
-                    }
-                )
+                if (directory.isRecycleBin() && directory.tmb.isEmpty()) {
+                    // azu24：空的回收桶沒有封面，放灰色垃圾桶圖示（AzuRecycleBinTile）
+                    Glide.with(activity).clear(dirThumbnail)
+                    dirThumbnail.scaleType = ImageView.ScaleType.FIT_CENTER
+                    val icon = activity.resources.getColoredDrawableWithColor(
+                        org.fossify.commons.R.drawable.ic_delete_vector, AZU_EMPTY_BIN_ICON_COLOR
+                    )
+                    dirThumbnail.setImageDrawable(android.graphics.drawable.InsetDrawable(icon, 0.34f))
+                } else {
+                    dirThumbnail.scaleType = ImageView.ScaleType.FIT_CENTER // azu24：讀不到封面時改成 CENTER，格子被重用要改回來
+                    activity.loadImage(
+                        type = thumbnailType,
+                        path = directory.tmb,
+                        target = dirThumbnail,
+                        horizontalScroll = scrollHorizontally,
+                        animateGifs = animateGifs,
+                        cropThumbnails = cropThumbnails,
+                        roundCorners = roundedCorners,
+                        signature = directory.getKey(),
+                        onError = {
+                            dirThumbnail.scaleType = ImageView.ScaleType.CENTER
+                            dirThumbnail.setImageDrawable(AppCompatResources.getDrawable(activity, R.drawable.ic_vector_warning_colored))
+                        }
+                    )
+                }
             }
 
             dirPin.beVisibleIf(pinnedFolders.contains(directory.path))
@@ -1140,5 +1152,6 @@ class DirectoryAdapter(
 
     private companion object {
         const val AZU_VIEW_HEADER = 1
+        const val AZU_EMPTY_BIN_ICON_COLOR = 0xFF9E9E9E.toInt() // 灰 500，格子底色是近黑的佔位色
     }
 }

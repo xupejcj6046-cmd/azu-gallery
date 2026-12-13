@@ -87,6 +87,10 @@ class ChangeGroupingDialog(val activity: BaseSimpleActivity, val path: String = 
             config.groupBy = grouping
         }
 
+        // azu24：使用者自己選了分組，之前因為排序而暫時關掉的日期分組就不要再自動恢復
+        org.fossify.gallery.azu.AzuSortGrouping.setSaved(activity, pathToUse, null)
+        org.fossify.gallery.azu.AzuSortGrouping.setSaved(activity, "", null)
+
         callback()
     }
 }

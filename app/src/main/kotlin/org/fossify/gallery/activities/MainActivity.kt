@@ -1636,6 +1636,14 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
             .distinctBy { it.path.getDistinctPath() }
             .toMutableList() as ArrayList<Directory>
 
+        // azu24：回收桶空的也放在資料夾列表（原本只有裡面有東西才出現）；設定或長按「隱藏」關掉的照舊不放
+        if (org.fossify.gallery.azu.AzuRecycleBinTile.shouldAdd(
+                config.useRecycleBin, config.showRecycleBinAtFolders, mIsThirdPartyIntent, mCurrentPathPrefix, distinctDirs.map { it.path }
+            )
+        ) {
+            distinctDirs.add(org.fossify.gallery.azu.AzuRecycleBinTile.emptyBin(this))
+        }
+
         val sortedDirs = getSortedDirectories(distinctDirs)
         var dirsToShow = getDirsToShow(
             dirs = sortedDirs,
@@ -1889,6 +1897,8 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
     }
 
     override fun refreshItems() {
+        // azu24：長按回收桶「隱藏」後，主選單的「開啟回收桶」要馬上出現（原本要等下次回到這個畫面）
+        runOnUiThread { if (!isDestroyed) refreshMenuItems() }
         getDirectories()
     }
 

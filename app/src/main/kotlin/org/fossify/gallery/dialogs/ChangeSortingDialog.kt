@@ -1,7 +1,10 @@
 package org.fossify.gallery.dialogs
 
 import android.content.DialogInterface
+import android.widget.Toast
 import org.fossify.commons.activities.BaseSimpleActivity
+import org.fossify.commons.extensions.toast
+import org.fossify.gallery.azu.AzuSortGrouping
 import org.fossify.commons.extensions.beGoneIf
 import org.fossify.commons.extensions.beVisibleIf
 import org.fossify.commons.extensions.getAlertDialogBuilder
@@ -148,8 +151,36 @@ class ChangeSortingDialog(
             }
         }
 
-        if (currSorting != sorting) {
+        val groupingChanged = !isDirectorySorting && azuSyncGrouping(sorting)
+        if (currSorting != sorting || groupingChanged) {
             callback()
         }
+    }
+
+    // azu24：照日期分組時，排序的遞增／遞減也套到組的先後；照名稱、大小等排序時先不分組（改回日期排序再恢復）。
+    // 原本排序只在同一組裡面排，「全部照片」預設照日期分組，改了看起來沒反應。見 AzuSortGrouping
+    private fun azuSyncGrouping(sorting: Int): Boolean {
+        // 排序存到哪裡，分組就改哪裡（Codex 審查：排序改成套用到全部、分組卻只改這個資料夾，別的畫面還是沒反應）
+        val scopes = AzuSortGrouping.scopes(
+            binding.sortingDialogUseForThisFolder.isChecked, config.hasCustomGrouping(pathToUse), pathToUse
+        )
+        var changed = false
+        var shown = AzuSortGrouping.Change.NONE // 提示看最後一個範圍：這個畫面實際用的分組
+        for (scope in scopes) {
+            val grouping = if (scope.isEmpty()) config.groupBy else config.getFolderGrouping(scope)
+            val result = AzuSortGrouping.plan(sorting, grouping, AzuSortGrouping.saved(activity, scope))
+            AzuSortGrouping.setSaved(activity, scope, result.saved)
+            shown = result.change
+            if (result.grouping == grouping) continue
+            if (scope.isEmpty()) config.groupBy = result.grouping else config.saveFolderGrouping(scope, result.grouping)
+            changed = true
+        }
+
+        when (shown) {
+            AzuSortGrouping.Change.TURNED_OFF -> activity.toast(R.string.azu_sort_grouping_off, Toast.LENGTH_LONG)
+            AzuSortGrouping.Change.RESTORED -> activity.toast(R.string.azu_sort_grouping_restored)
+            else -> {}
+        }
+        return changed
     }
 }

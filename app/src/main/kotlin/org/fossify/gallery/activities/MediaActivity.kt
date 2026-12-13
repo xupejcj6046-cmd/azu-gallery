@@ -348,7 +348,10 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
                 && File(config.defaultFolder).compareTo(File(mPath)) == 0
 
         binding.mediaMenu.requireToolbar().menu.apply {
-            findItem(R.id.group).isVisible = !config.scrollHorizontally
+            // azu24：「最近編輯」固定照編輯時間排、不分組，排序和分組選了都不會變，不給這兩個鈕
+            val azuCanSort = org.fossify.gallery.azu.AzuSortGrouping.canSort(mPath)
+            findItem(R.id.group).isVisible = !config.scrollHorizontally && azuCanSort
+            findItem(R.id.sort).isVisible = azuCanSort
 
             findItem(R.id.empty_recycle_bin).isVisible = mPath == RECYCLE_BIN
             findItem(R.id.empty_disable_recycle_bin).isVisible = mPath == RECYCLE_BIN
