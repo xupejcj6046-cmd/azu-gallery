@@ -57,6 +57,8 @@ object AzuUpdates {
         // azu24：出處標示（GPL-3.0；測試者沒認出是 Fossify 改的）
         AzuAboutHooks.basedOnName = UPSTREAM_NAME
         AzuAboutHooks.basedOnUrl = UPSTREAM_URL
+        // azu24：第三方授權補上 libarchive、LiteRT、TinyCLIP、PaddleOCR 等（原本只寫在 NOTICE.txt）
+        AzuAboutHooks.extraLicenses = { context -> AzuLicenses.list(AzuAi.isAvailable(context)) }
     }
 
     const val UPSTREAM_NAME = "Fossify Gallery"

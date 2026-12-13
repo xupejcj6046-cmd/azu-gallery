@@ -20,4 +20,10 @@ object AzuAboutHooks {
      */
     var basedOnName: String? = null
     var basedOnUrl: String? = null
+
+    /**
+     * azu24：「第三方授權」頁另外列的元件（Fossify 的清單只有它自己用的程式庫）。
+     * 回傳的 License id 不參與篩選，全部列在原本清單後面。
+     */
+    var extraLicenses: ((android.content.Context) -> List<org.fossify.commons.models.License>)? = null
 }

@@ -12,6 +12,7 @@ import org.fossify.commons.compose.screens.LicenseScreen
 import org.fossify.commons.compose.theme.AppThemeSurface
 import org.fossify.commons.extensions.launchViewIntent
 import org.fossify.commons.helpers.APP_LICENSES
+import org.fossify.commons.helpers.AzuAboutHooks
 import org.fossify.commons.helpers.LICENSE_ANDROID_LAME
 import org.fossify.commons.helpers.LICENSE_APNG
 import org.fossify.commons.helpers.LICENSE_AUDIO_RECORD_VIEW
@@ -60,7 +61,9 @@ class LicenseActivity : BaseComposeActivity() {
             val licenseMask = remember { intent.getLongExtra(APP_LICENSES, 0) or LICENSE_KOTLIN }
             val thirdPartyLicenses by remember {
                 derivedStateOf {
-                    initLicenses().filter { licenseMask and it.id != 0L }.toImmutableList()
+                    // azu24：加上分支版自己用到的元件（AzuAboutHooks.extraLicenses）
+                    (initLicenses().filter { licenseMask and it.id != 0L } +
+                        AzuAboutHooks.extraLicenses?.invoke(this@LicenseActivity).orEmpty()).toImmutableList()
                 }
             }
             AppThemeSurface {

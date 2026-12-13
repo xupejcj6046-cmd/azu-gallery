@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="azu_lic_libarchive_title">libarchive（看 RAR／7z 漫畫檔）</string>
+    <string name="azu_lic_bzip2_title">bzip2（libarchive 用到的壓縮程式庫）</string>
+    <string name="azu_lic_lz4_title">LZ4（libarchive 用到的壓縮程式庫）</string>
+    <string name="azu_lic_zstd_title">Zstandard（libarchive 用到的壓縮程式庫）</string>
+    <string name="azu_lic_xz_title">XZ Utils／liblzma（libarchive 用到的壓縮程式庫）</string>
+    <string name="azu_lic_mbedtls_title">Mbed TLS 加解密（libarchive 用到的程式庫）</string>
+    <string name="azu_lic_litert_title">LiteRT（手機上跑 AI 模型的程式庫）</string>
+    <string name="azu_lic_tinyclip_title">TinyCLIP（AI 看圖搜尋模型）</string>
+    <string name="azu_lic_clip_title">OpenAI CLIP（AI 搜尋用的詞彙表）</string>
+    <string name="azu_lic_paddleocr_title">PaddleOCR PP-OCRv5（搜尋圖片裡的文字）</string>
+    <string name="azu_lic_opencc_title">OpenCC（繁簡字對照表）</string>
+</resources>
