@@ -13,7 +13,7 @@
 | `gradle.properties`、`app/build.gradle.kts` | 套件名稱改成 `com.azucat.gallery`（程式內部的 namespace 仍是 `org.fossify.gallery`，方便合併上游） |
 | `app/src/foss/res/`（新增檔案） | App 名稱「阿梓相簿」、圖示（阿梓相簿作者自己畫的插畫，原圖在 `graphics/azu-icon-source.jpg`）、`is_paid_app=true`（不跳評分／捐款視窗）、`azu_repo_url`（關於頁連結） |
 | `app/src/foss/AndroidManifest.xml`（新增） | 19 個圖示顏色入口改用 `com.azucat.gallery` 開頭的名稱；看本畫面；查詢手機上能播影片的 App |
-| `gradle/libs.versions.toml` | Commons 版本改成 `7.1.3-azu1`（`commons/` 裡的修改版） |
+| `gradle/libs.versions.toml` | Commons 版本改成 `7.1.3-azu2`（`commons/` 裡的修改版） |
 | `commons/`（第 2 個 commit 是原版，之後才是修改） | 把 `com.azucat.` 當成正式版（不跳「假冒版」警告、不跳過 SD 卡授權、不鎖主題顏色）；付費版不顯示關於頁的捐款連結；設定 `azu_repo_url` 後，關於頁的 GitHub、已知問題、邀請、隱私權政策改指向分支版，並隱藏 Fossify 的 Reddit、Telegram、客服信箱；改名時不刪原檔、不蓋掉同名檔 |
 | `app/src/main/kotlin/org/fossify/gallery/azu/`（新增） | 看本模式（翻頁模式可雙指放大）、自然排序、搬移／隱藏前的確認、有動畫的雙指縮放欄位數、指定用哪個 App 開影片 |
 | 原檔裡標了 `阿梓相簿` 的幾行 | 選單入口、刪除／搬移確認、「跳過回收桶」不記住、隱藏失敗不改資料庫、「僅媒體」記住、影片預設用內建播放器、影片讀檔錯誤時自動重試 |

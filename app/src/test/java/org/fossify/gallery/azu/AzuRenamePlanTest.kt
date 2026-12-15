@@ -251,4 +251,18 @@ class AzuRenamePlanTest {
         assertEquals(5000, steps.size)
         assertTrue("5000 個算了 $ms ms", ms < 1000)
     }
+
+    @Test
+    fun sameSourceCannotBeNumberedTwice() {
+        val rows = plan(listOf(file("/x/a.jpg"), file("/x/A.jpg"), file("/x/b.jpg")), Options(numbering = true))
+        assertEquals(Problem.DUPLICATE, rows[0].problem)
+        assertEquals(Problem.DUPLICATE, rows[1].problem)
+        assertFalse(AzuRenamePlan.canRun(rows))
+    }
+
+    @Test
+    fun sameNameInSeparateFoldersIsAllowed() {
+        val rows = plan(listOf(file("/x/a.jpg"), file("/y/a.jpg")), Options(prefix = "new-"))
+        assertTrue(AzuRenamePlan.canRun(rows))
+    }
 }

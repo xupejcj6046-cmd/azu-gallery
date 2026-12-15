@@ -46,7 +46,7 @@ object AzuBatchRename {
             return
         }
         val moving = rows.filter { it.changed && it.problem == null }
-        if (moving.isEmpty()) return
+        if (!AzuRenamePlan.canRun(rows)) return
         // 互換名字的兩張圖大小、修改時間一模一樣：縮圖鍵不會變，做完替這幾個換縮圖鍵（很少見，平常是空的）
         // （在背景量，見最下面：5000 張在主執行緒量檔案會超過 5 秒，系統當成沒回應）
         var staleThumbs: Set<String> = emptySet()

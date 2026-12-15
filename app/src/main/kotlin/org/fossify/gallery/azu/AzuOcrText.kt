@@ -75,7 +75,11 @@ object AzuOcrText {
             sb.append(n)
             if (sb.length >= MAX_TEXT) break
         }
-        return if (sb.length > MAX_TEXT) sb.substring(0, MAX_TEXT) else sb.toString()
+        // 長度上限以 UTF-16 計，避免截斷代理對或留下半個段落分隔符。
+        if (sb.length > MAX_TEXT) sb.setLength(MAX_TEXT)
+        if (sb.lastOrNull()?.isHighSurrogate() == true) sb.setLength(sb.length - 1)
+        if (sb.lastOrNull() == '\n') sb.setLength(sb.length - 1)
+        return sb.toString()
     }
 
     /**
@@ -117,10 +121,12 @@ object AzuOcrText {
      */
     fun share(stored: String, queryNorm: String): Double {
         if (!contains(stored, queryNorm)) return 0.0
-        var total = 0
-        for (c in stored) if (c != '\n') total++
+        val total = stored.codePointCount(0, stored.length) - stored.count { it == '\n' }
         if (total <= 0) return 0.0
-        return min(1.0, queryNorm.length.toDouble() / total)
+        val size = queryNorm.codePointCount(0, queryNorm.length)
+        // 兩字短詞可能由不相干段落的首尾拼成。保留命中，僅降低排序權重。
+        val weight = if (size == 2 && !stored.contains(queryNorm)) 0.5 else 1.0
+        return min(1.0, size.toDouble() / total) * weight
     }
 
     private fun crossContains(s: String, aStart: Int, aEnd: Int, bStart: Int, bEnd: Int, q: String): Boolean {

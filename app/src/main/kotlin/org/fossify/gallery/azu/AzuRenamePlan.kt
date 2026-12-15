@@ -113,6 +113,16 @@ object AzuRenamePlan {
             if (names[i] != item.name) problems[i] = check(item.name, bases[i].first, names[i])
         }
 
+        // 同一來源不能被兩個流水號各搬一次；預覽就標出所有重複列。
+        val firstSource = HashMap<String, Int>()
+        items.forEachIndexed { i, item ->
+            val previous = firstSource.put(key(item.path), i)
+            if (previous != null) {
+                problems[previous] = Problem.DUPLICATE
+                problems[i] = Problem.DUPLICATE
+            }
+        }
+
         // 同一批改成同一個名字（同一個資料夾裡、不分大小寫）
         val targets = HashMap<String, MutableList<Int>>()
         items.forEachIndexed { i, item ->

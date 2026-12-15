@@ -275,4 +275,25 @@ class AzuOcrTextTest {
         assertEquals(2f, AzuOcrText.median(floatArrayOf(3f, 1f, 2f)), 0f)
         assertEquals(2.5f, AzuOcrText.median(floatArrayOf(4f, 1f, 2f, 3f)), 0f)
     }
+
+    @Test
+    fun shortCrossLineMatchRanksBelowSameLengthDirectMatch() {
+        val q = n("火鍋")
+        val direct = stored("今晚吃火鍋")
+        val wrapped = stored("今晚吃火", "鍋")
+        assertTrue(AzuOcrText.contains(wrapped, q))
+        assertTrue(AzuOcrText.share(wrapped, q) > 0)
+        assertTrue(AzuOcrText.share(wrapped, q) < AzuOcrText.share(direct, q))
+        assertEquals(0.4, AzuOcrText.share(direct, q), 1e-9)
+        assertEquals(1.0, AzuOcrText.share(stored("不想", "上班"), n("不想上班")), 1e-9)
+    }
+
+    @Test
+    fun supplementaryCharactersCountOnceAndAreNeverCutInHalf() {
+        val rare = "\uD840\uDC00"
+        assertEquals(0.5, AzuOcrText.share(stored(rare + "字"), rare), 1e-9)
+        val long = "字".repeat(AzuOcrText.MAX_TEXT - 1)
+        assertEquals(long, stored(long + rare))
+        assertEquals(long, stored(long, "尾"))
+    }
 }

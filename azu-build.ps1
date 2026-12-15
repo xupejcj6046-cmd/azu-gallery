@@ -6,7 +6,7 @@
 #                             （檔名會加上 -emulator；這種檔案比較大，不要拿去發佈）
 # 為什麼要這樣繞：
 #   1. 安卓編譯工具不接受中文路徑 → 用 subst 把 D:\相簿App 掛成 G:\ 再編
-#   2. Gallery 依賴 commons\ 裡修改過的 Fossify Commons → 先編好放到本機程式庫（mavenLocal），版本 7.1.3-azu1
+#   2. Gallery 依賴 commons\ 裡修改過的 Fossify Commons → 先編好放到本機程式庫（mavenLocal），版本 7.1.3-azu2
 param([switch]$Debug, [switch]$Emulator, [switch]$NoAi)
 $ErrorActionPreference = 'Stop'
 
@@ -23,7 +23,7 @@ if (-not (Test-Path 'G:\azu-build.ps1')) { throw 'G: 已經被別的東西佔用
 $ErrorActionPreference = 'Continue'
 Push-Location 'G:\commons'
 try {
-    & .\gradlew.bat :commons:publishToMavenLocal '-PVERSION=7.1.3-azu1' '-Pksp.incremental=false' --no-daemon
+    & .\gradlew.bat :commons:publishToMavenLocal '-PVERSION=7.1.3-azu2' '-Pksp.incremental=false' --no-daemon
     if ($LASTEXITCODE -ne 0) { throw 'Commons 編譯失敗' }
     Set-Location 'G:\'
     $task = if ($Debug) { 'assembleFossDebug' } else { 'assembleFossRelease' }

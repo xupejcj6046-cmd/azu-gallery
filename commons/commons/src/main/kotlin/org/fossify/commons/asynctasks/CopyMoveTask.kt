@@ -19,8 +19,8 @@ import org.fossify.commons.helpers.isOreoPlus
 import org.fossify.commons.interfaces.CopyMoveListener
 import org.fossify.commons.models.FileDirItem
 import java.io.File
-import java.io.InputStream
-import java.io.OutputStream
+import java.io.IOException
+import org.fossify.commons.helpers.AzuTransfer
 import java.lang.ref.WeakReference
 
 class CopyMoveTask(
@@ -31,6 +31,7 @@ class CopyMoveTask(
     private val PROGRESS_RECHECK_INTERVAL = 500L
 
     private var mListener: WeakReference<CopyMoveListener>? = null
+    private var transferFailed = false
     private var mTransferredFiles = ArrayList<FileDirItem>()
     private var mFileDirItemsToDelete = ArrayList<FileDirItem>()        // confirm the deletion of files on Android 11 from Downloads and Android at once
     private var mDocuments = LinkedHashMap<String, DocumentFile?>()
@@ -118,7 +119,7 @@ class CopyMoveTask(
         val listener = mListener?.get() ?: return
 
         if (success) {
-            listener.copySucceeded(copyOnly, mTransferredFiles.size >= mFileCountToCopy, mDestinationPath, mTransferredFiles.size == 1)
+            listener.copySucceeded(copyOnly, !transferFailed && mTransferredFiles.size >= mFileCountToCopy, mDestinationPath, mTransferredFiles.size == 1)
         } else {
             listener.copyFailed()
         }
@@ -254,57 +255,44 @@ class CopyMoveTask(
         }
 
         mCurrFilename = source.name
-        var inputStream: InputStream? = null
-        var out: OutputStream? = null
         try {
             if (!mDocuments.containsKey(directory) && activity.needsStupidWritePermissions(destination.path)) {
                 mDocuments[directory] = activity.getDocumentFile(directory)
             }
-
-            out = activity.azuNewFileOutputStreamSync(destination.path, source.path.getMimeType(), mDocuments[directory])
-            inputStream = activity.getFileInputStreamSync(source.path)!!
-
-            var copiedSize = 0L
-            val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-            var bytes = inputStream.read(buffer)
-            while (bytes >= 0) {
-                out!!.write(buffer, 0, bytes)
-                copiedSize += bytes
-                mCurrentProgress += bytes
-                bytes = inputStream.read(buffer)
-            }
-
-            out?.flush()
-
-            if (source.size == copiedSize && activity.getDoesFilePathExist(destination.path)) {
-                mTransferredFiles.add(source)
-                // Azu 相簿：先把檔案關好，再把日期改回原本的。
-                // 原本是先改日期才關檔，Android 11 以上關檔時系統會把修改日期又寫成「現在」，
-                // 結果搬移、複製後的照片日期都變成今天。
-                inputStream.close()
-                out?.close()
-                if (copyOnly) {
-                    activity.rescanPath(destination.path) {
-                        if (activity.baseConfig.keepLastModified) {
-                            updateLastModifiedValues(source, destination)
-                            activity.rescanPath(destination.path)
-                        }
+            val original = File(source.path)
+            val before = original.lastModified()
+            AzuTransfer.copy(
+                expected = source.size,
+                source = { activity.getFileInputStreamSync(source.path) },
+                create = {
+                    if (activity.getDoesFilePathExist(destination.path)) throw IOException("目的檔案已存在，未覆蓋")
+                    activity.azuNewFileOutputStreamSync(destination.path, source.path.getMimeType(), mDocuments[directory])
+                },
+                readBack = if (copyOnly) null else ({ activity.getFileInputStreamSync(destination.path) }),
+                progress = { mCurrentProgress += it },
+            )
+            if (!activity.getDoesFilePathExist(destination.path)) throw IOException("找不到目的檔案，已保留原檔")
+            if (copyOnly) {
+                activity.rescanPath(destination.path) {
+                    if (activity.baseConfig.keepLastModified) {
+                        updateLastModifiedValues(source, destination)
+                        activity.rescanPath(destination.path)
                     }
-                } else if (activity.baseConfig.keepLastModified) {
+                }
+            } else {
+                if (activity.baseConfig.keepLastModified) {
                     updateLastModifiedValues(source, destination)
                     activity.rescanPath(destination.path)
-                    deleteSourceFile(source)
-                } else {
-                    inputStream.close()
-                    out?.close()
-                    deleteSourceFile(source)
                 }
+                if (before > 0L && (original.lastModified() != before || original.length() != source.size)) {
+                    throw IOException("搬移期間來源檔案已變更，已保留原檔")
+                }
+                deleteSourceFile(source)
             }
+            mTransferredFiles.add(source)
         } catch (e: Exception) {
+            transferFailed = true
             activity.showErrorToast(e)
-        } finally {
-            inputStream?.close()
-            out?.close()
         }
     }
 
@@ -312,7 +300,11 @@ class CopyMoveTask(
         copyOldLastModified(source.path, destination.path)
         val lastModified = File(source.path).lastModified()
         if (lastModified != 0L) {
-            File(destination.path).setLastModified(lastModified)
+            val file = File(destination.path)
+            val restored = file.setLastModified(lastModified)
+            if (!copyOnly && !restored && file.lastModified() != lastModified) {
+                throw IOException("目的檔案無法保留日期，已保留原檔")
+            }
         }
     }
 
