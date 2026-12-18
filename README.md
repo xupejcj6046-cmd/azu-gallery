@@ -134,6 +134,8 @@ Get-FileHash .\AzuGallery-1.14.3-azu22.apk -Algorithm SHA256
 
 覺得好用的話，可以到 [Ko-fi 請我喝杯咖啡](https://ko-fi.com/azucatcom)。不贊助也能使用全部功能。
 
+台灣用戶可以用新台幣贊助：每次 NT$50 起，金額自由填寫，可用信用卡、超商代碼或 ATM 付款。贊助不會解鎖任何功能，App 全部免費使用。
+
 ## 聯絡
 
 聯絡信箱：xupejcj6046@protonmail.com
