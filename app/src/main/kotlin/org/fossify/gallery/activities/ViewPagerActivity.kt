@@ -204,6 +204,7 @@ class ViewPagerActivity : BaseViewerActivity(), ViewPager.OnPageChangeListener, 
     private var mShowAll = false
     private var mIsSlideshowActive = false
     private var mPrevHashcode = 0
+    private var azuThumbKeysGen = org.fossify.gallery.azu.AzuThumbKeys.generation
 
     private var mSlideshowHandler = Handler()
     private var mSlideshowInterval = SLIDESHOW_DEFAULT_INTERVAL
@@ -267,6 +268,14 @@ class ViewPagerActivity : BaseViewerActivity(), ViewPager.OnPageChangeListener, 
 
         val filename = getCurrentMedium()?.name ?: mPath.getFilenameFromPath()
         binding.mediumViewerToolbar.title = filename
+
+        // Azu 相簿：編輯器是用 NEW_TASK 開的，onActivityResult 收不到「存好了」，看圖頁不會重整，
+        // 覆蓋存檔後回來一直顯示編輯前的圖。照片內容換過（縮圖鍵換了）就重新載入這一頁
+        if (azuThumbKeysGen != org.fossify.gallery.azu.AzuThumbKeys.generation && mMediaFiles.isNotEmpty()) {
+            azuThumbKeysGen = org.fossify.gallery.azu.AzuThumbKeys.generation
+            mPrevHashcode = 0
+            refreshViewPager()
+        }
     }
 
     override fun onPause() {
@@ -484,6 +493,8 @@ class ViewPagerActivity : BaseViewerActivity(), ViewPager.OnPageChangeListener, 
                     try {
                         out.use { o -> backup.inputStream().use { it.copyTo(o) } }
                         File(path).setLastModified(backup.lastModified())
+                        // 直接寫回的也要換縮圖鍵（走 AzuSafeWrite 的已經換過），不然看到的還是編輯後的舊快取
+                        org.fossify.gallery.azu.AzuThumbKeys.contentChanged(path)
                         AzuOriginals.forget(this, path)
                         rescanPaths(arrayListOf(path)) {
                             runOnUiThread {
@@ -1484,6 +1495,7 @@ class ViewPagerActivity : BaseViewerActivity(), ViewPager.OnPageChangeListener, 
 
     private fun refreshUI(media: ArrayList<Medium>, refetchViewPagerPosition: Boolean) {
         mPrevHashcode = media.hashCode()
+        azuThumbKeysGen = org.fossify.gallery.azu.AzuThumbKeys.generation
         mMediaFiles = media
 
         if (refetchViewPagerPosition || mPos == -1) {

@@ -139,6 +139,7 @@ class DirectoryAdapter(
     private var cropThumbnails = config.cropThumbnails
     private var groupDirectSubfolders = config.groupDirectSubfolders
     private var currentDirectoriesHash = dirs.hashCode()
+    private var azuThumbKeysGen = org.fossify.gallery.azu.AzuThumbKeys.generation
     private var lockedFolderPaths = ArrayList<String>()
     private var isDragAndDropping = false
     private var startReorderDragListener: StartReorderDragListener? = null
@@ -953,8 +954,11 @@ class DirectoryAdapter(
 
     fun updateDirs(newDirs: ArrayList<Directory>) {
         val directories = newDirs.clone() as ArrayList<Directory>
-        if (directories.hashCode() != currentDirectoriesHash) {
+        // Azu 相簿：資料夾封面那張的內容被換掉（覆蓋編輯）時清單一模一樣，縮圖鍵換了也要重畫
+        val keysGen = org.fossify.gallery.azu.AzuThumbKeys.generation
+        if (directories.hashCode() != currentDirectoriesHash || keysGen != azuThumbKeysGen) {
             currentDirectoriesHash = directories.hashCode()
+            azuThumbKeysGen = keysGen
             dirs = directories
             fillLockedFolders()
             pinnedFolders = config.pinnedFolders

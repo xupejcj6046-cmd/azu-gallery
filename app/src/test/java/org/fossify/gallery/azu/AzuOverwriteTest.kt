@@ -222,6 +222,67 @@ class AzuOverwriteTest {
         assertEquals(editedTime, f.lastModified())
     }
 
+    // ---------------- 4. 覆蓋後看得到編輯後的圖（12/22 試用者回報「按覆蓋會變成沒有編輯過」） ----------------
+
+    /** App 快取裡的那一筆：不照大小排序時 size 是 0（模擬器實測 gallery.db 四張都是 0），修改時間是原檔的 */
+    private fun cached(f: File) = org.fossify.gallery.models.Medium(
+        null, f.name, f.path, f.parent!!, mtime, mtime, 0L, 1, 0, false, 0L, 0L
+    )
+
+    private fun centerRgb(f: File): Color = ImageIO.read(f).let { Color(it.getRGB(it.width / 2, it.height / 2)) }
+
+    private fun near(a: Color, b: Color) = Math.abs(a.red - b.red) < 24 && Math.abs(a.green - b.green) < 24 && Math.abs(a.blue - b.blue) < 24
+
+    @Test
+    fun overwrite_fileHoldsEditedPictureAndIsNotEmpty() {
+        val f = photo()
+        assertTrue("原圖中間是藍色塊", near(centerRgb(f), Color(60, 120, 200)))
+        overwrite(f, tmp.newFolder("originals"))
+        assertTrue("大小不能是 0", f.length() > 0L)
+        assertTrue("同一個路徑上的檔就是編輯後的圖（中間變黃色塊）", near(centerRgb(f), Color(240, 240, 40)))
+        assertTrue("沒有留下暫存檔", f.parentFile!!.listFiles()!!.none { it.name.endsWith(".azusave.tmp") })
+        assertEquals("拍攝日期不變", takenAt, tag(f, 0x9003))
+        assertEquals("修改時間不變", mtime, f.lastModified())
+    }
+
+    @Test
+    fun overwrite_changesThumbnailKeyEvenThoughDateAndCachedSizeStayTheSame() {
+        val f = photo("IMG_KEY.jpg")
+        val medium = cached(f)
+        val before = medium.getSignature()
+        val gen = AzuThumbKeys.generation
+        overwrite(f, tmp.newFolder("originals"))
+        // 快取那一筆照樣是同一個路徑、同一個修改時間、大小 0：只有縮圖鍵換了，格子和看圖頁才會重新讀檔
+        assertEquals(mtime, f.lastModified())
+        assertNotEquals("覆蓋後縮圖鍵一定要換，不然顯示的是快取裡編輯前的圖", before, medium.getSignature())
+        assertTrue("清單也要知道要重畫", AzuThumbKeys.generation > gen)
+    }
+
+    @Test
+    fun restore_changesThumbnailKeyAgain() {
+        val f = photo("IMG_BACK.jpg")
+        val medium = cached(f)
+        val backup = overwrite(f, tmp.newFolder("originals"))
+        val edited = medium.getSignature()
+        assertEquals(AzuSafeWrite.Result.OK, AzuOriginals.writeBack(backup, f))
+        assertNotEquals("復原成原圖後也要換鍵，不然看到的是編輯後的快取", edited, medium.getSignature())
+    }
+
+    @Test
+    fun failedOrNewWrite_keepsThumbnailKey() {
+        val f = photo("IMG_FAIL.jpg")
+        val medium = cached(f)
+        val before = medium.getSignature()
+        assertEquals(AzuSafeWrite.Result.FAILED, AzuSafeWrite.replace(f, verify = ::decodes) { false })
+        assertEquals("沒換上就不用換鍵", before, medium.getSignature())
+        // 另存新檔（原本沒有這個檔）不用換鍵，紀錄不會一直變多
+        val fresh = File(tmp.root, "IMG_NEW.jpg")
+        val freshKey = cached(fresh).getSignature()
+        val bytes = jpeg(image(32, 24, Color.RED, Color.BLUE))
+        assertEquals(AzuSafeWrite.Result.OK, AzuSafeWrite.replace(fresh, verify = ::decodes) { it.write(bytes); true })
+        assertEquals(freshKey, cached(fresh).getSignature())
+    }
+
     @Test
     fun copyOriginal_missingSourceLeavesNothing() {
         val originals = tmp.newFolder("originals")

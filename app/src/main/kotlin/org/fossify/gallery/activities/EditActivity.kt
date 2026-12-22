@@ -1299,6 +1299,8 @@ class EditActivity : BaseCropActivity() {
             toast(R.string.image_editing_failed)
             return
         }
+        // Azu 相簿：直接寫進原檔（換不上暫存檔時）一樣要換縮圖鍵，不然回到相簿看到的還是舊圖（走 AzuSafeWrite 的已經換過）
+        org.fossify.gallery.azu.AzuThumbKeys.contentChanged(file.absolutePath)
         azuAfterBitmapSaved(file)
     }
 
@@ -1348,6 +1350,11 @@ class EditActivity : BaseCropActivity() {
                     out.close()
                     out = null
                     AzuKeepDates.restoreContentUri(this, uri, azuSourceLastModified)
+                    // 存回原本那張：修改時間改回原本的，縮圖鍵要換（見 AzuThumbKeys.contentChanged）
+                    try {
+                        getRealPathFromURI(uri)?.let { org.fossify.gallery.azu.AzuThumbKeys.contentChanged(it) }
+                    } catch (_: Exception) {
+                    }
                 }
 
                 runOnUiThread {

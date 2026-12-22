@@ -233,6 +233,106 @@ class AzuSafeWriteTest {
         assertTrue(AzuSafeWrite.canRewriteInPlace(still.path))
     }
 
+    // ---- 覆蓋已經存在的照片：寫進同一個檔，不改名蓋過去（Android 11 改名蓋過去後，別的 App 和相簿自己會一直讀到舊圖） ----
+
+    @Test
+    fun overwriteExisting_writesIntoSameFile() {
+        val f = photo()
+        // 同一個檔案的第二個名字（硬連結）：寫進原檔，兩個名字都看到新內容；改名換上一個新檔，硬連結還是舊內容
+        // （注意：Windows 的 File.renameTo 不能蓋過已存在的檔，舊做法在 Windows 上也會走複製；這項在 Linux／手機上才分得出新舊做法，
+        // 實機的對照靠 tools/safety-test/overwrite_check.py）
+        val link = File(tmp.newFolder("links"), "same.jpg")
+        java.nio.file.Files.createLink(link.toPath(), f.toPath())
+        val r = AzuSafeWrite.replace(f, verify = { true }) { it.write(byteArrayOf(9, 8, 7, 6)); true }
+        assertEquals(AzuSafeWrite.Result.OK, r)
+        assertArrayEquals(byteArrayOf(9, 8, 7, 6), f.readBytes())
+        assertArrayEquals("要寫進原本那個檔，不是換一個新檔上去", byteArrayOf(9, 8, 7, 6), link.readBytes())
+        assertTrue(leftovers(f.parentFile!!).isEmpty())
+    }
+
+
+    @Test
+    fun overwriteExisting_whileSomeoneIsReadingTheOldFile() {
+        // 看圖頁的區塊解碼器會一直開著原檔；Windows 上開著的檔不能被改名蓋過，正好也驗證寫進去的做法不怕
+        val f = photo()
+        f.inputStream().use { reader ->
+            reader.read()
+            val r = AzuSafeWrite.replace(f, verify = { true }) { it.write(byteArrayOf(5, 5, 5)); true }
+            assertEquals(AzuSafeWrite.Result.OK, r)
+        }
+        assertArrayEquals(byteArrayOf(5, 5, 5), f.readBytes())
+        assertTrue(leftovers(f.parentFile!!).isEmpty())
+    }
+
+    @Test
+    fun newFile_stillCreatedByRename() {
+        val dir = tmp.newFolder("newfile")
+        val f = File(dir, "new.jpg")
+        val r = AzuSafeWrite.replace(f, verify = { true }) { it.write(byteArrayOf(1, 2)); true }
+        assertEquals(AzuSafeWrite.Result.OK, r)
+        assertArrayEquals(byteArrayOf(1, 2), f.readBytes())
+        assertTrue(leftovers(dir).isEmpty())
+    }
+
+    @Test
+    fun copyJournalCleanedAfterSuccess() {
+        val files = tmp.newFolder("copyok")
+        AzuSafeWrite.init(files)
+        val f = photo()
+        AzuSafeWrite.replace(f, verify = { true }) { it.write(byteArrayOf(4)); true }
+        assertTrue((File(files, "azu_safe_write_copy").listFiles() ?: emptyArray()).isEmpty())
+        assertTrue((File(files, "azu_safe_write").listFiles() ?: emptyArray()).isEmpty())
+    }
+
+    @Test
+    fun killedWhileWritingIntoOriginal_finishedOnNextStart() {
+        val files = tmp.newFolder("copykilled")
+        AzuSafeWrite.init(files)
+        val f = photo()
+        val newContent = ByteArray(8000) { (it * 7).toByte() }
+        // 模擬：暫存檔已經確認好，抄進原檔抄到一半被砍掉（原檔只剩前 100 個位元組）
+        val left = File(f.parentFile, ".photo.jpg.abc.azusave.tmp").apply { writeBytes(newContent) }
+        f.writeBytes(newContent.copyOf(100))
+        val copyEntry = File(files, "azu_safe_write_copy/c.txt").apply { parentFile!!.mkdirs(); writeText(left.absolutePath + "\n" + f.absolutePath) }
+        val entry = File(files, "azu_safe_write/j.txt").apply { parentFile!!.mkdirs(); writeText(left.absolutePath) }
+        copyEntry.setLastModified(System.currentTimeMillis() - 120_000L)
+        entry.setLastModified(System.currentTimeMillis() - 120_000L)
+        AzuSafeWrite.cleanupLeftovers()
+        assertArrayEquals("下次開 App 要把確認過的新內容抄完", newContent, f.readBytes())
+        assertFalse(left.exists())
+        assertFalse(copyEntry.exists())
+        assertFalse(entry.exists())
+    }
+
+    @Test
+    fun copyJournalWithoutTemp_leavesPhotoAlone() {
+        val files = tmp.newFolder("copygone")
+        AzuSafeWrite.init(files)
+        val f = photo()
+        val copyEntry = File(files, "azu_safe_write_copy/c.txt").apply {
+            parentFile!!.mkdirs(); writeText(File(f.parentFile, ".photo.jpg.zz.azusave.tmp").absolutePath + "\n" + f.absolutePath)
+        }
+        copyEntry.setLastModified(System.currentTimeMillis() - 120_000L)
+        AzuSafeWrite.cleanupLeftovers()
+        assertArrayEquals(original, f.readBytes())
+        assertFalse(copyEntry.exists())
+    }
+
+    @Test
+    fun copyJournalPointingElsewhere_notCopied() {
+        // 紀錄被改成「把暫存檔抄到別的資料夾的檔」：不照做（只抄回同一個資料夾的原檔）
+        val files = tmp.newFolder("copyelsewhere")
+        AzuSafeWrite.init(files)
+        val other = tmp.newFolder("other")
+        val victim = File(other, "v.jpg").apply { writeBytes(original) }
+        val left = File(tmp.root, ".x.jpg.q.azusave.tmp").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+        val copyEntry = File(files, "azu_safe_write_copy/c.txt").apply { parentFile!!.mkdirs(); writeText(left.absolutePath + "\n" + victim.absolutePath) }
+        copyEntry.setLastModified(System.currentTimeMillis() - 120_000L)
+        AzuSafeWrite.cleanupLeftovers()
+        assertArrayEquals(original, victim.readBytes())
+        assertFalse("看不懂的紀錄刪掉，不要一直留著", copyEntry.exists())
+    }
+
     /** 沒先備份的呼叫端關掉「複製蓋過去」：改名換不上就失敗，原本的東西不動、暫存檔不留 */
     @Test
     fun noCopyFallbackWhenNotAllowed() {

@@ -860,6 +860,8 @@ fun Activity.fileRotatedSuccessfully(path: String, lastModified: Long) {
         updateLastModified(path, lastModified)
     }
 
+    // Azu 相簿：修改時間改回原本的，縮圖鍵「路徑-修改時間-大小」可能完全沒變，清快取擋不住同一格重用舊圖，要換鍵
+    org.fossify.gallery.azu.AzuThumbKeys.contentChanged(path)
     Picasso.get().invalidate(path.getFileKey(lastModified))
     // we cannot refresh a specific image in Glide Cache, so just clear it all
     val glide = Glide.get(applicationContext)
@@ -1012,6 +1014,7 @@ fun BaseSimpleActivity.resizeImage(oldPath: String, newPath: String, size: Point
                     }
                     // 關檔之後才抄 EXIF；記憶卡走 SAF 時路徑寫不進去，會改用 SAF 寫
                     if (ok) AzuKeepDates.writeExif(this, oldExif, newFile.absolutePath)
+                    if (ok) org.fossify.gallery.azu.AzuThumbKeys.contentChanged(newFile.absolutePath)
                     callback(ok)
                 } else {
                     callback(false)

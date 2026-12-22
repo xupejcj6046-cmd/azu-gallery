@@ -120,6 +120,7 @@ class MediaAdapter(
     private val isListViewType = viewType == VIEW_TYPE_LIST
     private var rotatedImagePaths = ArrayList<String>()
     private var currentMediaHash = media.hashCode()
+    private var azuThumbKeysGen = org.fossify.gallery.azu.AzuThumbKeys.generation
     private val hasOTGConnected = activity.hasOTGConnected()
 
     private var scrollHorizontally = config.scrollHorizontally
@@ -674,8 +675,11 @@ class MediaAdapter(
 
     fun updateMedia(newMedia: ArrayList<ThumbnailItem>) {
         val thumbnailItems = newMedia.clone() as ArrayList<ThumbnailItem>
-        if (thumbnailItems.hashCode() != currentMediaHash) {
+        // Azu 相簿：照片內容被換掉（覆蓋編輯、復原原圖）時清單可能一模一樣，縮圖鍵換了也要重畫，不然格子還是舊圖
+        val keysGen = org.fossify.gallery.azu.AzuThumbKeys.generation
+        if (thumbnailItems.hashCode() != currentMediaHash || keysGen != azuThumbKeysGen) {
             currentMediaHash = thumbnailItems.hashCode()
+            azuThumbKeysGen = keysGen
             media = thumbnailItems
             notifyDataSetChanged()
             finishActMode()

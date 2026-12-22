@@ -15,7 +15,17 @@ import java.io.RandomAccessFile
  * 會把新內容寫進「已經存在的照片」的地方（編輯「儲存」、旋轉非 JPG、調整尺寸、復原原圖）都走這裡：
  * 1. 先寫到同一個資料夾的隱藏暫存檔（`.檔名.azusave.tmp`，媒體庫不會收進去）
  * 2. 檢查暫存檔真的寫完、打得開（大小 > 0、解得出寬高）
- * 3. 才用改名一次換上原檔（同一個資料夾，改名是一瞬間的事；中途閃退或沒電，原檔還是完整的舊檔）
+ * 3. 原本沒有這個檔：改名成正式檔名。
+ *    原本就有這個檔、呼叫的人已經先備份原圖（[replace] 的 allowCopyFallback = true，編輯存檔、調整尺寸、復原原圖都是）：
+ *    把確認過的暫存檔內容「寫進」原檔（同一個檔案，不改名蓋過去），寫完再確認一次才刪暫存檔。
+ *    沒備份的（JPG 改方向標記）照舊用改名一次換上，原檔隨時是完整的。
+ *    寫之前在 App 裡記一筆「正在把哪個暫存檔抄進哪個檔」；抄到一半閃退或沒電，下次開 App 照紀錄再抄一次
+ *    （暫存檔一直留到抄完、確認過才刪），所以照片不會停在半張。
+ *
+ * 為什麼不用改名蓋過原檔（azu19～azu25 的做法）：Android 11 的系統檔案層（FUSE）在「改名蓋過已經存在的檔、
+ * 又把修改時間改回原本的」之後，有時候一直把舊檔的內容和大小給讀的人——相簿自己和其他 App 都讀到編輯前的圖，
+ * 底層的檔其實已經是新的（12/22 試用者回報「按覆蓋會變成沒有編輯過」「其他程式找不到」，Android 11 模擬器約 3 成重現，
+ * 放 60 秒以上都沒恢復）。直接寫進同一個檔，讀的人拿到的就是同一個檔案的新內容；媒體庫那一筆（_id）也不會換。
  *
  * 不能直接建暫存檔（例如記憶卡要走系統的文件介面）時回傳 [Result.NO_DIRECT_ACCESS]，呼叫的人改用原本的寫法
  * （那些寫法在這之前都已經先把原圖備份到 App 裡，見 [AzuOriginals.backup]）。
@@ -46,25 +56,73 @@ object AzuSafeWrite {
     @Volatile
     private var safDir: File? = null
 
+    // 「正在把暫存檔抄進原檔」的紀錄（有照片的完整路徑，放在不會被雲端備份帶走的地方：還原到別台手機不該照著動檔案）
+    @Volatile
+    private var copyDir: File? = null
+
     fun init(filesDir: File, noBackupDir: File = filesDir) {
         journalDir = File(filesDir, "azu_safe_write")
         safDir = File(noBackupDir, "azu_safe_write_saf")
+        copyDir = File(noBackupDir, "azu_safe_write_copy")
     }
 
     private fun journalFor(tmp: File): File? = journalDir?.let { File(it, Integer.toHexString(tmp.absolutePath.hashCode()) + ".txt") }
 
-    /** 開 App 時呼叫（背景）：清掉上次寫到一半留下的暫存檔。只清超過 1 分鐘的紀錄，避免碰到正在寫的 */
+    private fun copyJournalFor(tmp: File): File? = copyDir?.let { File(it, Integer.toHexString(tmp.absolutePath.hashCode()) + ".txt") }
+
+    private fun isOurTmp(f: File) = f.name.startsWith(".") && f.name.endsWith(TMP_SUFFIX)
+
+    /**
+     * 開 App 時呼叫（背景）：上次寫到一半留下的東西。只處理超過 1 分鐘的紀錄，避免碰到正在寫的。
+     * - 抄進原檔抄到一半（有「抄」的紀錄、暫存檔還在）：暫存檔是確認過的新內容，再抄一次，抄好才刪暫存檔。
+     * - 其他：暫存檔是沒寫完的，刪掉。
+     */
     fun cleanupLeftovers() {
         val now = System.currentTimeMillis()
+        copyDir?.listFiles()?.forEach { entry ->
+            if (now - entry.lastModified() < 60_000L) return@forEach
+            try {
+                val lines = entry.readText().lines()
+                val tmp = File(lines[0].trim())
+                val target = File(lines[1].trim())
+                // 只抄回同一個資料夾、檔名對得上的原檔（紀錄被亂改也不會去寫別的檔）
+                val valid = isOurTmp(tmp) && tmp.parentFile == target.parentFile &&
+                    tmp.name.startsWith("." + target.name.take(80) + ".")
+                if (valid && tmp.isFile && tmp.length() > 0L) {
+                    if (sameContent(tmp, target) || (copyInto(tmp, target) && sameContent(tmp, target))) tmp.delete()
+                }
+                if (!valid || !tmp.exists()) entry.delete()
+            } catch (_: Exception) {
+                entry.delete()
+            }
+        }
         journalDir?.listFiles()?.forEach { entry ->
             if (now - entry.lastModified() < 60_000L) return@forEach
             try {
                 val tmp = File(entry.readText().trim())
-                if (tmp.name.startsWith(".") && tmp.name.endsWith(TMP_SUFFIX)) tmp.delete()
+                // 還在等著抄進原檔的暫存檔不能刪（上面那段會處理）
+                val waiting = copyJournalFor(tmp)?.exists() == true
+                if (isOurTmp(tmp) && !waiting) tmp.delete()
             } catch (_: Exception) {
             }
             entry.delete()
         }
+    }
+
+    private fun sameContent(a: File, b: File): Boolean = try {
+        a.length() == b.length() && a.inputStream().buffered().use { x ->
+            b.inputStream().buffered().use { y ->
+                var same = true
+                while (true) {
+                    val c = x.read()
+                    if (c != y.read()) { same = false; break }
+                    if (c < 0) break
+                }
+                same
+            }
+        }
+    } catch (_: Exception) {
+        false
     }
 
     fun extensionOf(path: String) = path.substringAfterLast('/').substringAfterLast('.', "").lowercase()
@@ -171,8 +229,9 @@ object AzuSafeWrite {
      * [write] 回傳 false（例如 Bitmap.compress 失敗）就當失敗，原檔不動。
      * [prepare] 在暫存檔寫完、換上去之前對暫存檔做的事（抄 EXIF、改方向標記），回傳 false 就當失敗。
      * [verify] 預設檢查暫存檔解得出寬高；單元測試可以換掉。
-     * [allowCopyFallback] 改名換不上去時，可不可以改用「把暫存檔內容複製蓋過去」。複製不是一瞬間的事，
-     * 中途失敗原檔會壞，所以只有「原檔已經先備份」的呼叫端才可以開；沒備份的傳 false，換不上就回傳 FAILED。
+     * [allowCopyFallback] 可不可以「把暫存檔內容寫進原檔」。true：原檔已存在就直接寫進去（見 [writeIntoExisting]），
+     * 改名換不上的新檔也改用複製。複製不是一瞬間的事，中途失敗原檔會壞，所以只有「原檔已經先備份」的呼叫端才可以開；
+     * 沒備份的傳 false，一律用改名換上，換不上就回傳 FAILED。
      */
     fun replace(
         target: File,
@@ -181,7 +240,8 @@ object AzuSafeWrite {
         allowCopyFallback: Boolean = true,
         write: (OutputStream) -> Boolean,
     ): Result = synchronized(lockFor(target.absolutePath)) {
-        replaceLocked(target, verify, prepare, allowCopyFallback, write)
+        val existed = target.exists()
+        replaceLocked(target, verify, prepare, allowCopyFallback, write).also { if (it == Result.OK && existed) AzuThumbKeys.contentChanged(target.absolutePath) }
     }
 
     private fun replaceLocked(
@@ -219,8 +279,9 @@ object AzuSafeWrite {
                 tmp.delete()
                 return Result.FAILED
             }
+            if (allowCopyFallback && target.isFile) return writeIntoExisting(tmp, target, verify)
             if (tmp.renameTo(target)) return Result.OK
-            // 少數系統不讓改名蓋過現有檔案：改成把暫存檔的內容複製過去（只有原檔已經備份的才走這條）
+            // 少數系統不讓改名：改成把暫存檔的內容複製過去（只有原檔已經備份的才走這條）
             // 複製完再檢查一次目標檔打得開（光比大小不夠）
             if (allowCopyFallback && copyInto(tmp, target) && verify(target)) {
                 tmp.delete()
@@ -229,12 +290,38 @@ object AzuSafeWrite {
             tmp.delete()
             return Result.FAILED
         } catch (e: Throwable) {
-            tmp.delete()
+            // 正在抄進原檔時出事：暫存檔是唯一完整的新內容，留給下次開 App 再抄
+            if (copyJournalFor(tmp)?.exists() != true) tmp.delete()
             if (e is OutOfMemoryError) throw e
             return Result.FAILED
         } finally {
             if (!tmp.exists()) journal?.delete()
         }
+    }
+
+    /**
+     * 原檔已經存在（而且呼叫的人已經先把原圖備份）：把確認過的暫存檔內容寫進原檔，不用改名蓋過去（原因見檔頭）。
+     * 寫之前記一筆「抄」的紀錄，寫完、確認原檔跟暫存檔一模一樣才刪暫存檔和紀錄。
+     * 抄失敗（原檔可能停在半張）：改用改名把確認過的暫存檔換上（一瞬間、不用多的空間）；
+     * 連改名都不行就留著暫存檔和紀錄，下次開 App 由 [cleanupLeftovers] 再抄一次。
+     */
+    private fun writeIntoExisting(tmp: File, target: File, verify: (File) -> Boolean): Result {
+        val entry = copyJournalFor(tmp)
+        try {
+            entry?.parentFile?.mkdirs()
+            entry?.writeText(tmp.absolutePath + "\n" + target.absolutePath)
+        } catch (_: Exception) {
+        }
+        if (copyInto(tmp, target) && sameContent(tmp, target) && verify(target)) {
+            tmp.delete()
+            entry?.delete()
+            return Result.OK
+        }
+        if (tmp.renameTo(target)) {
+            entry?.delete()
+            return Result.OK
+        }
+        return Result.FAILED
     }
 
     // ---------------------------------------------------------------- 記憶卡（SAF）
@@ -267,7 +354,7 @@ object AzuSafeWrite {
                 verify = { d, n -> d.open(n)?.use { decodes(it) } == true },
                 prepare = { n -> prepare("$parentPath/$n") },
                 write = write,
-            )
+            ).also { if (it == Result.OK) AzuThumbKeys.contentChanged(target.absolutePath) }
         } finally {
             if (!docs.exists(names.tmp) && !docs.exists(names.old)) journal?.delete()
         }
