@@ -328,7 +328,8 @@ class ViewPagerActivity : BaseViewerActivity(), ViewPager.OnPageChangeListener, 
                 findItem(R.id.menu_copy_to_clipboard).isVisible = currentMedium.isImage()
                 findItem(R.id.menu_copy_to).isVisible = visibleBottomActions and BOTTOM_ACTION_COPY == 0
                 findItem(R.id.menu_move_to).isVisible = visibleBottomActions and BOTTOM_ACTION_MOVE == 0
-                findItem(R.id.menu_save_as).isVisible = rotationDegrees != 0
+                // Azu 相簿：回收桶裡用兩指轉圖也不給「另存為」（預設路徑就是回收桶裡的檔，會被改掉）
+                findItem(R.id.menu_save_as).isVisible = rotationDegrees != 0 && !inRecycleBin
                 findItem(R.id.menu_print).isVisible = currentMedium.isImage() || currentMedium.isRaw()
                 findItem(R.id.menu_resize).isVisible = visibleBottomActions and BOTTOM_ACTION_RESIZE == 0 && currentMedium.isImage() && !inRecycleBin
                 findItem(R.id.menu_hide).isVisible =

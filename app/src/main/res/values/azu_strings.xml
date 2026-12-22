@@ -137,7 +137,9 @@
 • Overwriting keeps the photo\'s capture date and moves its modified time forward by only 1 second (so apps like Google Photos notice the change); if the app is closed halfway through saving, it finishes the save the next time it opens
 • Fixed: after rotating a JPG in the viewer and saving it, apps like Google Photos could no longer find the photo
 • Photos taken in another time zone no longer get their capture time shifted to the phone\'s current time zone after saving an edit
-• This is a test version; please back up important photos first</string>
+• Chinese and Japanese systems now show dates like \"2019年5月1日\"; an empty recycle bin now says \"The recycle bin is empty\"
+• Photos in the recycle bin no longer offer edit, rotate, resize, set as or create shortcut (restore them first)
+• The camera field in photo details no longer shows \"null\"</string>
     <string name="azu_pinned">Pinned</string>
     <string name="azu_recycle_bin_empty">The recycle bin is empty</string>
     <!-- azu24：排序跟日期分組一起看（AzuSortGrouping） -->

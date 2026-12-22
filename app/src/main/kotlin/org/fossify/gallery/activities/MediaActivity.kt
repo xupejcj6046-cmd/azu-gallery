@@ -91,6 +91,7 @@ import org.fossify.gallery.extensions.showRestoreConfirmationDialog
 import org.fossify.gallery.extensions.tryDeleteFileDirItem
 import org.fossify.gallery.extensions.updateWidgets
 import org.fossify.gallery.helpers.DIRECTORY
+import org.fossify.gallery.helpers.getDefaultFileFilter
 import org.fossify.gallery.helpers.GET_ANY_INTENT
 import org.fossify.gallery.helpers.GET_IMAGE_INTENT
 import org.fossify.gallery.helpers.GET_VIDEO_INTENT
@@ -851,6 +852,21 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
         mCurrAsyncTask!!.execute()
     }
 
+    /**
+     * Azu 相簿：回收桶沒東西可顯示時的文字。篩選有關掉某些類型（例如影片）時，回收桶裡可能還有被濾掉的檔，
+     * 不能說「回收桶是空的」，要照原本寫「沒有符合篩選條件的檔案」並留著改篩選的連結。
+     */
+    private fun azuShowRecycleBinEmptyText() {
+        val showsAllTypes = (config.filterMedia and getDefaultFileFilter()) == getDefaultFileFilter()
+        if (showsAllTypes) {
+            binding.mediaEmptyTextPlaceholder.setText(R.string.azu_recycle_bin_empty)
+            binding.mediaEmptyTextPlaceholder2.beGone()
+        } else {
+            binding.mediaEmptyTextPlaceholder.setText(R.string.no_media_with_filters)
+            binding.mediaEmptyTextPlaceholder2.beVisible()
+        }
+    }
+
     private fun isDirEmpty(): Boolean {
         return if (mMedia.isEmpty() && config.filterMedia > 0) {
             if (mPath != FAVORITES && mPath != RECYCLE_BIN && !org.fossify.gallery.azu.AzuVirtualFolders.isVirtual(mPath)) {
@@ -871,9 +887,8 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
             }
 
             if (mPath == RECYCLE_BIN) {
-                binding.mediaEmptyTextPlaceholder.setText(R.string.azu_recycle_bin_empty)
+                azuShowRecycleBinEmptyText()
                 binding.mediaEmptyTextPlaceholder.beVisible()
-                binding.mediaEmptyTextPlaceholder2.beGone()
             } else {
                 finish()
             }
@@ -1216,8 +1231,7 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
             if (binding.mediaEmptyTextPlaceholder.isVisible()) {
                 // Azu 相簿：回收桶空的時候原本寫「未發現符合篩選條件的媒體檔案」，還叫人改篩選條件
                 if (mPath == RECYCLE_BIN) {
-                    binding.mediaEmptyTextPlaceholder.setText(R.string.azu_recycle_bin_empty)
-                    binding.mediaEmptyTextPlaceholder2.beGone()
+                    azuShowRecycleBinEmptyText()
                 } else {
                     binding.mediaEmptyTextPlaceholder.text = getString(R.string.no_media_with_filters)
                 }
