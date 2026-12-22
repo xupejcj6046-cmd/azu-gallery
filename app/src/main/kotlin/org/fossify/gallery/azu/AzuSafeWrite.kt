@@ -19,8 +19,9 @@ import java.io.RandomAccessFile
  *    原本就有這個檔、呼叫的人已經先備份原圖（[replace] 的 allowCopyFallback = true，編輯存檔、調整尺寸、復原原圖都是）：
  *    把確認過的暫存檔內容「寫進」原檔（同一個檔案，不改名蓋過去），寫完再確認一次才刪暫存檔。
  *    沒備份的（JPG 改方向標記）照舊用改名一次換上，原檔隨時是完整的。
- *    寫之前在 App 裡記一筆「正在把哪個暫存檔抄進哪個檔」；抄到一半閃退或沒電，下次開 App 照紀錄再抄一次
- *    （暫存檔一直留到抄完、確認過才刪），所以照片不會停在半張。
+ *    寫之前在 App 裡記一筆「正在把哪個暫存檔抄進哪個檔」（記不下來就不寫進原檔，改用改名換上）；
+ *    抄到一半閃退或沒電，下次開 App 照紀錄補抄（暫存檔一直留到抄完、確認過才刪），所以照片不會停在半張。
+ *    補抄前會確認原檔沒有在閃退之後被換掉、刪掉（見 [recoverCopy]）。
  *
  * 為什麼不用改名蓋過原檔（azu19～azu25 的做法）：Android 11 的系統檔案層（FUSE）在「改名蓋過已經存在的檔、
  * 又把修改時間改回原本的」之後，有時候一直把舊檔的內容和大小給讀的人——相簿自己和其他 App 都讀到編輯前的圖，
@@ -41,9 +42,47 @@ object AzuSafeWrite {
     /** 每次寫入用不同的暫存檔名，同一張照片同時有兩個寫入（連按兩次旋轉）也不會寫進同一個暫存檔互相蓋掉 */
     private val tmpCounter = java.util.concurrent.atomic.AtomicLong(System.nanoTime() and 0xffffffL)
 
-    /** 同一個檔案的寫入一個一個來：第二次旋轉要讀到第一次轉好的結果，不能兩個同時讀舊檔、各寫各的 */
+    /**
+     * 同一個檔案的寫入一個一個來：第二次旋轉要讀到第一次轉好的結果，不能兩個同時讀舊檔、各寫各的。
+     * 同一張可能寫成 /sdcard/… 或 /storage/emulated/0/…，用實際路徑當鍵，兩種寫法拿到同一把鎖。
+     */
     private val locks = HashMap<String, Any>()
-    private fun lockFor(path: String): Any = synchronized(locks) { locks.getOrPut(path) { Any() } }
+    private fun lockFor(path: String): Any {
+        val key = try {
+            File(path).canonicalPath
+        } catch (_: Exception) {
+            path
+        }
+        return synchronized(locks) { locks.getOrPut(key) { Any() } }
+    }
+
+    /**
+     * 這次開 App 的代號，寫進「抄進原檔」的紀錄。下次開 App（換了代號）看到別的代號，就知道那筆是上次閃退留下的，
+     * 不用等 1 分鐘、馬上補抄；同一個代號是這次正在抄的，不碰。
+     */
+    internal val processToken: String = java.util.UUID.randomUUID().toString()
+
+    /** 開 App 時補抄好的照片：[mtime] 是原本的修改時間 */
+    class Recovered(val path: String, val mtime: Long)
+
+    /**
+     * 「正在把暫存檔抄進原檔」的紀錄。暫存檔的大小和 SHA-256 是 EXIF 抄好、確認解得開之後量的：補抄前先對，
+     * 暫存檔被截短或改過就不拿它蓋原檔。[mtime] 是原檔原本的修改時間，補抄完改回去（拍攝日期硬規則）。
+     */
+    internal class CopyRecord(val tmp: File, val target: File, val token: String, val length: Long, val sha256: String, val mtime: Long) {
+        fun encode() = listOf(tmp.absolutePath, target.absolutePath, token, length.toString(), sha256, mtime.toString()).joinToString("\n")
+
+        companion object {
+            /** 看不懂（行數不對、數字壞掉；也包括 12/22 開發版只有兩行的舊格式）回傳 null */
+            fun decode(text: String): CopyRecord? {
+                val l = text.lines().map { it.trim() }
+                if (l.size < 6 || l[0].isEmpty() || l[1].isEmpty() || l[2].isEmpty() || l[4].length != 64) return null
+                val length = l[3].toLongOrNull() ?: return null
+                val mtime = l[5].toLongOrNull() ?: return null
+                return CopyRecord(File(l[0]), File(l[1]), l[2], length, l[4], mtime)
+            }
+        }
+    }
 
     /**
      * 寫到一半被系統砍掉時，暫存檔會留在照片的資料夾裡（隱藏檔、媒體庫看不到，但佔空間）。
@@ -73,27 +112,39 @@ object AzuSafeWrite {
     private fun isOurTmp(f: File) = f.name.startsWith(".") && f.name.endsWith(TMP_SUFFIX)
 
     /**
-     * 開 App 時呼叫（背景）：上次寫到一半留下的東西。只處理超過 1 分鐘的紀錄，避免碰到正在寫的。
-     * - 抄進原檔抄到一半（有「抄」的紀錄、暫存檔還在）：暫存檔是確認過的新內容，再抄一次，抄好才刪暫存檔。
-     * - 其他：暫存檔是沒寫完的，刪掉。
+     * 開 App 時呼叫（背景）：上次寫到一半留下的東西。
+     * - 抄進原檔抄到一半（有「抄」的紀錄、而且是上次開 App 留下的）：馬上處理，見 [recoverCopy]。
+     * - 其他暫存檔：沒寫完的，超過 1 分鐘的刪掉（避免碰到正在寫的）。
+     * [verify] 檢查原檔是不是一張完整的圖（預設解得出寬高；單元測試可以換掉）。
+     * 回傳補抄過、內容換了的照片：呼叫的人要換縮圖鍵、請媒體庫重新掃描，
+     * 檔案時間改不回去（[Recovered.mtime] 跟檔案對不上）時把媒體庫的日期改回去。
      */
-    fun cleanupLeftovers() {
+    fun cleanupLeftovers(verify: (File) -> Boolean = ::decodes): List<Recovered> {
         val now = System.currentTimeMillis()
+        val recovered = ArrayList<Recovered>()
         copyDir?.listFiles()?.forEach { entry ->
-            if (now - entry.lastModified() < 60_000L) return@forEach
-            try {
-                val lines = entry.readText().lines()
-                val tmp = File(lines[0].trim())
-                val target = File(lines[1].trim())
-                // 只抄回同一個資料夾、檔名對得上的原檔（紀錄被亂改也不會去寫別的檔）
-                val valid = isOurTmp(tmp) && tmp.parentFile == target.parentFile &&
-                    tmp.name.startsWith("." + target.name.take(80) + ".")
-                if (valid && tmp.isFile && tmp.length() > 0L) {
-                    if (sameContent(tmp, target) || (copyInto(tmp, target) && sameContent(tmp, target))) tmp.delete()
-                }
-                if (!valid || !tmp.exists()) entry.delete()
+            // 紀錄先寫成 .part、寫好 fsync 才改名成 .txt：.part 是正在寫（或寫到一半被砍）的，不當紀錄看
+            if (!entry.name.endsWith(".txt")) {
+                if (now - entry.lastModified() > 60_000L) entry.delete()
+                return@forEach
+            }
+            val rec = try {
+                CopyRecord.decode(entry.readText())
             } catch (_: Exception) {
+                null
+            }
+            if (rec == null) {
                 entry.delete()
+                return@forEach
+            }
+            if (rec.token == processToken) return@forEach
+            try {
+                // 跟正常存檔拿同一把鎖：開 App 的同時剛好在存同一張，不會兩邊交錯寫
+                synchronized(lockFor(rec.target.absolutePath)) {
+                    if (entry.exists()) recoverCopy(rec, entry, verify)?.let { recovered.add(Recovered(it, rec.mtime)) }
+                }
+            } catch (_: Exception) {
+                // 讀寫出錯：紀錄留著，下次開 App 再試（暫存檔也因為有紀錄而不會被下面那段刪掉）
             }
         }
         journalDir?.listFiles()?.forEach { entry ->
@@ -107,6 +158,100 @@ object AzuSafeWrite {
             }
             entry.delete()
         }
+        return recovered
+    }
+
+    /**
+     * 上次抄進原檔抄到一半的那筆：只在確定原檔還是「我們抄到一半」的樣子時才補抄，其他情況原檔一律不動。
+     * - 紀錄指到別的資料夾、檔名對不上：不照做。
+     * - 暫存檔不見、或大小／SHA-256 跟當初確認的不一樣：不拿它蓋原檔。
+     * - 原檔不見了（被刪掉、改名）：不在舊位置變出一張。
+     * - 原檔已經跟暫存檔一樣：抄完了只差收尾（改回修改時間）。
+     * - 原檔是暫存檔的開頭一段（抄到一半的樣子），或根本不是一張完整的圖：補抄。
+     * - 原檔是另一張完整的圖：閃退之後被使用者或別的 App 換掉了（復原原圖、重新編輯、別的 App 存進來），留著它。
+     * 補抄完把修改時間改回原本的。回傳補抄過的路徑；沒動原檔回傳 null。
+     */
+    private fun recoverCopy(rec: CopyRecord, entry: File, verify: (File) -> Boolean): String? {
+        val tmp = rec.tmp
+        val target = rec.target
+        val valid = isOurTmp(tmp) && tmp.parentFile == target.parentFile &&
+            tmp.name.startsWith("." + target.name.take(80) + ".")
+        if (!valid || !tmp.isFile) {
+            entry.delete()
+            return null
+        }
+        if (tmp.length() != rec.length || sha256(tmp) != rec.sha256 || !target.isFile) {
+            tmp.delete()
+            entry.delete()
+            return null
+        }
+        if (!sameContent(tmp, target)) {
+            if (!isPrefixOf(target, tmp) && verify(target)) {
+                tmp.delete()
+                entry.delete()
+                return null
+            }
+            if (!(copyInto(tmp, target) && sameContent(tmp, target))) return null // 紀錄和暫存檔留著，下次再試
+        }
+        restoreTime(target, rec.mtime)
+        tmp.delete()
+        entry.delete()
+        return target.absolutePath
+    }
+
+    /** [part] 的內容是不是 [whole] 的開頭一段（長度 0 也算） */
+    private fun isPrefixOf(part: File, whole: File): Boolean = try {
+        part.length() <= whole.length() && part.inputStream().buffered().use { x ->
+            whole.inputStream().buffered().use { y ->
+                var same = true
+                while (true) {
+                    val c = x.read()
+                    if (c < 0) break
+                    if (c != y.read()) { same = false; break }
+                }
+                same
+            }
+        }
+    } catch (_: Exception) {
+        false
+    }
+
+    internal fun sha256(file: File): String {
+        val md = java.security.MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buf = ByteArray(64 * 1024)
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                md.update(buf, 0, n)
+            }
+        }
+        return md.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    private fun restoreTime(target: File, time: Long) {
+        if (time <= 0L) return
+        try {
+            target.setLastModified(time)
+        } catch (_: Exception) {
+        }
+    }
+
+    /** 寫好、確定寫到儲存裝置上（fsync）才算數；任何一步失敗都丟例外 */
+    private fun writeDurably(file: File, text: String) {
+        FileOutputStream(file).use {
+            it.write(text.toByteArray(Charsets.UTF_8))
+            it.flush()
+            it.fd.sync()
+        }
+    }
+
+    /** 暫存檔抄完 EXIF 之後再 fsync 一次（第一次 fsync 在抄 EXIF 之前）；失敗回傳 false */
+    private fun syncFile(file: File): Boolean = try {
+        FileOutputStream(file, true).use { it.fd.sync() }
+        true
+    } catch (_: Exception) {
+        false
     }
 
     private fun sameContent(a: File, b: File): Boolean = try {
@@ -301,27 +446,54 @@ object AzuSafeWrite {
 
     /**
      * 原檔已經存在（而且呼叫的人已經先把原圖備份）：把確認過的暫存檔內容寫進原檔，不用改名蓋過去（原因見檔頭）。
-     * 寫之前記一筆「抄」的紀錄，寫完、確認原檔跟暫存檔一模一樣才刪暫存檔和紀錄。
-     * 抄失敗（原檔可能停在半張）：改用改名把確認過的暫存檔換上（一瞬間、不用多的空間）；
-     * 連改名都不行就留著暫存檔和紀錄，下次開 App 由 [cleanupLeftovers] 再抄一次。
+     * 寫之前記一筆「抄」的紀錄（[CopyRecord]，確定寫到儲存裝置上），寫完、確認原檔跟暫存檔一模一樣，
+     * 把修改時間改回原本的，才刪暫存檔和紀錄。
+     * 紀錄記不下來（App 的空間滿了之類）：抄到一半閃退就救不回來，不冒險，改用改名一次換上（原檔隨時完整）。
+     * 抄失敗（原檔可能停在半張）：再抄一次；還不行就用改名把確認過的暫存檔換上；
+     * 連改名都不行就留著暫存檔和紀錄，下次開 App 由 [cleanupLeftovers] 補抄（原檔沒被別人換掉才抄）。
      */
     private fun writeIntoExisting(tmp: File, target: File, verify: (File) -> Boolean): Result {
+        val mtime = target.lastModified()
         val entry = copyJournalFor(tmp)
-        try {
-            entry?.parentFile?.mkdirs()
-            entry?.writeText(tmp.absolutePath + "\n" + target.absolutePath)
+        // 暫存檔確定寫到儲存裝置上、紀錄也確定寫好，才可以動原檔：紀錄先寫成 .part、fsync，再改名成正式的
+        // （開 App 的清理執行緒只看正式的，不會讀到寫一半的紀錄、當成看不懂刪掉）
+        val recorded = entry != null && syncFile(tmp) && try {
+            entry.parentFile?.mkdirs()
+            val part = File(entry.path + ".part")
+            writeDurably(part, CopyRecord(tmp, target, processToken, tmp.length(), sha256(tmp), mtime).encode())
+            part.renameTo(entry) || run { part.delete(); false }
         } catch (_: Exception) {
+            File(entry.path + ".part").delete()
+            entry.delete()
+            false
         }
-        if (copyInto(tmp, target) && sameContent(tmp, target) && verify(target)) {
+        if (!recorded) {
+            if (tmp.renameTo(target)) {
+                restoreTime(target, mtime)
+                return Result.OK
+            }
             tmp.delete()
-            entry?.delete()
-            return Result.OK
+            return Result.FAILED
+        }
+        repeat(2) {
+            if (copyInto(tmp, target) && sameContent(tmp, target) && verify(target)) {
+                restoreTime(target, mtime)
+                tmp.delete()
+                entry!!.delete()
+                return Result.OK
+            }
         }
         if (tmp.renameTo(target)) {
-            entry?.delete()
+            restoreTime(target, mtime)
+            entry!!.delete()
             return Result.OK
         }
         return Result.FAILED
+    }
+
+    /** 單元測試用：把「抄」的紀錄放到指定的資料夾（傳一個檔案進來就能模擬紀錄寫不進去） */
+    internal fun initCopyDirForTest(dir: File) {
+        copyDir = dir
     }
 
     // ---------------------------------------------------------------- 記憶卡（SAF）

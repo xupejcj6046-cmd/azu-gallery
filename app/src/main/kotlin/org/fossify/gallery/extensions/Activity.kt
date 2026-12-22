@@ -52,8 +52,6 @@ import org.fossify.gallery.helpers.RECYCLE_BIN
 import org.fossify.gallery.helpers.TEMP_FOLDER_NAME
 import org.fossify.gallery.models.DateTaken
 import java.io.*
-import java.text.SimpleDateFormat
-import java.util.Locale
 import androidx.core.net.toUri
 
 fun Activity.sharePath(path: String) {
@@ -618,16 +616,14 @@ fun AppCompatActivity.fixDateTaken(
 
             for (path in paths) {
                 try {
-                    val dateTime: String = ExifInterface(path).getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL)
-                        ?: ExifInterface(path).getAttribute(ExifInterface.TAG_DATETIME) ?: continue
+                    // Azu 相簿：EXIF 有寫時區就照那個時區算（原本一律用手機時區，跨時區拍的照片拍攝時間會被改掉），見 AzuDateTaken
+                    val exif = ExifInterface(path)
+                    val original = exif.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL)
+                    val dateTime: String = original ?: exif.getAttribute(ExifInterface.TAG_DATETIME) ?: continue
+                    val offset = exif.getAttribute(if (original != null) ExifInterface.TAG_OFFSET_TIME_ORIGINAL else ExifInterface.TAG_OFFSET_TIME)
 
-                    // some formats contain a "T" in the middle, some don't
                     // sample dates: 2015-07-26T14:55:23, 2018:09:05 15:09:05
-                    val t = if (dateTime.substring(10, 11) == "T") "\'T\'" else " "
-                    val separator = dateTime.substring(4, 5)
-                    val format = "yyyy${separator}MM${separator}dd${t}kk:mm:ss"
-                    val formatter = SimpleDateFormat(format, Locale.getDefault())
-                    val timestamp = formatter.parse(dateTime).time
+                    val timestamp = org.fossify.gallery.azu.AzuDateTaken.parse(dateTime, offset) ?: continue
 
                     val uri = getFileUri(path)
                     ContentProviderOperation.newUpdate(uri).apply {

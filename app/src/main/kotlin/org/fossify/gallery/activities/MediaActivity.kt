@@ -278,6 +278,9 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
                     }
                 }
             }
+        } else {
+            // Azu 相簿：隨機排序不重新讀清單，但在看圖頁覆蓋編輯過的照片要換上新縮圖
+            getMediaAdapter()?.azuRedrawIfKeysChanged()
         }
     }
 

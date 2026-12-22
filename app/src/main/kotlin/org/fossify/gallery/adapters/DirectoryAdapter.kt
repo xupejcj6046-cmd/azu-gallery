@@ -956,7 +956,11 @@ class DirectoryAdapter(
         val directories = newDirs.clone() as ArrayList<Directory>
         // Azu 相簿：資料夾封面那張的內容被換掉（覆蓋編輯）時清單一模一樣，縮圖鍵換了也要重畫
         val keysGen = org.fossify.gallery.azu.AzuThumbKeys.generation
-        if (directories.hashCode() != currentDirectoriesHash || keysGen != azuThumbKeysGen) {
+        if (directories.hashCode() == currentDirectoriesHash && keysGen != azuThumbKeysGen) {
+            // 清單一樣、只有縮圖鍵換了：重畫就好，正在多選的不要被結束掉
+            azuThumbKeysGen = keysGen
+            notifyDataSetChanged()
+        } else if (directories.hashCode() != currentDirectoriesHash) {
             currentDirectoriesHash = directories.hashCode()
             azuThumbKeysGen = keysGen
             dirs = directories

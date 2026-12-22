@@ -33,6 +33,12 @@ class AzuOverwriteTest {
     @get:Rule
     val tmp = TemporaryFolder()
 
+    /** 跟 App 一樣先指定紀錄資料夾（App 開啟時 AzuTempFiles 會呼叫）：沒有紀錄資料夾就不會寫進原檔，改用改名換上 */
+    @org.junit.Before
+    fun initJournal() {
+        AzuSafeWrite.init(tmp.newFolder("app_files"))
+    }
+
     private val takenAt = "2019:05:01 10:00:00"
     private val offset = "+08:00"
     private val mtime = 1556676000000L // 2019-05-01 10:00:00 +08:00

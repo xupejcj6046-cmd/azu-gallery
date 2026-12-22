@@ -2,7 +2,7 @@
 
 python -I overwrite_check.py <序號> [套件名，預設 com.azucat.gallery.debug] [--keep 測完不刪測試資料夾，查問題用]
 
-做的事（只碰自己建的 /sdcard/Pictures/AzuOWCheck，做完刪掉）：
+做的事（只碰自己新建的 /sdcard/Pictures/AzuOWCheck：資料夾已經存在就停下不做；做完只刪自己推進去的檔和空資料夾）：
 1. 電腦上產生一張 1200×900 的測試 JPG（EXIF 三個日期 2019:05:01 10:00:00、時區 +08:00，檔案時間 2019-05-01 10:00 +08:00），推進去、請媒體庫收錄。
 2. 用相簿看圖頁打開 → 編輯 → 水平翻轉 → 儲存 →「覆蓋原檔」。
 3. 檢查：檔案內容是翻轉後的圖、大小不是 0、EXIF 拍攝日期和時區不變、檔案修改時間不變；
@@ -77,7 +77,13 @@ def main():
     local = os.path.join(out_dir, NAME)
     original = make_photo(local)
 
-    adb(serial, "shell", f"mkdir -p {FOLDER}")
+    # 只用自己這次新建的資料夾：已經存在（上次 --keep 留下、或裡面有別的東西）就不做，免得最後清理刪到別人的檔
+    # mkdir 成功（資料夾原本不存在、這次新建的）才算拿到這個資料夾；已經存在就停，免得最後清理刪到別人的檔
+    if adb(serial, "shell", f"mkdir {FOLDER} && echo created").strip() != "created":
+        print(f"停止：{FOLDER} 已經存在或建不出來。先確認裡面沒有要留的檔、自己移走後再跑")
+        return 2
+    # 上一輪留下的編輯器、看圖頁先關掉（不然會點到上一輪的畫面）
+    adb(serial, "shell", f"am force-stop {pkg}")
     adb(serial, "push", local, f"{FOLDER}/{NAME}")
     adb(serial, "shell", "content call --uri content://media --method scan_volume --arg external_primary")
     time.sleep(3)
@@ -101,7 +107,7 @@ def main():
                 fails.append(f"畫面上找不到 {step}")
                 break
         time.sleep(5)
-        shot = os.path.join(out_dir, f"overwrite_check_{serial}.png")
+        shot = os.path.join(out_dir, f"overwrite_check_{serial}_{time.strftime('%H%M%S')}.png")
         adb(serial, "shell", "screencap -p /data/local/tmp/azu_owc.png")
         adb(serial, "pull", "/data/local/tmp/azu_owc.png", shot)
         adb(serial, "shell", "rm /data/local/tmp/azu_owc.png")
@@ -162,7 +168,8 @@ def main():
     finally:
         adb(serial, "shell", "input keyevent BACK")
         if "--keep" not in sys.argv:
-            adb(serial, "shell", f"rm -rf {FOLDER}")
+            # 只刪這次推進去的測試圖、編輯器可能留下的隱藏暫存檔，最後 rmdir（資料夾裡還有別的東西就刪不掉、留著）
+            adb(serial, "shell", f"rm -f {FOLDER}/{NAME} {FOLDER}/.{NAME}.*.azusave.tmp; rmdir {FOLDER}")
         adb(serial, "shell", "content call --uri content://media --method scan_volume --arg external_primary")
 
     if fails:

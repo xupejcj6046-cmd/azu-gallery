@@ -24,6 +24,12 @@ class AzuSafeWriteTest {
 
     private fun leftovers(dir: File) = dir.listFiles()!!.filter { it.name.endsWith(".azusave.tmp") }
 
+    /** 跟 App 一樣先指定紀錄資料夾（App 開啟時 AzuTempFiles 會呼叫）：沒有紀錄資料夾就不會寫進原檔，改用改名換上 */
+    @org.junit.Before
+    fun initJournal() {
+        AzuSafeWrite.init(tmp.newFolder("app_files"))
+    }
+
     @Test
     fun success_replacesContent_noTempLeft() {
         val f = photo()
@@ -284,24 +290,194 @@ class AzuSafeWriteTest {
         assertTrue((File(files, "azu_safe_write").listFiles() ?: emptyArray()).isEmpty())
     }
 
+    private val dateMs = 1556676000000L
+    private val newContent = ByteArray(8000) { (it * 7).toByte() }
+
+    /** 上次開 App（另一個代號）留下的「抄進原檔」紀錄 */
+    private fun copyRecord(files: File, left: File, target: File, token: String = "previous-run", sha: String = AzuSafeWrite.sha256(left)): File =
+        File(files, "azu_safe_write_copy/c.txt").apply {
+            parentFile!!.mkdirs()
+            writeText(AzuSafeWrite.CopyRecord(left, target, token, left.length(), sha, dateMs).encode())
+        }
+
+    @Test
+    fun overwriteExisting_keepsModifiedTime() {
+        AzuSafeWrite.init(tmp.newFolder("keeptime"))
+        val f = photo()
+        assertEquals(AzuSafeWrite.Result.OK, AzuSafeWrite.replace(f, verify = { true }) { it.write(newContent); true })
+        assertArrayEquals(newContent, f.readBytes())
+        assertEquals("寫進原檔後修改時間要改回原本的（不能等呼叫的人，中間閃退就改不回來了）", dateMs, f.lastModified())
+    }
+
     @Test
     fun killedWhileWritingIntoOriginal_finishedOnNextStart() {
         val files = tmp.newFolder("copykilled")
         AzuSafeWrite.init(files)
         val f = photo()
-        val newContent = ByteArray(8000) { (it * 7).toByte() }
-        // 模擬：暫存檔已經確認好，抄進原檔抄到一半被砍掉（原檔只剩前 100 個位元組）
+        // 模擬：暫存檔已經確認好，抄進原檔抄到一半被砍掉（原檔只剩前 100 個位元組，修改時間變成閃退那時）
         val left = File(f.parentFile, ".photo.jpg.abc.azusave.tmp").apply { writeBytes(newContent) }
         f.writeBytes(newContent.copyOf(100))
-        val copyEntry = File(files, "azu_safe_write_copy/c.txt").apply { parentFile!!.mkdirs(); writeText(left.absolutePath + "\n" + f.absolutePath) }
+        // 紀錄是剛剛寫的（閃退後 5 秒就重開 App）：上次開 App 留下的就馬上補，不用等 1 分鐘
+        val copyEntry = copyRecord(files, left, f)
         val entry = File(files, "azu_safe_write/j.txt").apply { parentFile!!.mkdirs(); writeText(left.absolutePath) }
-        copyEntry.setLastModified(System.currentTimeMillis() - 120_000L)
         entry.setLastModified(System.currentTimeMillis() - 120_000L)
-        AzuSafeWrite.cleanupLeftovers()
+        val fixed = AzuSafeWrite.cleanupLeftovers(verify = { true })
         assertArrayEquals("下次開 App 要把確認過的新內容抄完", newContent, f.readBytes())
+        assertEquals("補抄完修改時間改回原本的", dateMs, f.lastModified())
+        assertEquals("回傳補抄過的路徑（要換縮圖鍵、重新掃描）", listOf(f.absolutePath), fixed.map { it.path })
+        assertEquals("也回傳原本的修改時間（檔案時間改不回去時改媒體庫用）", listOf(dateMs), fixed.map { it.mtime })
         assertFalse(left.exists())
         assertFalse(copyEntry.exists())
         assertFalse(entry.exists())
+    }
+
+    @Test
+    fun killedRightAfterCopy_onlyTimeRestored() {
+        // 抄完了、還沒來得及改回修改時間就被砍：內容不用再抄，修改時間要改回去
+        val files = tmp.newFolder("copydone")
+        AzuSafeWrite.init(files)
+        val f = photo()
+        val left = File(f.parentFile, ".photo.jpg.d1.azusave.tmp").apply { writeBytes(newContent) }
+        f.writeBytes(newContent)
+        copyRecord(files, left, f)
+        assertEquals(listOf(f.absolutePath), AzuSafeWrite.cleanupLeftovers(verify = { true }).map { it.path })
+        assertEquals(dateMs, f.lastModified())
+        assertFalse(left.exists())
+    }
+
+    @Test
+    fun recordStillBeingWritten_notReadAsGarbage() {
+        // 紀錄先寫成 .part 再改名：開 App 的清理剛好碰到寫一半的 .part，不能當成看不懂的紀錄刪掉、也不能照做
+        val files = tmp.newFolder("copypart")
+        AzuSafeWrite.init(files)
+        val f = photo()
+        val left = File(f.parentFile, ".photo.jpg.p1.azusave.tmp").apply { writeBytes(newContent) }
+        val part = File(files, "azu_safe_write_copy/c.txt.part").apply { parentFile!!.mkdirs(); writeText(left.absolutePath + "\n" + f.absolutePath) }
+        assertTrue(AzuSafeWrite.cleanupLeftovers(verify = { true }).isEmpty())
+        assertTrue("剛寫的 .part 留著", part.exists())
+        assertArrayEquals(original, f.readBytes())
+        part.setLastModified(System.currentTimeMillis() - 120_000L)
+        AzuSafeWrite.cleanupLeftovers(verify = { true })
+        assertFalse("放很久的 .part（寫到一半被砍）清掉", part.exists())
+        assertArrayEquals(original, f.readBytes())
+    }
+
+    @Test
+    fun overwriteExisting_leavesNoRecordBehind() {
+        val files = tmp.newFolder("copynopart")
+        AzuSafeWrite.init(files)
+        val f = photo()
+        assertEquals(AzuSafeWrite.Result.OK, AzuSafeWrite.replace(f, verify = { true }) { it.write(newContent); true })
+        assertTrue("正式紀錄和 .part 都不能留", (File(files, "azu_safe_write_copy").listFiles() ?: emptyArray()).isEmpty())
+    }
+
+    @Test
+    fun copyRecordOfThisRun_notTouched() {
+        // 這次開 App 自己正在抄的（同一個代號）：不管多久以前寫的都不碰
+        val files = tmp.newFolder("copymine")
+        AzuSafeWrite.init(files)
+        val f = photo()
+        val left = File(f.parentFile, ".photo.jpg.m1.azusave.tmp").apply { writeBytes(newContent) }
+        val copyEntry = copyRecord(files, left, f, token = AzuSafeWrite.processToken)
+        copyEntry.setLastModified(System.currentTimeMillis() - 600_000L)
+        assertTrue(AzuSafeWrite.cleanupLeftovers(verify = { true }).isEmpty())
+        assertArrayEquals(original, f.readBytes())
+        assertTrue(left.exists())
+        assertTrue(copyEntry.exists())
+    }
+
+    @Test
+    fun photoReplacedAfterCrash_newPhotoKept() {
+        // 閃退之後，使用者「復原原圖」、重新編輯、或別的 App 存了另一張完整的圖進來：舊紀錄不能蓋掉它
+        val files = tmp.newFolder("copyreplaced")
+        AzuSafeWrite.init(files)
+        val f = photo()
+        val left = File(f.parentFile, ".photo.jpg.r1.azusave.tmp").apply { writeBytes(newContent) }
+        val copyEntry = copyRecord(files, left, f)
+        val other = ByteArray(6000) { 42 }
+        f.writeBytes(other)
+        assertTrue(AzuSafeWrite.cleanupLeftovers(verify = { true }).isEmpty())
+        assertArrayEquals("後來換上的完整照片要留著", other, f.readBytes())
+        assertFalse(left.exists())
+        assertFalse(copyEntry.exists())
+    }
+
+    @Test
+    fun photoDeletedAfterCrash_notRecreated() {
+        val files = tmp.newFolder("copydeleted")
+        AzuSafeWrite.init(files)
+        val f = photo()
+        val left = File(f.parentFile, ".photo.jpg.x1.azusave.tmp").apply { writeBytes(newContent) }
+        val copyEntry = copyRecord(files, left, f)
+        assertTrue(f.delete())
+        assertTrue(AzuSafeWrite.cleanupLeftovers(verify = { true }).isEmpty())
+        assertFalse("使用者刪掉（或改名）的照片不能在舊位置又變出來", f.exists())
+        assertFalse(left.exists())
+        assertFalse(copyEntry.exists())
+    }
+
+    @Test
+    fun brokenTempFile_notCopied() {
+        // 暫存檔被截短：大小、SHA-256 對不上，不拿它蓋原檔
+        val files = tmp.newFolder("copybroken")
+        AzuSafeWrite.init(files)
+        val f = photo()
+        val left = File(f.parentFile, ".photo.jpg.b1.azusave.tmp").apply { writeBytes(newContent) }
+        val copyEntry = copyRecord(files, left, f)
+        left.writeBytes(newContent.copyOf(300))
+        f.writeBytes(ByteArray(0))
+        assertTrue(AzuSafeWrite.cleanupLeftovers(verify = { true }).isEmpty())
+        assertEquals("壞掉的暫存檔不能抄進去", 0L, f.length())
+        assertFalse(copyEntry.exists())
+        // 一樣大但內容被改過
+        val left2 = File(f.parentFile, ".photo.jpg.b2.azusave.tmp").apply { writeBytes(newContent) }
+        copyRecord(files, left2, f, sha = "0".repeat(64))
+        assertTrue(AzuSafeWrite.cleanupLeftovers(verify = { true }).isEmpty())
+        assertEquals(0L, f.length())
+    }
+
+    @Test
+    fun originalGarbledNotPrefix_stillRecovered() {
+        // 沒電時原檔可能留下亂碼（不是暫存檔的開頭一段）：不是一張完整的圖就照樣補抄
+        val files = tmp.newFolder("copygarbled")
+        AzuSafeWrite.init(files)
+        val f = photo()
+        val left = File(f.parentFile, ".photo.jpg.g1.azusave.tmp").apply { writeBytes(newContent) }
+        copyRecord(files, left, f)
+        f.writeBytes(ByteArray(8000))
+        assertEquals(listOf(f.absolutePath), AzuSafeWrite.cleanupLeftovers(verify = { false }).map { it.path })
+        assertArrayEquals(newContent, f.readBytes())
+    }
+
+    @Test
+    fun oldFormatCopyRecord_ignored() {
+        // 12/22 開發版只有兩行的紀錄：看不懂，不照做
+        val files = tmp.newFolder("copyold")
+        AzuSafeWrite.init(files)
+        val f = photo()
+        val left = File(f.parentFile, ".photo.jpg.o1.azusave.tmp").apply { writeBytes(newContent) }
+        val copyEntry = File(files, "azu_safe_write_copy/c.txt").apply { parentFile!!.mkdirs(); writeText(left.absolutePath + "\n" + f.absolutePath) }
+        AzuSafeWrite.cleanupLeftovers(verify = { true })
+        assertArrayEquals(original, f.readBytes())
+        assertFalse(copyEntry.exists())
+    }
+
+    @Test
+    fun copyRecordCannotBeWritten_originalNeverHalf() {
+        // App 的空間滿了之類、「抄」的紀錄寫不進去：不能冒險寫進原檔（抄到一半閃退就救不回來），改用改名一次換上
+        val blocker = tmp.newFile("not_a_dir")
+        try {
+            AzuSafeWrite.initCopyDirForTest(File(blocker, "azu_safe_write_copy"))
+            val f = photo()
+            val r = AzuSafeWrite.replace(f, verify = { true }) { it.write(newContent); true }
+            val now = f.readBytes()
+            assertTrue("原檔只能是完整的舊檔或完整的新檔", now.contentEquals(original) || now.contentEquals(newContent))
+            // Windows 的 renameTo 不能蓋過現有檔 → FAILED、原檔不動；手機上改名換上 → OK、新內容
+            if (r == AzuSafeWrite.Result.FAILED) assertArrayEquals(original, now) else assertArrayEquals(newContent, now)
+            assertTrue(leftovers(f.parentFile!!).isEmpty())
+        } finally {
+            AzuSafeWrite.init(tmp.newFolder("restore"))
+        }
     }
 
     @Test
@@ -309,11 +485,12 @@ class AzuSafeWriteTest {
         val files = tmp.newFolder("copygone")
         AzuSafeWrite.init(files)
         val f = photo()
+        val ghost = File(f.parentFile, ".photo.jpg.zz.azusave.tmp")
         val copyEntry = File(files, "azu_safe_write_copy/c.txt").apply {
-            parentFile!!.mkdirs(); writeText(File(f.parentFile, ".photo.jpg.zz.azusave.tmp").absolutePath + "\n" + f.absolutePath)
+            parentFile!!.mkdirs()
+            writeText(AzuSafeWrite.CopyRecord(ghost, f, "previous-run", 3, "0".repeat(64), dateMs).encode())
         }
-        copyEntry.setLastModified(System.currentTimeMillis() - 120_000L)
-        AzuSafeWrite.cleanupLeftovers()
+        AzuSafeWrite.cleanupLeftovers(verify = { true })
         assertArrayEquals(original, f.readBytes())
         assertFalse(copyEntry.exists())
     }
@@ -326,9 +503,8 @@ class AzuSafeWriteTest {
         val other = tmp.newFolder("other")
         val victim = File(other, "v.jpg").apply { writeBytes(original) }
         val left = File(tmp.root, ".x.jpg.q.azusave.tmp").apply { writeBytes(byteArrayOf(1, 2, 3)) }
-        val copyEntry = File(files, "azu_safe_write_copy/c.txt").apply { parentFile!!.mkdirs(); writeText(left.absolutePath + "\n" + victim.absolutePath) }
-        copyEntry.setLastModified(System.currentTimeMillis() - 120_000L)
-        AzuSafeWrite.cleanupLeftovers()
+        val copyEntry = copyRecord(files, left, victim)
+        AzuSafeWrite.cleanupLeftovers(verify = { true })
         assertArrayEquals(original, victim.readBytes())
         assertFalse("看不懂的紀錄刪掉，不要一直留著", copyEntry.exists())
     }

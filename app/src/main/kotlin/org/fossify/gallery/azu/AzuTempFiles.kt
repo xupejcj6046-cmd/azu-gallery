@@ -33,8 +33,18 @@ object AzuTempFiles {
             } catch (ignored: Exception) {
             }
             // 編輯存檔、旋轉、調整尺寸寫到一半被砍掉時，照片資料夾裡留下的隱藏暫存檔
+            // 抄進原檔抄到一半被砍掉、這次補抄好的：換縮圖鍵（不然格子還是舊圖），請媒體庫重新量大小（修改時間已改回原本的）
             try {
-                AzuSafeWrite.cleanupLeftovers()
+                val fixed = AzuSafeWrite.cleanupLeftovers()
+                if (fixed.isNotEmpty()) {
+                    val app = context.applicationContext
+                    fixed.forEach { AzuThumbKeys.contentChanged(it.path) }
+                    val times = fixed.associate { it.path to it.mtime }
+                    android.media.MediaScannerConnection.scanFile(app, fixed.map { it.path }.toTypedArray(), null) { path, _ ->
+                        // 檔案時間改不回去的（掃描會拿今天當修改時間），把媒體庫的日期改回原本的
+                        times[path]?.let { AzuKeepDates.afterRescan(app, path, it) }
+                    }
+                }
             } catch (ignored: Exception) {
             }
             // 記憶卡上「先寫好再換上」換到一半被砍掉的：照紀錄換好或放回原檔

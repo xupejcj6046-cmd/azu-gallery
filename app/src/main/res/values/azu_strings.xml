@@ -133,15 +133,10 @@
     <string name="azu_save_to_gallery">Save to gallery (as a new photo)</string>
     <string name="azu_save_to_gallery_and_share">Save to gallery and share</string>
     <string name="azu_whats_new_title">Updated to %s</string>
-    <string name="azu_whats_new_text">• New \"Upload to image host\" (azu-cat.com): turn on \"Image host upload\" in settings and paste your personal key, then upload from \"More\" while viewing, or after selecting several files, and get a link or BBCode
-• Before uploading, the location is always removed on the phone (for JPG, PNG and WebP also camera serial numbers and owner name); the original file is never changed, and files whose location cannot be removed are not uploaded
-• Many files are queued and uploaded gradually (at most 20 every 15 minutes), continuing even after the app is closed or the phone restarts; \"Upload history\" lets you copy links, retry or pause
-• The key is stored encrypted on the phone, never backed up, and only its first 8 characters are shown; the feature is off by default and the app does not contact the image host unless you turn it on
-• In the editor, the first save option is now called \"Overwrite original\" and says the original is backed up first and can be restored from the photo menu
-• The editor\'s \"Adjust\" row (brightness, contrast…) now has outlined buttons; the selected one is filled and bold, and \"Reset all\" is set apart by a divider
-• Changing the sort order now shows: in date-grouped views (such as \"Show all folders content\") the date groups follow ascending/descending, and sorting by name or size turns date grouping off until you sort by date again. \"Recently edited\" no longer shows a sort button that did nothing
-• The recycle bin now always stays in the folder list, even when it is empty
-• \"About\" now says this app is based on Fossify Gallery, links to the original project and shows the license (GPL-3.0)</string>
+    <string name="azu_whats_new_text">• Fixed: after editing and choosing \"Overwrite original\", the gallery still showed the old picture, and on some phones other apps also read the old file
+• Overwriting keeps the photo\'s capture date and modified time; if the app is closed halfway through saving, it finishes the save the next time it opens
+• Photos taken in another time zone no longer get their capture time shifted to the phone\'s current time zone after saving an edit
+• This is a test version that has not been tried on a real phone yet; please back up important photos first</string>
     <!-- azu24：排序跟日期分組一起看（AzuSortGrouping） -->
     <string name="azu_sort_grouping_off">Date groups would hide this order, so grouping is off now. It comes back when you sort by date again.</string>
     <string name="azu_sort_grouping_restored">Grouped by date again</string>

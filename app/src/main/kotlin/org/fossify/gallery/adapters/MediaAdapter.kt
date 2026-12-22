@@ -673,11 +673,24 @@ class MediaAdapter(
 
     private fun getItemWithKey(key: Int): Medium? = media.firstOrNull { (it as? Medium)?.path?.hashCode() == key } as? Medium
 
+    /** Azu 相簿：隨機排序從看圖頁回來不會重新讀清單（怕順序被洗掉），照片內容換過（縮圖鍵換了）就原地重畫 */
+    fun azuRedrawIfKeysChanged() {
+        val keysGen = org.fossify.gallery.azu.AzuThumbKeys.generation
+        if (keysGen != azuThumbKeysGen) {
+            azuThumbKeysGen = keysGen
+            notifyDataSetChanged()
+        }
+    }
+
     fun updateMedia(newMedia: ArrayList<ThumbnailItem>) {
         val thumbnailItems = newMedia.clone() as ArrayList<ThumbnailItem>
         // Azu 相簿：照片內容被換掉（覆蓋編輯、復原原圖）時清單可能一模一樣，縮圖鍵換了也要重畫，不然格子還是舊圖
         val keysGen = org.fossify.gallery.azu.AzuThumbKeys.generation
-        if (thumbnailItems.hashCode() != currentMediaHash || keysGen != azuThumbKeysGen) {
+        if (thumbnailItems.hashCode() == currentMediaHash && keysGen != azuThumbKeysGen) {
+            // 清單一樣、只有縮圖鍵換了：重畫就好，正在多選的不要被結束掉
+            azuThumbKeysGen = keysGen
+            notifyDataSetChanged()
+        } else if (thumbnailItems.hashCode() != currentMediaHash) {
             currentMediaHash = thumbnailItems.hashCode()
             azuThumbKeysGen = keysGen
             media = thumbnailItems

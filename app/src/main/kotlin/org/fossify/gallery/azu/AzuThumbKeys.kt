@@ -70,7 +70,10 @@ object AzuThumbKeys {
     /** 換鍵並存起來（重開 App 也記得，不然又會拿到舊的縮圖） */
     fun bump(context: Context, paths: Collection<String>) {
         if (paths.isEmpty()) return
-        bump(paths)
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY, encode()).apply()
+        // 換鍵、整理成文字、交給存檔放在同一把鎖裡：兩個執行緒同時存不同照片時，後交出去的一定是比較新的那份
+        synchronized(this) {
+            bump(paths)
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY, encode()).apply()
+        }
     }
 }

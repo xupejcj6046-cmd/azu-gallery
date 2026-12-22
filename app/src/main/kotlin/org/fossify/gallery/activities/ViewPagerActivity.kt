@@ -274,7 +274,9 @@ class ViewPagerActivity : BaseViewerActivity(), ViewPager.OnPageChangeListener, 
         if (azuThumbKeysGen != org.fossify.gallery.azu.AzuThumbKeys.generation && mMediaFiles.isNotEmpty()) {
             azuThumbKeysGen = org.fossify.gallery.azu.AzuThumbKeys.generation
             mPrevHashcode = 0
-            refreshViewPager()
+            // 隨機排序時 refreshViewPager 不重新讀清單（順序會被洗掉）：照現在的清單重建這幾頁，讀到新內容
+            val isRandomSorting = config.getFolderSorting(mDirectory) and SORT_BY_RANDOM != 0
+            if (isRandomSorting && !isExternalIntent()) refreshUI(ArrayList(mMediaFiles), false) else refreshViewPager()
         }
     }
 
