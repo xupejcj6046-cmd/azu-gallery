@@ -44,6 +44,7 @@ class ChangeDateTimeFormatDialog(val activity: Activity, val callback: () -> Uni
 
     init {
         view.apply {
+            changeDateTimeDialogRadioAzuCjk.text = formatDateSample(DATE_FORMAT_AZU_CJK)
             changeDateTimeDialogRadioOne.text = formatDateSample(DATE_FORMAT_ONE)
             changeDateTimeDialogRadioTwo.text = formatDateSample(DATE_FORMAT_TWO)
             changeDateTimeDialogRadioThree.text = formatDateSample(DATE_FORMAT_THREE)
@@ -56,6 +57,7 @@ class ChangeDateTimeFormatDialog(val activity: Activity, val callback: () -> Uni
             changeDateTimeDialog24Hour.isChecked = activity.baseConfig.use24HourFormat
 
             val formatButton = when (activity.baseConfig.dateFormat) {
+                DATE_FORMAT_AZU_CJK -> changeDateTimeDialogRadioAzuCjk
                 DATE_FORMAT_ONE -> changeDateTimeDialogRadioOne
                 DATE_FORMAT_TWO -> changeDateTimeDialogRadioTwo
                 DATE_FORMAT_THREE -> changeDateTimeDialogRadioThree
@@ -78,6 +80,7 @@ class ChangeDateTimeFormatDialog(val activity: Activity, val callback: () -> Uni
 
     private fun dialogConfirmed() {
         activity.baseConfig.dateFormat = when (view.changeDateTimeDialogRadioGroup.checkedRadioButtonId) {
+            view.changeDateTimeDialogRadioAzuCjk.id -> DATE_FORMAT_AZU_CJK
             view.changeDateTimeDialogRadioOne.id -> DATE_FORMAT_ONE
             view.changeDateTimeDialogRadioTwo.id -> DATE_FORMAT_TWO
             view.changeDateTimeDialogRadioThree.id -> DATE_FORMAT_THREE
@@ -110,6 +113,7 @@ fun ChangeDateTimeFormatAlertDialog(
     val context = LocalContext.current
     val selections = remember {
         mapOf(
+            Pair(DATE_FORMAT_AZU_CJK, formatDateSample(DATE_FORMAT_AZU_CJK)),
             Pair(DATE_FORMAT_ONE, formatDateSample(DATE_FORMAT_ONE)),
             Pair(DATE_FORMAT_TWO, formatDateSample(DATE_FORMAT_TWO)),
             Pair(DATE_FORMAT_THREE, formatDateSample(DATE_FORMAT_THREE)),

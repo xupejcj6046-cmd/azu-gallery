@@ -31,4 +31,19 @@ object AzuMediaDates {
         return wanted to taken
     }
 
+    /**
+     * 照片內容換過（覆蓋、旋轉、調整尺寸、復原）之後，檔案要用的修改時間（毫秒）：比換之前晚 1 秒。
+     * Google 相簿這類 App 看「修改時間」判斷照片有沒有變（12/22 realme 實測：時間原封不動改回去，
+     * 它就一直顯示快取裡的舊圖，重開也一樣；加 1 秒馬上換成新圖），所以內容換過不能把時間改回一模一樣。
+     * 使用者 12/22 同意這個例外：只加 1 秒，相簿排序位置不變；EXIF 拍攝日期、媒體庫的拍攝時間照舊不動。
+     * 一律從「換之前檔案上的時間」往後加，[floor] 是另一個不能早於它的時間（復原時原圖的時間）：
+     * 時間只往後走，不會撞到以前用過的時間（撞到的話，別的 App 會拿出那時候快取的圖）。
+     * 不知道原本的時間（0 或負數）回傳 0，呼叫的地方照舊不動檔案時間。
+     */
+    fun afterContentChange(before: Long, floor: Long = 0L): Long {
+        val base = maxOf(before, floor)
+        return if (base <= 0L) 0L else base + CONTENT_CHANGE_STEP_MS
+    }
+
+    const val CONTENT_CHANGE_STEP_MS = 1000L
 }

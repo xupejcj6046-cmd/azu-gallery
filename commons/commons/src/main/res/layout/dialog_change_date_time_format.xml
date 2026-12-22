@@ -20,6 +20,15 @@
             android:layout_height="wrap_content"
             android:layout_marginBottom="@dimen/medium_margin">
 
+            <!-- Azu 相簿：中文、日文用的「2023年2月15日」 -->
+            <org.fossify.commons.views.MyCompatRadioButton
+                android:id="@+id/change_date_time_dialog_radio_azu_cjk"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:paddingTop="@dimen/normal_margin"
+                android:paddingBottom="@dimen/normal_margin"
+                tools:text="yyyy年M月d日" />
+
             <org.fossify.commons.views.MyCompatRadioButton
                 android:id="@+id/change_date_time_dialog_radio_one"
                 android:layout_width="match_parent"

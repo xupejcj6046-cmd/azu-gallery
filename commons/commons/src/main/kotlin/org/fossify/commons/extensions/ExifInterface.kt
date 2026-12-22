@@ -137,12 +137,9 @@ fun ExifInterface.getExifDateTaken(context: Context): String {
     return ""
 }
 
+// Azu 相簿：只有廠牌、沒有型號時原本會顯示「廠牌 null」；只有型號時什麼都不顯示。兩個有哪個就顯示哪個
 fun ExifInterface.getExifCameraModel(): String {
-    getAttribute(ExifInterface.TAG_MAKE).let {
-        if (it?.isNotEmpty() == true) {
-            val model = getAttribute(ExifInterface.TAG_MODEL)
-            return "$it $model".trim()
-        }
-    }
-    return ""
+    val make = getAttribute(ExifInterface.TAG_MAKE)?.trim().orEmpty()
+    val model = getAttribute(ExifInterface.TAG_MODEL)?.trim().orEmpty()
+    return listOf(make, model).filter { it.isNotEmpty() }.joinToString(" ")
 }

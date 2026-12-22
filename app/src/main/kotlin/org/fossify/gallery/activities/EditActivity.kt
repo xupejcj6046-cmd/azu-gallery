@@ -154,6 +154,8 @@ class EditActivity : BaseCropActivity() {
     private var azuDraggingWidth = false
 
     private var azuSourceLastModified = 0L
+    // 這次存好的檔要用的修改時間：新檔照原圖的；蓋掉已經存在的檔是再加 1 秒（見 AzuMediaDates.afterContentChange）
+    private var azuSavedTime = 0L
     private var oldExif: ExifInterface? = null
     private var filterInitialBitmap: Bitmap? = null
     private var originalUri: Uri? = null
@@ -1238,6 +1240,7 @@ class EditActivity : BaseCropActivity() {
                     toast(R.string.azu_backup_failed)
                     return@ensureBackgroundThread
                 }
+                azuSavedTime = azuTimeAfterSave(file)
                 if (showSavingToast) {
                     toast(org.fossify.commons.R.string.saving)
                 }
@@ -1349,7 +1352,8 @@ class EditActivity : BaseCropActivity() {
                 if (!isCropCommit && !isCropIntent && uri == azuSourceUri) {
                     out.close()
                     out = null
-                    AzuKeepDates.restoreContentUri(this, uri, azuSourceLastModified)
+                    // 內容換過：原本的時間再加 1 秒（Google 相簿才會換新圖，見 AzuMediaDates.afterContentChange）
+                    AzuKeepDates.restoreContentUri(this, uri, org.fossify.gallery.azu.AzuMediaDates.afterContentChange(azuSourceLastModified))
                     // 存回原本那張：修改時間改回原本的，縮圖鍵要換（見 AzuThumbKeys.contentChanged）
                     try {
                         getRealPathFromURI(uri)?.let { org.fossify.gallery.azu.AzuThumbKeys.contentChanged(it) }
@@ -1376,13 +1380,26 @@ class EditActivity : BaseCropActivity() {
 
     /**
      * Azu 相簿：硬規則「絕對不能破壞照片原日期」。EXIF 的拍攝日期（含時區）上面 writeExif 已經照抄，
-     * 這裡把檔案修改時間改回原檔的。要在寫完 EXIF 之後做（寫 EXIF 會再改一次檔案），也要在重新掃描之前做。
+     * 這裡把檔案修改時間改成 [azuSavedTime]（另存新檔是原檔的；蓋掉已經存在的檔是再加 1 秒）。
+     * 要在寫完 EXIF 之後做（寫 EXIF 會再改一次檔案），也要在重新掃描之前做。
      */
     private fun azuRestoreSourceDate(file: File) {
-        val time = azuSourceLastModified
+        val time = azuSavedTime
         if (time <= 0L || isCropIntent) return
         // 檔案本身改不了（走 SAF 的記憶卡）時，至少把媒體庫的日期改回去；重新掃描後還會再補一次（scanFinalPath）
         AzuKeepDates.restore(this, file.absolutePath, time)
+    }
+
+    /**
+     * 存檔前呼叫（[file] 還沒被蓋掉）：存好的檔要用的修改時間。
+     * 新檔照原圖的時間。蓋掉已經存在的檔：原圖的時間再加 1 秒（12/22 使用者同意的例外，Google 相簿才會換新圖）；
+     * 蓋的就是原圖本身時，也不早於它現在的時間，時間只往後走（見 AzuMediaDates.afterContentChange）。
+     */
+    private fun azuTimeAfterSave(file: File): Long {
+        val source = azuSourceLastModified
+        if (!file.exists()) return source
+        val sameAsSource = azuSourceFile()?.absolutePath == file.absolutePath
+        return org.fossify.gallery.azu.AzuMediaDates.afterContentChange(source, if (sameAsSource) file.lastModified() else 0L)
     }
 
     private fun editWith() {
@@ -1395,7 +1412,7 @@ class EditActivity : BaseCropActivity() {
         rescanPaths(paths) {
             fixDateTaken(paths, false)
             // Azu 相簿：掃描會照檔案時間重寫媒體庫日期；檔案時間改不了（SAF）時再改回原檔的
-            if (!isCropIntent) AzuKeepDates.afterRescan(this, path, azuSourceLastModified)
+            if (!isCropIntent) AzuKeepDates.afterRescan(this, path, azuSavedTime)
             // Azu 相簿：記下存好之後的檔案大小和時間（之後改名、搬走才認得回來）
             AzuOriginals.cleanupInBackground(this)
             // Azu 相簿：「最近編輯」只在 App 裡另外記編輯時間，照片本身的日期不動

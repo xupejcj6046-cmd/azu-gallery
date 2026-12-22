@@ -471,6 +471,9 @@ const val DATE_FORMAT_TWELVE = "yyMMdd"
 const val DATE_FORMAT_THIRTEEN = "yy.MM.dd"
 const val DATE_FORMAT_FOURTEEN = "yy/MM/dd"
 
+// Azu 相簿：中文、日文系統預設用「2019年5月1日」（原本會掉到 d MMMM yyyy，顯示成「1 5月 2019」）
+const val DATE_FORMAT_AZU_CJK = "yyyy年M月d日"
+
 const val TIME_FORMAT_12 = "hh:mm a"
 const val TIME_FORMAT_24 = "HH:mm"
 

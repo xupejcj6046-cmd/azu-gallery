@@ -208,15 +208,17 @@ class MediaAdapter(
             findItem(R.id.cab_fix_date_taken).isVisible = !isInRecycleBin
             findItem(R.id.cab_move_to).isVisible = !isInRecycleBin
             findItem(R.id.cab_open_with).isVisible = isOneItemSelected
-            findItem(R.id.cab_edit).isVisible = isOneItemSelected
-            findItem(R.id.cab_set_as).isVisible = isOneItemSelected
-            findItem(R.id.cab_resize).isVisible = canResize(selectedItems)
+            // Azu 相簿：回收桶裡的不給編輯、旋轉、調整尺寸、設為、建捷徑（跟看圖頁一致）
+            findItem(R.id.cab_edit).isVisible = isOneItemSelected && !isInRecycleBin
+            findItem(R.id.cab_set_as).isVisible = isOneItemSelected && !isInRecycleBin
+            findItem(R.id.cab_resize).isVisible = canResize(selectedItems) && !isInRecycleBin
+            findItem(R.id.cab_rotate).isVisible = !isInRecycleBin
             findItem(R.id.cab_azu_tags).isVisible = !isInRecycleBin // Azu 相簿
             findItem(R.id.cab_azu_imgbed).isVisible = !isInRecycleBin && !isAGetIntent && org.fossify.gallery.azu.AzuImgbedAdd.isAvailable(activity) // Azu 相簿 azu24
             findItem(R.id.cab_azu_collage).isVisible = !isInRecycleBin && selectedItems.count { it.isImage() } in 2..AzuCollageActivity.MAX_IMAGES // Azu 相簿
             findItem(R.id.cab_confirm_selection).isVisible = isAGetIntent && allowMultiplePicks && selectedKeys.isNotEmpty()
             findItem(R.id.cab_restore_recycle_bin_files).isVisible = selectedPaths.all { it.startsWith(activity.recycleBinPath) }
-            findItem(R.id.cab_create_shortcut).isVisible = isOneItemSelected
+            findItem(R.id.cab_create_shortcut).isVisible = isOneItemSelected && !isInRecycleBin
             // 阿梓相簿：下方有分享按鈕時，上方就不再擺一個緊貼刪除的分享小圖示（橫向捲動的格子不放下方按鈕，見 AzuSelectionShareBar.fitsList）
             val azuShowShareBar = azuShareBar?.fitsList() == true && !isInRecycleBin
             findItem(R.id.cab_share).isVisible = !azuShowShareBar

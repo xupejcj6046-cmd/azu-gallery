@@ -871,7 +871,7 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
             }
 
             if (mPath == RECYCLE_BIN) {
-                binding.mediaEmptyTextPlaceholder.setText(org.fossify.commons.R.string.no_items_found)
+                binding.mediaEmptyTextPlaceholder.setText(R.string.azu_recycle_bin_empty)
                 binding.mediaEmptyTextPlaceholder.beVisible()
                 binding.mediaEmptyTextPlaceholder2.beGone()
             } else {
@@ -1214,7 +1214,13 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
             binding.mediaEmptyTextPlaceholder2.beVisibleIf(media.isEmpty() && !isFromCache)
 
             if (binding.mediaEmptyTextPlaceholder.isVisible()) {
-                binding.mediaEmptyTextPlaceholder.text = getString(R.string.no_media_with_filters)
+                // Azu 相簿：回收桶空的時候原本寫「未發現符合篩選條件的媒體檔案」，還叫人改篩選條件
+                if (mPath == RECYCLE_BIN) {
+                    binding.mediaEmptyTextPlaceholder.setText(R.string.azu_recycle_bin_empty)
+                    binding.mediaEmptyTextPlaceholder2.beGone()
+                } else {
+                    binding.mediaEmptyTextPlaceholder.text = getString(R.string.no_media_with_filters)
+                }
             }
             binding.mediaFastscroller.beVisibleIf(binding.mediaEmptyTextPlaceholder.isGone())
             setupAdapter()

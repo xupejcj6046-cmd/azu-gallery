@@ -142,9 +142,10 @@ object AzuOriginals {
 
     /**
      * 看圖頁「復原成原始照片」：把留著的原圖寫回 [target]。先寫暫存檔、大小對得上才一次換上（中途閃退照片不會壞），
-     * 換上後修改時間改回原圖的。回傳 NO_DIRECT_ACCESS 表示這個位置要走 SAF（呼叫的地方另外處理）。
+     * 換上後修改時間是 [revertTime]（比復原前晚 1 秒、不早於原圖的）。回傳 NO_DIRECT_ACCESS 表示這個位置要走 SAF（呼叫的地方另外處理）。
      */
     fun writeBack(backup: File, target: File): AzuSafeWrite.Result {
+        val time = revertTime(backup, target)
         val r = try {
             AzuSafeWrite.replace(target, verify = { it.length() == backup.length() }) { o ->
                 backup.inputStream().use { it.copyTo(o) }
@@ -153,9 +154,17 @@ object AzuOriginals {
         } catch (e: Exception) {
             AzuSafeWrite.Result.FAILED
         }
-        if (r == AzuSafeWrite.Result.OK) target.setLastModified(backup.lastModified())
+        if (r == AzuSafeWrite.Result.OK && time > 0L) target.setLastModified(time)
         return r
     }
+
+    /**
+     * 復原成原始照片後檔案要用的修改時間（復原前呼叫）：不是原封不動改回原圖的，而是「復原前的時間、原圖的時間」較晚的那個再加 1 秒。
+     * 時間只往後走：改回原圖的時間的話，之後再編輯一次又會是「原圖 + 1 秒」，跟第一次編輯撞時間，
+     * Google 相簿會拿出第一次編輯時快取的圖（見 AzuMediaDates.afterContentChange）。
+     */
+    fun revertTime(backup: File, target: File): Long =
+        AzuMediaDates.afterContentChange(target.lastModified(), backup.lastModified())
 
     /** 復原完成後呼叫：刪掉留著的原圖 */
     fun forget(context: Context, path: String) = lock.withLock {

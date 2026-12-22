@@ -28,6 +28,9 @@ import java.io.RandomAccessFile
  * 底層的檔其實已經是新的（12/22 試用者回報「按覆蓋會變成沒有編輯過」「其他程式找不到」，Android 11 模擬器約 3 成重現，
  * 放 60 秒以上都沒恢復）。直接寫進同一個檔，讀的人拿到的就是同一個檔案的新內容；媒體庫那一筆（_id）也不會換。
  *
+ * 換上之後修改時間是「原本的再加 1 秒」，不是原封不動改回去（12/22 使用者同意的例外）：Google 相簿看修改時間判斷照片有沒有變，
+ * 時間一模一樣它就一直顯示快取裡的舊圖（realme Android 16 實測）。EXIF 拍攝日期、媒體庫的拍攝時間照舊不動。
+ *
  * 不能直接建暫存檔（例如記憶卡要走系統的文件介面）時回傳 [Result.NO_DIRECT_ACCESS]，呼叫的人改用原本的寫法
  * （那些寫法在這之前都已經先把原圖備份到 App 裡，見 [AzuOriginals.backup]）。
  */
@@ -62,12 +65,12 @@ object AzuSafeWrite {
      */
     internal val processToken: String = java.util.UUID.randomUUID().toString()
 
-    /** 開 App 時補抄好的照片：[mtime] 是原本的修改時間 */
+    /** 開 App 時補抄好的照片：[mtime] 是補抄完檔案該有的修改時間（原本的再加 1 秒，見 AzuMediaDates.afterContentChange） */
     class Recovered(val path: String, val mtime: Long)
 
     /**
      * 「正在把暫存檔抄進原檔」的紀錄。暫存檔的大小和 SHA-256 是 EXIF 抄好、確認解得開之後量的：補抄前先對，
-     * 暫存檔被截短或改過就不拿它蓋原檔。[mtime] 是原檔原本的修改時間，補抄完改回去（拍攝日期硬規則）。
+     * 暫存檔被截短或改過就不拿它蓋原檔。[mtime] 是原檔原本的修改時間，補抄完改成它再加 1 秒（拍攝日期硬規則的例外，見 AzuMediaDates.afterContentChange）。
      */
     internal class CopyRecord(val tmp: File, val target: File, val token: String, val length: Long, val sha256: String, val mtime: Long) {
         fun encode() = listOf(tmp.absolutePath, target.absolutePath, token, length.toString(), sha256, mtime.toString()).joinToString("\n")
@@ -141,7 +144,7 @@ object AzuSafeWrite {
             try {
                 // 跟正常存檔拿同一把鎖：開 App 的同時剛好在存同一張，不會兩邊交錯寫
                 synchronized(lockFor(rec.target.absolutePath)) {
-                    if (entry.exists()) recoverCopy(rec, entry, verify)?.let { recovered.add(Recovered(it, rec.mtime)) }
+                    if (entry.exists()) recoverCopy(rec, entry, verify)?.let { recovered.add(Recovered(it, AzuMediaDates.afterContentChange(rec.mtime))) }
                 }
             } catch (_: Exception) {
                 // 讀寫出錯：紀錄留著，下次開 App 再試（暫存檔也因為有紀錄而不會被下面那段刪掉）
@@ -169,7 +172,7 @@ object AzuSafeWrite {
      * - 原檔已經跟暫存檔一樣：抄完了只差收尾（改回修改時間）。
      * - 原檔是暫存檔的開頭一段（抄到一半的樣子），或根本不是一張完整的圖：補抄。
      * - 原檔是另一張完整的圖：閃退之後被使用者或別的 App 換掉了（復原原圖、重新編輯、別的 App 存進來），留著它。
-     * 補抄完把修改時間改回原本的。回傳補抄過的路徑；沒動原檔回傳 null。
+     * 補抄完把修改時間改成原本的再加 1 秒。回傳補抄過的路徑；沒動原檔回傳 null。
      */
     private fun recoverCopy(rec: CopyRecord, entry: File, verify: (File) -> Boolean): String? {
         val tmp = rec.tmp
@@ -193,7 +196,8 @@ object AzuSafeWrite {
             }
             if (!(copyInto(tmp, target) && sameContent(tmp, target))) return null // 紀錄和暫存檔留著，下次再試
         }
-        restoreTime(target, rec.mtime)
+        // 內容換過：修改時間是原本的再加 1 秒（見 AzuMediaDates.afterContentChange；Google 相簿才會換新圖）
+        restoreTime(target, AzuMediaDates.afterContentChange(rec.mtime))
         tmp.delete()
         entry.delete()
         return target.absolutePath
@@ -447,13 +451,15 @@ object AzuSafeWrite {
     /**
      * 原檔已經存在（而且呼叫的人已經先把原圖備份）：把確認過的暫存檔內容寫進原檔，不用改名蓋過去（原因見檔頭）。
      * 寫之前記一筆「抄」的紀錄（[CopyRecord]，確定寫到儲存裝置上），寫完、確認原檔跟暫存檔一模一樣，
-     * 把修改時間改回原本的，才刪暫存檔和紀錄。
+     * 把修改時間改成原本的再加 1 秒，才刪暫存檔和紀錄。
      * 紀錄記不下來（App 的空間滿了之類）：抄到一半閃退就救不回來，不冒險，改用改名一次換上（原檔隨時完整）。
      * 抄失敗（原檔可能停在半張）：再抄一次；還不行就用改名把確認過的暫存檔換上；
      * 連改名都不行就留著暫存檔和紀錄，下次開 App 由 [cleanupLeftovers] 補抄（原檔沒被別人換掉才抄）。
      */
     private fun writeIntoExisting(tmp: File, target: File, verify: (File) -> Boolean): Result {
+        // 紀錄裡記原本的時間；換上之後改成原本的再加 1 秒（見 AzuMediaDates.afterContentChange）
         val mtime = target.lastModified()
+        val newTime = AzuMediaDates.afterContentChange(mtime)
         val entry = copyJournalFor(tmp)
         // 暫存檔確定寫到儲存裝置上、紀錄也確定寫好，才可以動原檔：紀錄先寫成 .part、fsync，再改名成正式的
         // （開 App 的清理執行緒只看正式的，不會讀到寫一半的紀錄、當成看不懂刪掉）
@@ -469,7 +475,7 @@ object AzuSafeWrite {
         }
         if (!recorded) {
             if (tmp.renameTo(target)) {
-                restoreTime(target, mtime)
+                restoreTime(target, newTime)
                 return Result.OK
             }
             tmp.delete()
@@ -477,14 +483,14 @@ object AzuSafeWrite {
         }
         repeat(2) {
             if (copyInto(tmp, target) && sameContent(tmp, target) && verify(target)) {
-                restoreTime(target, mtime)
+                restoreTime(target, newTime)
                 tmp.delete()
                 entry!!.delete()
                 return Result.OK
             }
         }
         if (tmp.renameTo(target)) {
-            restoreTime(target, mtime)
+            restoreTime(target, newTime)
             entry!!.delete()
             return Result.OK
         }

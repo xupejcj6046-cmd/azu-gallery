@@ -134,9 +134,12 @@
     <string name="azu_save_to_gallery_and_share">Save to gallery and share</string>
     <string name="azu_whats_new_title">Updated to %s</string>
     <string name="azu_whats_new_text">• Fixed: after editing and choosing \"Overwrite original\", the gallery still showed the old picture, and on some phones other apps also read the old file
-• Overwriting keeps the photo\'s capture date and modified time; if the app is closed halfway through saving, it finishes the save the next time it opens
+• Overwriting keeps the photo\'s capture date and moves its modified time forward by only 1 second (so apps like Google Photos notice the change); if the app is closed halfway through saving, it finishes the save the next time it opens
+• Fixed: after rotating a JPG in the viewer and saving it, apps like Google Photos could no longer find the photo
 • Photos taken in another time zone no longer get their capture time shifted to the phone\'s current time zone after saving an edit
-• This is a test version that has not been tried on a real phone yet; please back up important photos first</string>
+• This is a test version; please back up important photos first</string>
+    <string name="azu_pinned">Pinned</string>
+    <string name="azu_recycle_bin_empty">The recycle bin is empty</string>
     <!-- azu24：排序跟日期分組一起看（AzuSortGrouping） -->
     <string name="azu_sort_grouping_off">Date groups would hide this order, so grouping is off now. It comes back when you sort by date again.</string>
     <string name="azu_sort_grouping_restored">Grouped by date again</string>

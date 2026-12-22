@@ -21,6 +21,7 @@ import android.util.DisplayMetrics
 import androidx.appcompat.app.AppCompatActivity
 import androidx.exifinterface.media.ExifInterface
 import org.fossify.gallery.azu.AzuKeepDates
+import org.fossify.gallery.azu.AzuMediaDates
 import org.fossify.gallery.azu.AzuOriginals
 import org.fossify.gallery.azu.AzuSafeWrite
 import com.bumptech.glide.Glide
@@ -733,6 +734,8 @@ fun BaseSimpleActivity.saveRotatedImageToFile(
     // JPG 存成 JPG 才直接複製位元組、只改方向標記；JPG 另存成 .png／.webp 要重新存圖，不然會變成 JPG 內容配 .png 檔名
     val copyJpg = oldPath.isJpg() && newPath.isJpg()
     val oldLastModified = File(oldPath).lastModified()
+    // 存好的檔要用的修改時間：新檔照原圖的；蓋掉已經存在的檔（原地旋轉）是再加 1 秒，Google 相簿才會換新圖
+    val savedTime = if (File(newPath).exists()) AzuMediaDates.afterContentChange(oldLastModified) else oldLastModified
     // 要重新存圖的，原本的 EXIF（拍攝日期、時區）先讀起來，存完再寫回去
     val oldExif = if (copyJpg) null else try {
         ExifInterface(oldPath)
@@ -796,9 +799,9 @@ fun BaseSimpleActivity.saveRotatedImageToFile(
             onFailure()
             return
         }
-        fileRotatedSuccessfully(newPath, oldLastModified)
-        // 掃描會照檔案時間重寫媒體庫日期；記憶卡上檔案時間改不了時，掃完再改回原檔的
-        rescanPaths(arrayListOf(newPath)) { AzuKeepDates.afterRescan(this, newPath, oldLastModified) }
+        fileRotatedSuccessfully(newPath, savedTime, oldLastModified)
+        // 掃描會照檔案時間重寫媒體庫日期；記憶卡上檔案時間改不了時，掃完再改媒體庫的
+        rescanPaths(arrayListOf(newPath)) { AzuKeepDates.afterRescan(this, newPath, savedTime) }
         callback.invoke()
     } catch (e: OutOfMemoryError) {
         if (showToasts) {
@@ -832,7 +835,12 @@ fun Activity.tryRotateByExif(path: String, degrees: Int, showToasts: Boolean, ca
         }
         if (safe == AzuSafeWrite.Result.FAILED) return false
         if (safe == AzuSafeWrite.Result.OK || saveImageRotation(path, degrees)) {
-            fileRotatedSuccessfully(path, oldLastModified)
+            // 原地改方向：內容換過，修改時間是原本的再加 1 秒（見 AzuMediaDates.afterContentChange）
+            val savedTime = AzuMediaDates.afterContentChange(oldLastModified)
+            fileRotatedSuccessfully(path, savedTime, oldLastModified)
+            // 暫存檔改名蓋過原檔時，Android 11 以上的媒體庫會把原檔那一筆刪掉，不重新掃描的話
+            // Google 相簿這類別的 App 就看不到這張照片了（2026-12-22 realme 實測）；跟其他存檔路徑一樣掃一次
+            rescanPaths(arrayListOf(path)) { AzuKeepDates.afterRescan(this, path, savedTime) }
             callback.invoke()
             if (showToasts) {
                 toast(org.fossify.commons.R.string.file_saved)
@@ -850,15 +858,16 @@ fun Activity.tryRotateByExif(path: String, degrees: Int, showToasts: Boolean, ca
     }
 }
 
-fun Activity.fileRotatedSuccessfully(path: String, lastModified: Long) {
+/** [lastModified]：存好的檔要用的修改時間；[oldLastModified]：旋轉前的（清 Picasso 舊快取用） */
+fun Activity.fileRotatedSuccessfully(path: String, lastModified: Long, oldLastModified: Long = lastModified) {
     if (config.keepLastModified && lastModified != 0L) {
         File(path).setLastModified(lastModified)
         updateLastModified(path, lastModified)
     }
 
-    // Azu 相簿：修改時間改回原本的，縮圖鍵「路徑-修改時間-大小」可能完全沒變，清快取擋不住同一格重用舊圖，要換鍵
+    // Azu 相簿：修改時間只差 1 秒，縮圖鍵「路徑-修改時間-大小」可能幾乎沒變，清快取擋不住同一格重用舊圖，要換鍵
     org.fossify.gallery.azu.AzuThumbKeys.contentChanged(path)
-    Picasso.get().invalidate(path.getFileKey(lastModified))
+    Picasso.get().invalidate(path.getFileKey(oldLastModified))
     // we cannot refresh a specific image in Glide Cache, so just clear it all
     val glide = Glide.get(applicationContext)
     glide.clearDiskCache()
@@ -943,7 +952,10 @@ fun BaseSimpleActivity.launchResizeImageDialog(path: String, callback: (() -> Un
         ensureBackgroundThread {
             val file = File(newPath)
             // Azu 相簿：記原檔的時間。另存新檔名時新檔還不存在，讀新路徑會拿到 0，修改時間就變今天
-            val pathLastModifiedMap = mapOf(file.absolutePath to File(path).lastModified())
+            // 蓋掉已經存在的檔（同檔名縮小）是原本的再加 1 秒，Google 相簿才會換新圖（見 AzuMediaDates.afterContentChange）
+            val sourceTime = File(path).lastModified()
+            val savedTime = if (file.exists()) AzuMediaDates.afterContentChange(sourceTime) else sourceTime
+            val pathLastModifiedMap = mapOf(file.absolutePath to savedTime)
             try {
                 resizeImage(path, newPath, newSize) { success ->
                     if (success) {

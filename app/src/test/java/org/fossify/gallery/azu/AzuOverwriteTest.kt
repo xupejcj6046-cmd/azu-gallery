@@ -22,11 +22,11 @@ import java.security.MessageDigest
 import javax.imageio.ImageIO
 
 /**
- * azu24 編輯器「覆蓋原檔」：照編輯器存檔的順序走一遍（先備份原圖 → 寫暫存檔並抄 EXIF → 換上 → 改回修改時間），
+ * azu24 編輯器「覆蓋原檔」：照編輯器存檔的順序走一遍（先備份原圖 → 寫暫存檔並抄 EXIF → 換上 → 改修改時間），
  * 再從備份復原，證明三件事：
  * 1. 覆蓋後 EXIF 拍攝日期（DateTimeOriginal、時區）不變。
- * 2. 覆蓋後檔案修改時間不變。
- * 3. 原圖真的有備份，而且可以復原成一模一樣的內容（md5、修改時間都一樣）。
+ * 2. 覆蓋後檔案修改時間只多 1 秒（12/22 使用者同意的例外：Google 相簿看修改時間判斷照片有沒有變）。
+ * 3. 原圖真的有備份，而且可以復原成一模一樣的內容（md5 一樣；修改時間再往後 1 秒，見 AzuOriginals.revertTime）。
  * 測試圖在這裡用程式產生（色塊＋假的 EXIF）。
  */
 class AzuOverwriteTest {
@@ -128,12 +128,16 @@ class AzuOverwriteTest {
         val oldExif = ExifInterface(target.path)           // oldExif：打開編輯器時讀的
         val backup = AzuOriginals.copyOriginal(target, originals)
         assertNotNull("覆蓋前一定要先備份成功", backup)
+        // azuTimeAfterSave：存檔前算，蓋掉原圖本身 → 原本的時間再加 1 秒
+        val savedTime = AzuMediaDates.afterContentChange(sourceTime, target.lastModified())
         val edited = jpeg(image(64, 48, Color(20, 20, 20), Color(240, 240, 40)))
         val r = AzuSafeWrite.replace(target, verify = ::decodes, prepare = { t -> AzuKeepDates.copyExifDates(oldExif, t.path) }) {
             it.write(edited); true
         }
         assertEquals(AzuSafeWrite.Result.OK, r)
-        assertTrue("修改時間要改得回去", AzuKeepDates.restoreFileTime(target, sourceTime))
+        assertEquals("換上之後 AzuSafeWrite 自己就把時間改成原本的 + 1 秒（中間閃退也不會停在今天）", savedTime, target.lastModified())
+        // azuRestoreSourceDate：改成存檔前算好的時間
+        assertTrue("修改時間要改得過去", AzuKeepDates.restoreFileTime(target, savedTime))
         return backup!!
     }
 
@@ -167,10 +171,22 @@ class AzuOverwriteTest {
     // ---------------- 2. 修改時間 ----------------
 
     @Test
-    fun overwrite_keepsFileModifiedTime() {
+    fun overwrite_movesFileModifiedTimeByExactlyOneSecond() {
+        // 12/22 使用者同意的例外：只加 1 秒（Google 相簿看修改時間判斷照片有沒有變），拍攝日期照舊
         val f = photo()
         overwrite(f, tmp.newFolder("originals"))
-        assertEquals("修改時間不能變", mtime, f.lastModified())
+        assertEquals("修改時間只能多 1 秒", mtime + 1000L, f.lastModified())
+        assertEquals("拍攝日期不能變", takenAt, tag(f, 0x9003))
+    }
+
+    @Test
+    fun overwriteTwice_timeKeepsMovingForward() {
+        val f = photo()
+        val originals = tmp.newFolder("originals")
+        overwrite(f, originals)
+        overwrite(f, originals)
+        assertEquals("第二次覆蓋再往後 1 秒，不會跟第一次一樣", mtime + 2000L, f.lastModified())
+        assertEquals(takenAt, tag(f, 0x9003))
     }
 
     @Test
@@ -207,7 +223,8 @@ class AzuOverwriteTest {
         assertEquals(AzuSafeWrite.Result.OK, AzuOriginals.writeBack(backup, f))
         assertEquals("復原後內容跟原圖一模一樣", beforeMd5, md5(f))
         assertEquals(beforeSize, f.length())
-        assertEquals("復原後修改時間是原圖的", mtime, f.lastModified())
+        // 覆蓋時是原圖 + 1 秒，復原再往後 1 秒（不回到原圖的時間：之後再編輯才不會撞到第一次編輯的時間）
+        assertEquals("復原後修改時間是原圖的 + 2 秒", mtime + 2000L, f.lastModified())
         assertEquals("復原後拍攝日期是原圖的", takenAt, tag(f, 0x9003))
         assertTrue(f.parentFile!!.listFiles()!!.none { it.name.endsWith(".azusave.tmp") })
     }
@@ -248,7 +265,7 @@ class AzuOverwriteTest {
         assertTrue("同一個路徑上的檔就是編輯後的圖（中間變黃色塊）", near(centerRgb(f), Color(240, 240, 40)))
         assertTrue("沒有留下暫存檔", f.parentFile!!.listFiles()!!.none { it.name.endsWith(".azusave.tmp") })
         assertEquals("拍攝日期不變", takenAt, tag(f, 0x9003))
-        assertEquals("修改時間不變", mtime, f.lastModified())
+        assertEquals("修改時間只多 1 秒", mtime + 1000L, f.lastModified())
     }
 
     @Test
@@ -258,8 +275,8 @@ class AzuOverwriteTest {
         val before = medium.getSignature()
         val gen = AzuThumbKeys.generation
         overwrite(f, tmp.newFolder("originals"))
-        // 快取那一筆照樣是同一個路徑、同一個修改時間、大小 0：只有縮圖鍵換了，格子和看圖頁才會重新讀檔
-        assertEquals(mtime, f.lastModified())
+        // 快取那一筆（還沒重新掃描前）照樣是同一個路徑、同一個修改時間、大小 0：只有縮圖鍵換了，格子和看圖頁才會重新讀檔
+        assertEquals(mtime + 1000L, f.lastModified())
         assertNotEquals("覆蓋後縮圖鍵一定要換，不然顯示的是快取裡編輯前的圖", before, medium.getSignature())
         assertTrue("清單也要知道要重畫", AzuThumbKeys.generation > gen)
     }

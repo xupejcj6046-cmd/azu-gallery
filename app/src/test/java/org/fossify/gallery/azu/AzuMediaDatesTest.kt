@@ -79,4 +79,47 @@ class AzuMediaDatesTest {
         assertEquals(null, modified)
         assertEquals(null, taken)
     }
+
+    // ---- 內容換過（覆蓋、旋轉、縮小、復原）：修改時間加 1 秒，Google 相簿才會換新圖（12/22 realme 實測） ----
+
+    @Test
+    fun contentChange_addsExactlyOneSecond() {
+        assertEquals(fileTime2023 + 1000L, AzuMediaDates.afterContentChange(fileTime2023))
+    }
+
+    @Test
+    fun contentChange_repeatedEditsKeepMovingForward() {
+        // 連續覆蓋三次：每次都跟上一次不一樣，不會回到用過的時間（用過的時間 Google 相簿會拿出舊快取）
+        val seen = mutableSetOf(fileTime2023)
+        var t = fileTime2023
+        repeat(3) {
+            t = AzuMediaDates.afterContentChange(t)
+            assertTrue("時間不能跟以前用過的一樣", seen.add(t))
+        }
+        assertEquals(fileTime2023 + 3000L, t)
+    }
+
+    @Test
+    fun revert_neverGoesBackToAnEarlierTime() {
+        // 覆蓋過一次（原圖 + 1 秒）再復原：不回到原圖的時間，而是 + 2 秒；之後再覆蓋是 + 3 秒，不會撞到第一次編輯的 + 1 秒
+        val edited = AzuMediaDates.afterContentChange(fileTime2023)
+        val reverted = AzuMediaDates.afterContentChange(edited, floor = fileTime2023)
+        assertEquals(fileTime2023 + 2000L, reverted)
+        assertEquals(fileTime2023 + 3000L, AzuMediaDates.afterContentChange(reverted))
+        // 檔案時間比原圖早（例如別的程式改過）：至少是原圖的 + 1 秒
+        assertEquals(fileTime2023 + 1000L, AzuMediaDates.afterContentChange(may2023, floor = fileTime2023))
+    }
+
+    @Test
+    fun contentChange_unknownTime_leavesFileAlone() {
+        assertEquals(0L, AzuMediaDates.afterContentChange(0L))
+        assertEquals(0L, AzuMediaDates.afterContentChange(-5L))
+    }
+
+    @Test
+    fun contentChange_neverBecomesNow() {
+        // 只加 1 秒：不會變成「現在」，相簿排序位置不變
+        val before = System.currentTimeMillis() - 60_000L
+        assertTrue(AzuMediaDates.afterContentChange(fileTime2023) < before)
+    }
 }

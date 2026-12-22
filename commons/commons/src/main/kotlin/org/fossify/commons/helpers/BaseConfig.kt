@@ -393,6 +393,9 @@ open class BaseConfig(val context: Context) {
         set(dateFormat) = prefs.edit().putString(DATE_FORMAT, dateFormat).apply()
 
     private fun getDefaultDateFormat(): String {
+        // Azu 相簿：中文、日文的系統格式（y/M/d）不在下面的清單裡，原本會變成「1 5月 2019」
+        val language = context.resources.configuration.locales[0]?.language
+        if (language == "zh" || language == "ja") return DATE_FORMAT_AZU_CJK
         val format = DateFormat.getDateFormat(context)
         val pattern = (format as SimpleDateFormat).toLocalizedPattern()
         return when (pattern.lowercase().replace(" ", "")) {

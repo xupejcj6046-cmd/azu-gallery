@@ -5,8 +5,8 @@ python -I overwrite_check.py <序號> [套件名，預設 com.azucat.gallery.deb
 做的事（只碰自己新建的 /sdcard/Pictures/AzuOWCheck：資料夾已經存在就停下不做；做完只刪自己推進去的檔和空資料夾）：
 1. 電腦上產生一張 1200×900 的測試 JPG（EXIF 三個日期 2019:05:01 10:00:00、時區 +08:00，檔案時間 2019-05-01 10:00 +08:00），推進去、請媒體庫收錄。
 2. 用相簿看圖頁打開 → 編輯 → 水平翻轉 → 儲存 →「覆蓋原檔」。
-3. 檢查：檔案內容是翻轉後的圖、大小不是 0、EXIF 拍攝日期和時區不變、檔案修改時間不變；
-   媒體庫查得到這個路徑（images 表）、大小跟檔案一樣、is_pending=0、date_modified／datetaken 不變。
+3. 檢查：檔案內容是翻轉後的圖、大小不是 0、EXIF 拍攝日期和時區不變、檔案修改時間剛好多 1 秒（12/22 使用者同意的例外）；
+   媒體庫查得到這個路徑（images 表）、大小跟檔案一樣、is_pending=0、datetaken 不變、date_modified 剛好多 1 秒。
 4. 截一張看圖頁的圖（暫存資料夾 azu_overwrite_check/overwrite_check_<序號>.png），讓人眼確認畫面上是翻轉後的圖。
 任何一項不對就印「失敗」，結束代碼 1。
 """
@@ -64,7 +64,11 @@ def store_row(serial, path):
 
 
 def file_mtime(serial, path):
-    return adb(serial, "shell", f"stat -c %Y {path}").strip()
+    """檔案修改時間（秒）；讀不到回傳 None"""
+    try:
+        return int(adb(serial, "shell", f"stat -c %Y {path}").strip())
+    except ValueError:
+        return None
 
 
 def main():
@@ -137,8 +141,9 @@ def main():
             print("底層檔案 md5：", lower.split()[0])
         mtime_after = file_mtime(serial, f"{FOLDER}/{NAME}")
         print("檔案修改時間（秒）前／後：", mtime_before, mtime_after)
-        if mtime_after != mtime_before:
-            fails.append("檔案修改時間變了")
+        # 12/22 使用者同意的例外：覆蓋後修改時間是原本的 + 1 秒（Google 相簿才會換新圖），多或少都不行
+        if mtime_before is None or mtime_after != mtime_before + 1:
+            fails.append(f"檔案修改時間應該剛好多 1 秒：{mtime_before} → {mtime_after}")
 
         after = store_row(serial, real)
         print("媒體庫 前：", before)
@@ -150,9 +155,14 @@ def main():
                 fails.append(f"媒體庫的大小 {after.get('_size')} 跟檔案 {len(data)} 對不上")
             if after.get("is_pending") != "0":
                 fails.append("媒體庫停在 is_pending")
-            for col in ("date_modified", "datetaken"):
-                if after.get(col) != before.get(col):
-                    fails.append(f"媒體庫 {col} 變了：{before.get(col)} → {after.get(col)}")
+            if after.get("datetaken") != before.get("datetaken"):
+                fails.append(f"媒體庫 datetaken 變了：{before.get('datetaken')} → {after.get('datetaken')}")
+            try:
+                moved = int(after.get("date_modified")) - int(before.get("date_modified"))
+            except (TypeError, ValueError):
+                moved = None
+            if moved != 1:
+                fails.append(f"媒體庫 date_modified 應該剛好多 1 秒：{before.get('date_modified')} → {after.get('date_modified')}")
         print("看圖頁截圖：", shot)
         # 看圖頁畫面上的黃色塊在哪一邊：原圖在左、翻轉後在右（App 自己的快取沒換掉就會停在左邊）
         screen = Image.open(shot).convert("RGB").resize((270, 600))

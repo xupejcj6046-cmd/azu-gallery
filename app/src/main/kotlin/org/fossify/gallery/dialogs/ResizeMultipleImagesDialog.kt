@@ -88,7 +88,8 @@ class ResizeMultipleImagesDialog(
                             resizeImage(path, path, size, quiet = true) {
                                 if (it) {
                                     pathsToRescan.add(path)
-                                    pathLastModifiedMap[path] = lastModified
+                                    // 原地縮小：內容換過，修改時間是原本的再加 1 秒（Google 相簿才會換新圖，見 AzuMediaDates.afterContentChange）
+                                    pathLastModifiedMap[path] = org.fossify.gallery.azu.AzuMediaDates.afterContentChange(lastModified)
                                     runOnUiThread {
                                         progressView.progress = i + 1
                                     }

@@ -301,12 +301,12 @@ class AzuSafeWriteTest {
         }
 
     @Test
-    fun overwriteExisting_keepsModifiedTime() {
+    fun overwriteExisting_movesModifiedTimeByOneSecond() {
         AzuSafeWrite.init(tmp.newFolder("keeptime"))
         val f = photo()
         assertEquals(AzuSafeWrite.Result.OK, AzuSafeWrite.replace(f, verify = { true }) { it.write(newContent); true })
         assertArrayEquals(newContent, f.readBytes())
-        assertEquals("寫進原檔後修改時間要改回原本的（不能等呼叫的人，中間閃退就改不回來了）", dateMs, f.lastModified())
+        assertEquals("寫進原檔後修改時間要改成原本的 + 1 秒（不能等呼叫的人，中間閃退就改不過去了）", dateMs + 1000L, f.lastModified())
     }
 
     @Test
@@ -323,9 +323,9 @@ class AzuSafeWriteTest {
         entry.setLastModified(System.currentTimeMillis() - 120_000L)
         val fixed = AzuSafeWrite.cleanupLeftovers(verify = { true })
         assertArrayEquals("下次開 App 要把確認過的新內容抄完", newContent, f.readBytes())
-        assertEquals("補抄完修改時間改回原本的", dateMs, f.lastModified())
+        assertEquals("補抄完修改時間是原本的 + 1 秒", dateMs + 1000L, f.lastModified())
         assertEquals("回傳補抄過的路徑（要換縮圖鍵、重新掃描）", listOf(f.absolutePath), fixed.map { it.path })
-        assertEquals("也回傳原本的修改時間（檔案時間改不回去時改媒體庫用）", listOf(dateMs), fixed.map { it.mtime })
+        assertEquals("也回傳檔案該有的修改時間（檔案時間改不過去時改媒體庫用）", listOf(dateMs + 1000L), fixed.map { it.mtime })
         assertFalse(left.exists())
         assertFalse(copyEntry.exists())
         assertFalse(entry.exists())
@@ -341,7 +341,7 @@ class AzuSafeWriteTest {
         f.writeBytes(newContent)
         copyRecord(files, left, f)
         assertEquals(listOf(f.absolutePath), AzuSafeWrite.cleanupLeftovers(verify = { true }).map { it.path })
-        assertEquals(dateMs, f.lastModified())
+        assertEquals(dateMs + 1000L, f.lastModified())
         assertFalse(left.exists())
     }
 
@@ -474,6 +474,8 @@ class AzuSafeWriteTest {
             assertTrue("原檔只能是完整的舊檔或完整的新檔", now.contentEquals(original) || now.contentEquals(newContent))
             // Windows 的 renameTo 不能蓋過現有檔 → FAILED、原檔不動；手機上改名換上 → OK、新內容
             if (r == AzuSafeWrite.Result.FAILED) assertArrayEquals(original, now) else assertArrayEquals(newContent, now)
+            // 改名換上的修改時間一樣是原本的 + 1 秒（不是今天）；沒換上就不動
+            assertEquals(if (r == AzuSafeWrite.Result.OK) dateMs + 1000L else dateMs, f.lastModified())
             assertTrue(leftovers(f.parentFile!!).isEmpty())
         } finally {
             AzuSafeWrite.init(tmp.newFolder("restore"))
