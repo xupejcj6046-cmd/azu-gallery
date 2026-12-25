@@ -242,7 +242,7 @@
     <string name="azu_tidy_group_title">相似的 %d 張</string>
     <string name="azu_tidy_keep">保留</string>
     <string name="azu_tidy_screenshots_none">沒有找到截圖。</string>
-    <string name="azu_tidy_screenshots_hint">超過 30 天的截圖先勾起來了。點一下改勾選，點標題可以整段全選／全不選，長按可以看大圖。</string>
+    <string name="azu_tidy_screenshots_hint">超過 %1$d 天的截圖先勾起來了。點一下改勾選，點標題可以整段全選／全不選，長按可以看大圖。</string>
     <string name="azu_tidy_screenshots_old">超過 %1$d 天（%2$d 張）</string>
     <string name="azu_tidy_screenshots_recent">最近 %1$d 天（%2$d 張）</string>
     <string name="azu_tidy_move_to_bin">丟進回收桶（%d 張）</string>

@@ -545,6 +545,7 @@ class DirectoryAdapter(
             if (success) {
                 activity.emptyTheRecycleBin {
                     listener?.refreshItems()
+                    activity.runOnUiThread { finishActMode() }
                 }
             }
         }
@@ -556,6 +557,7 @@ class DirectoryAdapter(
                 activity.showRecycleBinEmptyingDialog {
                     activity.emptyAndDisableTheRecycleBin {
                         listener?.refreshItems()
+                        activity.runOnUiThread { finishActMode() }
                     }
                 }
             }
@@ -571,6 +573,7 @@ class DirectoryAdapter(
         listener?.updateDirectories(dirs.toMutableList() as ArrayList)
         activity.runOnUiThread {
             updateDirs(dirs)
+            finishActMode() // 隱藏／取消隱藏是使用者按的，做完照舊結束多選（updateDirs 現在不會自己結束）
         }
     }
 
@@ -686,6 +689,7 @@ class DirectoryAdapter(
         currentDirectoriesHash = 0
         pinnedFolders = config.pinnedFolders
         listener?.recheckPinnedFolders()
+        finishActMode() // 以前靠 updateDirs 結束多選；updateDirs 現在會留著選取，使用者按的動作自己結束
     }
 
     private fun changeOrder() {
@@ -968,7 +972,8 @@ class DirectoryAdapter(
             pinnedFolders = config.pinnedFolders
             azuRebuildRows()
             notifyDataSetChanged()
-            finishActMode()
+            // Azu 相簿 12/25：背景重新整理（例如漫畫檔封面做好了）不要把正在多選的取消掉；拖曳排序中照舊結束
+            if (isDragAndDropping) finishActMode() else keepSelectionAfterDataChange()
         }
     }
 

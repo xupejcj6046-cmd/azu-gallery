@@ -34,7 +34,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 object AzuComics {
     private val EXTENSIONS = AzuBookArchive.ARCHIVE_EXTENSIONS
 
-    class Book(val file: File, val cover: File?, val pending: Boolean)
+    class Book(val file: File, val cover: File?, val pending: Boolean, val stamp: String = "")
 
     /** 看不看得到壓縮檔（Android 11 以上要全部檔案存取權，以下要讀取儲存空間） */
     fun canSeeArchives(context: Context): Boolean =
@@ -87,27 +87,34 @@ object AzuComics {
 
     /** 列出要顯示的書（已知不是漫畫的拿掉）。只看快取、不讀壓縮檔；還沒做封面的 pending = true */
     fun books(context: Context, files: List<File>): List<Book> = files.mapNotNull { file ->
-        when (val auto = AzuBookCovers.cachedForArchive(context, file)) {
+        val stamp = AzuBookCovers.stampOf(file)
+        when (val auto = AzuBookCovers.cachedForStamp(context, stamp)) {
             AzuBookCovers.Auto.NotBook -> null
-            is AzuBookCovers.Auto.Ready -> Book(file, AzuBookCovers.customCover(context, file.path) ?: auto.file, false)
-            AzuBookCovers.Auto.Failed -> Book(file, AzuBookCovers.customCover(context, file.path), false)
-            null -> Book(file, AzuBookCovers.customCover(context, file.path), true)
+            is AzuBookCovers.Auto.Ready -> Book(file, AzuBookCovers.customCover(context, file.path) ?: auto.file, false, stamp)
+            AzuBookCovers.Auto.Failed -> Book(file, AzuBookCovers.customCover(context, file.path), false, stamp)
+            null -> Book(file, AzuBookCovers.customCover(context, file.path), true, stamp)
         }
     }
+
+    /** 掃過整支手機的書：記下它們的封面是「正在用的」，清快取時不刪（只能傳整支手機的清單，不能傳某個資料夾的） */
+    private fun allBooks(context: Context): List<Book> =
+        books(context, scan(context)).also { list -> AzuBookCovers.markInUse(list.map { it.stamp }) }
 
     /**
      * 主畫面「漫畫檔」格子裡的檔案：每本一個封面檔（做好的才算，還沒做的等背景做完下次重新整理再出現）。
      * 這些是 App 快取裡的小圖，只拿來算本數和顯示格子封面；點格子是開「漫畫檔」畫面，不是看這些圖。
      */
     fun coverFiles(context: Context): ArrayList<File> =
-        ArrayList(books(context, scan(context)).filter { !it.pending }.mapNotNull { it.cover ?: AzuBookCovers.placeholder(context, it.file) })
+        ArrayList(allBooks(context).filter { !it.pending }.mapNotNull { it.cover ?: AzuBookCovers.placeholder(context, it.file) })
 
     private val running = AtomicBoolean(false)
+    private const val NOTIFY_MS = 15_000L
     @Volatile
     private var lastRun = 0L
 
     /**
-     * 背景把還沒做封面的書一本一本做好（一次一本、一本最多 10 秒）。做好新的就呼叫 onChanged（在背景執行緒）。
+     * 背景把還沒做封面的書一本一本做好（一次一本、一本最多 10 秒）。做好新的就呼叫 onChanged（在背景執行緒）：
+     * 一邊做最多每 [NOTIFY_MS] 通知一次（主畫面每次都要重新整理整個資料夾清單），做完再通知一次。
      * 已經在跑、或 1 分鐘內跑過就不再跑（force 例外）。
      */
     fun refreshInBackground(context: Context, force: Boolean = false, onChanged: () -> Unit) {
@@ -118,14 +125,21 @@ object AzuComics {
         lastRun = now
         Thread {
             try {
-                val pending = books(app, scan(app)).filter { it.pending }
+                val pending = allBooks(app).filter { it.pending }
                 var made = 0
+                var notified = 0
+                var lastNotify = System.currentTimeMillis()
                 for (book in pending) {
-                    val result = AzuBookCovers.autoForArchive(app, book.file)
+                    val result = AzuBookCovers.autoForArchive(app, book.file, trimAfter = false)
                     if (result !is AzuBookCovers.Auto.NotBook) made++
-                    if (made > 0 && made % 50 == 0) onChanged()
+                    if (made > notified && System.currentTimeMillis() - lastNotify >= NOTIFY_MS) {
+                        notified = made
+                        lastNotify = System.currentTimeMillis()
+                        onChanged()
+                    }
                 }
-                if (made > 0 && made % 50 != 0) onChanged()
+                if (pending.isNotEmpty()) AzuBookCovers.trimNow(app)
+                if (made > notified) onChanged()
             } catch (ignored: Exception) {
             } finally {
                 running.set(false)

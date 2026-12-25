@@ -481,6 +481,7 @@ class ViewPagerActivity : BaseViewerActivity(), ViewPager.OnPageChangeListener, 
                 rescanPaths(arrayListOf(path)) {
                     runOnUiThread {
                         toast(R.string.azu_reverted)
+                        mPath = getCurrentPath().ifEmpty { mPath } // Azu 相簿：回到正在看的那張（滑過之後 mPath 還是一開始點的那張）
                         mPos = -1
                         mPrevHashcode = 0
                         refreshViewPager()
@@ -525,6 +526,7 @@ class ViewPagerActivity : BaseViewerActivity(), ViewPager.OnPageChangeListener, 
                         rescanPaths(arrayListOf(path)) {
                             runOnUiThread {
                                 toast(R.string.azu_reverted)
+                                mPath = getCurrentPath().ifEmpty { mPath }
                                 mPos = -1
                                 mPrevHashcode = 0
                                 refreshViewPager()
@@ -540,6 +542,7 @@ class ViewPagerActivity : BaseViewerActivity(), ViewPager.OnPageChangeListener, 
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, resultData: Intent?) {
         if (requestCode == REQUEST_EDIT_IMAGE && resultCode == Activity.RESULT_OK && resultData != null) {
+            mPath = getCurrentPath().ifEmpty { mPath }
             mPos = -1
             mPrevHashcode = 0
             refreshViewPager()
@@ -1566,7 +1569,15 @@ class ViewPagerActivity : BaseViewerActivity(), ViewPager.OnPageChangeListener, 
     private fun refreshUI(media: ArrayList<Medium>, refetchViewPagerPosition: Boolean) {
         mPrevHashcode = media.hashCode()
         azuThumbKeysGen = org.fossify.gallery.azu.AzuThumbKeys.generation
+        // Azu 相簿 12/25：重新讀清單時跟著「正在看的那張」走，不是只留第幾頁。
+        // 覆蓋原檔後修改時間 +1 秒，照時間排序的順序會變，原本的位置會換成別張
+        val inSlideshow = mAreSlideShowMediaVisible || mRandomSlideshowStopped
+        val shownPath = if (inSlideshow) "" else mMediaFiles.getOrNull(mPos)?.path.orEmpty()
         mMediaFiles = media
+
+        if (!refetchViewPagerPosition && mPos != -1 && shownPath.isNotEmpty()) {
+            mPos = org.fossify.gallery.azu.AzuPagerPosition.follow(shownPath, media.map { it.path }, mPos)
+        }
 
         if (refetchViewPagerPosition || mPos == -1) {
             mPos = getPositionInList(media)

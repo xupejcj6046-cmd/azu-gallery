@@ -15,6 +15,8 @@ import java.security.MessageDigest
  * - 資料夾的自訂封面就是主畫面「更換封面」那份設定（config.albumCovers）：同一個資料夾只有一個封面，兩邊一致。
  * - 壓縮檔、從選檔畫面開的書：自訂封面縮成小圖存在 noBackup/azu_book_covers（系統清快取不會掉），用書的位置記。
  * - 自動封面：資料夾直接用第一頁那個檔；壓縮檔縮成小圖放快取 cache/azu_covers（超過 30 MB 從最久沒用的開始清）。
+ *   手機裡現有的漫畫檔的封面（「漫畫檔」格子正在用的）不算進 30 MB、也不清（12/25：平板 1761 本約 48 MB，
+ *   清掉最舊的 → 那幾本變成「還沒做封面」→ 背景重做 → 又清掉別本，一直循環：數字跳、多選被取消、CPU 一直跑）。
  * 原檔一律只讀不寫。
  */
 object AzuBookCovers {
@@ -47,17 +49,24 @@ object AzuBookCovers {
         else -> null
     }
 
-    /** 快取總量超過 limit 時要刪的（最久沒用的先刪） */
-    fun toTrim(entries: List<CacheEntry>, limit: Long): List<String> {
-        var total = entries.sumOf { it.size }
+    /**
+     * 快取總量超過 limit 時要刪的（最久沒用的先刪）。
+     * [keep] 是正在用的（手機裡現有漫畫檔的封面）：不刪、也不算進總量，不然刪了又要重做。
+     */
+    fun toTrim(entries: List<CacheEntry>, limit: Long, keep: Set<String> = emptySet()): List<String> {
+        val candidates = entries.filter { it.name !in keep }
+        var total = candidates.sumOf { it.size }
         val result = ArrayList<String>()
-        for (entry in entries.sortedBy { it.lastUsed }) {
+        for (entry in candidates.sortedBy { it.lastUsed }) {
             if (total <= limit) break
             result.add(entry.name)
             total -= entry.size
         }
         return result
     }
+
+    /** 一本壓縮檔在快取裡可能有的封面檔名（自動封面、做不出來時的書本圖示） */
+    fun coverNames(stamp: String) = listOf("$stamp.jpg", "$stamp.icon.jpg")
 
     class ThumbPlan(val sample: Int, val cropHeight: Int)
 
@@ -181,6 +190,18 @@ object AzuBookCovers {
 
     private fun cacheDir(context: Context) = File(context.cacheDir, CACHE_DIR)
 
+    /**
+     * 「漫畫檔」格子正在用的封面檔名（掃過整支手機的漫畫檔後記下來，見 AzuComics）。
+     * null 表示這次開 App 還沒掃過：那時候不照大小清（不知道哪些是正在用的，寧可先不清）。
+     */
+    @Volatile
+    private var inUse: Set<String>? = null
+
+    /** 記下手機裡現有漫畫檔（[stamps] 是 [stampOf] 的結果）：它們的封面清快取時留著 */
+    fun markInUse(stamps: Collection<String>) {
+        inUse = stamps.flatMapTo(HashSet()) { coverNames(it) }
+    }
+
     sealed class Auto {
         class Ready(val file: File) : Auto()
         object NotBook : Auto()
@@ -189,10 +210,15 @@ object AzuBookCovers {
 
     private fun stampFor(file: File) = cacheName(file.path, file.length(), file.lastModified())
 
+    /** 這本壓縮檔在快取裡的名字（原檔換過就不一樣） */
+    fun stampOf(archive: File) = stampFor(archive)
+
     /** 只看快取裡有沒有（不讀壓縮檔）；還沒做過回傳 null */
-    fun cachedForArchive(context: Context, archive: File): Auto? {
+    fun cachedForArchive(context: Context, archive: File): Auto? = cachedForStamp(context, stampFor(archive))
+
+    /** 同 [cachedForArchive]，名字已經算好（[stampOf]） */
+    fun cachedForStamp(context: Context, name: String): Auto? {
         val dir = cacheDir(context)
-        val name = stampFor(archive)
         File(dir, "$name.jpg").takeIf { it.isFile }?.let { return Auto.Ready(it) }
         if (File(dir, name + NOT_BOOK).exists()) return Auto.NotBook
         if (File(dir, name + FAILED).exists()) return Auto.Failed
@@ -204,8 +230,11 @@ object AzuBookCovers {
         return null
     }
 
-    /** 壓縮檔的自動封面：快取沒有就讀第一頁做一張。要在背景執行緒呼叫，一本最多 10 秒 */
-    fun autoForArchive(context: Context, archive: File): Auto {
+    /**
+     * 壓縮檔的自動封面：快取沒有就讀第一頁做一張。要在背景執行緒呼叫，一本最多 10 秒。
+     * [trimAfter] = false：一次做很多本時，做完再呼叫 [trimNow] 清一次就好（每本都清要列一次整個資料夾）
+     */
+    fun autoForArchive(context: Context, archive: File, trimAfter: Boolean = true): Auto {
         cachedForArchive(context, archive)?.let { cached ->
             if (cached is Auto.Ready) cached.file.setLastModified(System.currentTimeMillis())
             return cached
@@ -229,10 +258,13 @@ object AzuBookCovers {
         when (result) {
             Auto.NotBook -> File(dir, name + NOT_BOOK).createNewFile()
             Auto.Failed -> File(dir, name + if (slow) SLOW else FAILED).createNewFile()
-            is Auto.Ready -> trim(context)
+            is Auto.Ready -> if (trimAfter) trim(context)
         }
         return result
     }
+
+    /** 清一次快取（過期的記號、超過 30 MB 的舊封面；正在用的留著） */
+    fun trimNow(context: Context) = trim(context)
 
     /** 看本打開一本時，順便用已經解好的第一頁做自動封面（從選檔畫面開的書只有這個機會） */
     fun rememberFromPage(context: Context, key: String, archive: File?, firstPage: File) {
@@ -308,8 +340,10 @@ object AzuBookCovers {
             val files = cacheDir(context).listFiles() ?: return
             val now = System.currentTimeMillis()
             files.filter { markerExpired(it.name, it.lastModified(), now) }.forEach { it.delete() }
+            // 還不知道哪些封面正在用（這次開 App 還沒掃過漫畫檔）：先不照大小清，免得刪了格子要用的又重做
+            val keep = inUse ?: return
             val entries = files.filter { it.name.endsWith(".jpg") }.map { CacheEntry(it.name, it.length(), it.lastModified()) }
-            toTrim(entries, CACHE_LIMIT).forEach { File(cacheDir(context), it).delete() }
+            toTrim(entries, CACHE_LIMIT, keep).forEach { File(cacheDir(context), it).delete() }
         } catch (ignored: Exception) {
         }
     }

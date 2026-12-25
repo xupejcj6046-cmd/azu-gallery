@@ -532,7 +532,7 @@ class AzuTidyActivity : SimpleActivity() {
                 rows.add(Row(getString(R.string.azu_tidy_screenshots_recent, screenshotDays(), recent.size), null, 1))
                 recent.forEach { rows.add(Row(null, it, 1)) }
             }
-            status.text = if (old.isEmpty() && recent.isEmpty()) getString(R.string.azu_tidy_screenshots_none) else getString(R.string.azu_tidy_screenshots_hint)
+            status.text = if (old.isEmpty() && recent.isEmpty()) getString(R.string.azu_tidy_screenshots_none) else getString(R.string.azu_tidy_screenshots_hint, screenshotDays())
         }
         adapter.notifyDataSetChanged()
         updateAction()

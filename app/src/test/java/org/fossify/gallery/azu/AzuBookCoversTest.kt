@@ -91,6 +91,32 @@ class AzuBookCoversTest {
     }
 
     @Test
+    fun trimNeverDeletesCoversInUse() {
+        // 實機 12/25 C：平板 1761 本的封面約 48 MB > 30 MB，原本清掉最舊的 → 那幾本重做 → 又清掉別本，一直循環
+        val inUse = (1..1274).map { AzuBookCovers.CacheEntry("book$it.jpg", 27_000, lastUsed = it.toLong()) }
+        val others = (1..5).map { AzuBookCovers.CacheEntry("old$it.jpg", 1_000_000, lastUsed = 0) }
+        val keep = inUse.map { it.name }.toSet()
+        val trimmed = AzuBookCovers.toTrim(inUse + others, limit = 30L * 1024 * 1024, keep = keep)
+        // 正在用的一張都不刪；其他的 5 MB 不到 30 MB（正在用的不算進總量），也不刪
+        assertEquals(emptyList<String>(), trimmed)
+        // 其他的超過上限：只從其他的裡面、最久沒用的開始刪
+        val big = (1..4).map { AzuBookCovers.CacheEntry("x$it.jpg", 10, lastUsed = it.toLong()) }
+        assertEquals(listOf("x1.jpg", "x2.jpg"), AzuBookCovers.toTrim(big + inUse, limit = 20, keep = keep))
+    }
+
+    @Test
+    fun trimWithoutKeepIsUnchanged() {
+        val entries = listOf(AzuBookCovers.CacheEntry("a", 10, 1), AzuBookCovers.CacheEntry("b", 10, 2))
+        assertEquals(AzuBookCovers.toTrim(entries, 10), AzuBookCovers.toTrim(entries, 10, emptySet()))
+        assertEquals(listOf("a"), AzuBookCovers.toTrim(entries, 10))
+    }
+
+    @Test
+    fun coverNamesIncludeThePlaceholder() {
+        assertEquals(listOf("abc.jpg", "abc.icon.jpg"), AzuBookCovers.coverNames("abc"))
+    }
+
+    @Test
     fun cacheNameChangesWhenFileChanges() {
         val a = AzuBookCovers.cacheName("/s/a.cbz", 100, 1)
         assertEquals(a, AzuBookCovers.cacheName("/s/a.cbz", 100, 1))

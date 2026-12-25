@@ -244,7 +244,7 @@
     <string name="azu_tidy_group_title">%d similar photos</string>
     <string name="azu_tidy_keep">Keep</string>
     <string name="azu_tidy_screenshots_none">No screenshots found.</string>
-    <string name="azu_tidy_screenshots_hint">Screenshots older than 30 days are checked. Tap to change, tap a title to check or uncheck the whole section, long press to view.</string>
+    <string name="azu_tidy_screenshots_hint">Screenshots older than %1$d days are checked. Tap to change, tap a title to check or uncheck the whole section, long press to view.</string>
     <string name="azu_tidy_screenshots_old">Older than %1$d days (%2$d)</string>
     <string name="azu_tidy_screenshots_recent">Last %1$d days (%2$d)</string>
     <string name="azu_tidy_move_to_bin">Move %d to the recycle bin</string>

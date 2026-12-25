@@ -217,6 +217,9 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
     private var mZoomListener: MyRecyclerView.MyZoomListener? = null
     private var azuPinch: AzuPinchColumns? = null // Azu 相簿
     private var mLastMediaFetcher: MediaFetcher? = null
+    // Azu 相簿 12/25：每次重新整理資料夾清單的編號。舊的那輪看到編號換了就整輪放棄，
+    // 不然新舊兩輪同時跑、各自把清單換上去（漫畫檔數字一直跳、多選被取消）
+    private val mDirsRun = java.util.concurrent.atomic.AtomicInteger(0)
     private var mDirs = ArrayList<Directory>()
     private var mDirsIgnoringSearch = ArrayList<Directory>()
 
@@ -732,6 +735,7 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
         }
 
         mShouldStopFetching = true
+        mLastMediaFetcher?.shouldStop = true // Azu 相簿：正在跑的那輪也停下（它讀到一半的結果不算數，見 gotDirectories）
         mIsGettingDirs = true
         val getImages = mIsPickImageIntent || mIsGetImageContentIntent
         val getVideos = mIsPickVideoIntent || mIsGetVideoContentIntent
@@ -1268,7 +1272,11 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
 
         // cached folders have been loaded, recheck folders one by one starting with the first displayed
         mLastMediaFetcher?.shouldStop = true
-        mLastMediaFetcher = MediaFetcher(applicationContext)
+        val fetcher = MediaFetcher(applicationContext)
+        mLastMediaFetcher = fetcher
+        val run = mDirsRun.incrementAndGet()
+        // 被新的一輪取代了：讀到一半的結果（getFilesFrom 被叫停時只回傳前面一段，甚至是空的）不能拿去更新畫面或刪資料庫
+        fun superseded() = run != mDirsRun.get() || fetcher.shouldStop
         val getImages = mIsPickImageIntent || mIsGetImageContentIntent
         val getVideos = mIsPickVideoIntent || mIsGetVideoContentIntent
         val getImagesOnly = getImages && !getVideos
@@ -1281,8 +1289,8 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
         val tempFolderPath = config.tempFolderPath
         val getProperFileSize = config.directorySorting and SORT_BY_SIZE != 0
         val dirPathsToRemove = ArrayList<String>()
-        val lastModifieds = mLastMediaFetcher!!.getLastModifieds()
-        val dateTakens = mLastMediaFetcher!!.getDateTakens()
+        val lastModifieds = fetcher.getLastModifieds()
+        val dateTakens = fetcher.getDateTakens()
 
         if (
             config.showRecycleBinAtFolders
@@ -1317,7 +1325,7 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
         }
 
         // fetch files from MediaStore only, unless the app has the MANAGE_EXTERNAL_STORAGE permission on Android 11+
-        val android11Files = mLastMediaFetcher?.getAndroid11FolderMedia(
+        val android11Files = fetcher.getAndroid11FolderMedia(
             isPickImage = getImagesOnly,
             isPickVideo = getVideosOnly,
             favoritePaths = favoritePaths,
@@ -1327,7 +1335,7 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
         )
         try {
             for (directory in dirs) {
-                if (mShouldStopFetching || isDestroyed || isFinishing) {
+                if (mShouldStopFetching || isDestroyed || isFinishing || superseded()) {
                     return
                 }
 
@@ -1344,7 +1352,7 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
                             || grouping and GROUP_BY_LAST_MODIFIED_DAILY != 0
                             || grouping and GROUP_BY_LAST_MODIFIED_MONTHLY != 0
 
-                val curMedia = mLastMediaFetcher!!.getFilesFrom(
+                val curMedia = fetcher.getFilesFrom(
                     curPath = directory.path,
                     isPickImage = getImagesOnly,
                     isPickVideo = getVideosOnly,
@@ -1357,6 +1365,7 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
                     dateTakens = dateTakens,
                     android11Files = android11Files
                 )
+                if (superseded()) return
 
                 val newDir = if (curMedia.isEmpty()) {
                     if (directory.path != tempFolderPath) {
@@ -1421,6 +1430,7 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
                 }
             }
 
+            if (superseded()) return
             if (dirPathsToRemove.isNotEmpty()) {
                 val dirsToRemove = dirs.filter { dirPathsToRemove.contains(it.path) }
                 dirsToRemove.forEach {
@@ -1432,7 +1442,8 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
         } catch (ignored: Exception) {
         }
 
-        val foldersToScan = mLastMediaFetcher!!.getFoldersToScan()
+        if (superseded()) return
+        val foldersToScan = fetcher.getFoldersToScan()
         foldersToScan.remove(FAVORITES)
         foldersToScan.add(0, FAVORITES)
         // Azu 相簿：最近編輯、去年今天（沒有照片時 getFilesFrom 是空的，就不會出現）
@@ -1458,7 +1469,7 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
 
         // check the remaining folders which were not cached at all yet
         for (folder in foldersToScan) {
-            if (mShouldStopFetching || isDestroyed || isFinishing) {
+            if (mShouldStopFetching || isDestroyed || isFinishing || superseded()) {
                 return
             }
 
@@ -1474,7 +1485,7 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
                     || grouping and GROUP_BY_LAST_MODIFIED_DAILY != 0
                     || grouping and GROUP_BY_LAST_MODIFIED_MONTHLY != 0
 
-            val newMedia = mLastMediaFetcher!!.getFilesFrom(
+            val newMedia = fetcher.getFilesFrom(
                 curPath = folder,
                 isPickImage = getImagesOnly,
                 isPickVideo = getVideosOnly,
@@ -1487,6 +1498,7 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
                 dateTakens = dateTakens,
                 android11Files = android11Files
             )
+            if (superseded()) return
 
             if (newMedia.isEmpty()) {
                 continue
@@ -1525,6 +1537,7 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
             }.start()
         }
 
+        if (superseded()) return
         mLoadedInitialPhotos = true
         if (config.appRunCount > 1) {
             checkLastMediaChanged()

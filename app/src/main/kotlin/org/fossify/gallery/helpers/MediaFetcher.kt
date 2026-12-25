@@ -25,7 +25,8 @@ import java.util.Calendar
 import java.util.Locale
 
 class MediaFetcher(val context: Context) {
-    var shouldStop = false
+    @Volatile
+    var shouldStop = false // Azu 相簿：別的執行緒設的，要馬上看得到
 
     // on Android 11 we fetch all files at once from MediaStore and have it split by folder, use it if available
     fun getFilesFrom(

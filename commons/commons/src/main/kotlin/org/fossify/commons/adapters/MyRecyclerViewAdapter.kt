@@ -281,6 +281,21 @@ abstract class MyRecyclerViewAdapter(val activity: BaseSimpleActivity, val recyc
         actMode?.finish()
     }
 
+    /**
+     * Azu 相簿：清單內容換了（背景重新整理）但正在多選時呼叫。選到的項目還在就繼續選著（只更新「幾 / 幾」），
+     * 全部不見了才結束多選。原本一律結束，平板上背景一直重新整理，長按選好的常常一轉眼就被取消。
+     */
+    protected fun keepSelectionAfterDataChange() {
+        if (actMode == null) return
+        selectedKeys.retainAll { getItemKeyPosition(it) != -1 }
+        lastLongPressedItem = -1
+        if (selectedKeys.isEmpty()) {
+            finishActMode()
+        } else {
+            updateTitle()
+        }
+    }
+
     fun updateTextColor(textColor: Int) {
         this.textColor = textColor
         notifyDataSetChanged()
