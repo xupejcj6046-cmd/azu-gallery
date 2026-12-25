@@ -85,7 +85,6 @@ import org.fossify.gallery.dialogs.ResizeDialog
 import org.fossify.gallery.dialogs.SaveAsDialog
 import org.fossify.gallery.extensions.config
 import org.fossify.gallery.extensions.ensureWritablePath
-import org.fossify.gallery.extensions.fixDateTaken
 import org.fossify.gallery.extensions.getCompressionFormatFromUri
 import org.fossify.gallery.extensions.openEditor
 import org.fossify.gallery.extensions.proposeNewFilePath
@@ -1547,10 +1546,8 @@ class EditActivity : BaseCropActivity() {
         val takenBefore = azuTakenBefore
         rescanPaths(paths) {
             // Azu 相簿 12/25：編輯器存檔不跑 fixDateTaken（它照手機時區重算，EXIF 沒寫時區時 Android 9 會差 8 小時），
-            // 改成把存檔前的拍攝時間寫回去；裁切給別的 App（或沒記到）照舊
-            if (isCropIntent || takenBefore == null) {
-                fixDateTaken(paths, false)
-            } else {
+            // 改成把存檔前的拍攝時間寫回去；裁切給別的 App（或沒記到）只照系統掃描，rescanPaths 會放回掃描前的值
+            if (!isCropIntent && takenBefore != null) {
                 val source = azuSourceFile()?.absolutePath
                 ensureBackgroundThread { org.fossify.gallery.azu.AzuDateTakenKeep.restore(this, path, source, takenBefore) }
             }

@@ -88,7 +88,6 @@ import org.fossify.gallery.extensions.directoryDB
 import org.fossify.gallery.extensions.emptyAndDisableTheRecycleBin
 import org.fossify.gallery.extensions.emptyTheRecycleBin
 import org.fossify.gallery.extensions.favoritesDB
-import org.fossify.gallery.extensions.fixDateTaken
 import org.fossify.gallery.extensions.getShortcutImage
 import org.fossify.gallery.extensions.isThisOrParentFolderHidden
 import org.fossify.gallery.extensions.loadImage
@@ -744,9 +743,8 @@ class DirectoryAdapter(
         activity.tryCopyMoveFilesTo(fileDirItems, isCopyOperation) {
             val destinationPath = it
             val newPaths = fileDirItems.map { "$destinationPath/${it.name}" }.toMutableList() as ArrayList<String>
-            activity.rescanPaths(newPaths) {
-                activity.fixDateTaken(newPaths, false)
-            }
+            // Azu 相簿（12/25）：不再跑 fixDateTaken；拍攝時間由 rescanPaths 放回來源原本的值，App 自己記的也抄過去
+            org.fossify.gallery.azu.AzuDateTakenKeep.afterCopyMove(activity, newPaths)
 
             config.tempFolderPath = ""
             listener?.refreshItems()

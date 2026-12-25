@@ -365,6 +365,8 @@ fun Context.rescanPaths(paths: List<String>, callback: (() -> Unit)? = null) {
         return
     }
 
+    // Azu 相簿（12/25）：掃描前記下媒體庫的拍攝時間，掃完放回原本的值（EXIF 沒寫時區時 Android 9 掃描會差 8 小時，見 AzuTakenKeep）
+    val takenBefore = org.fossify.commons.helpers.AzuTakenKeep.beforeScan(applicationContext, paths)
     for (path in paths) {
         Intent(Intent.ACTION_MEDIA_SCANNER_SCAN_FILE).apply {
             data = Uri.fromFile(File(path))
@@ -375,6 +377,7 @@ fun Context.rescanPaths(paths: List<String>, callback: (() -> Unit)? = null) {
     var cnt = paths.size
     MediaScannerConnection.scanFile(applicationContext, paths.toTypedArray(), null) { s, uri ->
         if (--cnt == 0) {
+            org.fossify.commons.helpers.AzuTakenKeep.afterScan(applicationContext, paths, takenBefore)
             callback?.invoke()
         }
     }

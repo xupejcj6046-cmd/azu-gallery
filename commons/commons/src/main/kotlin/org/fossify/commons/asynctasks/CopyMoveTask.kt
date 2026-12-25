@@ -20,6 +20,7 @@ import org.fossify.commons.interfaces.CopyMoveListener
 import org.fossify.commons.models.FileDirItem
 import java.io.File
 import java.io.IOException
+import org.fossify.commons.helpers.AzuTakenKeep
 import org.fossify.commons.helpers.AzuTransfer
 import java.lang.ref.WeakReference
 
@@ -261,6 +262,8 @@ class CopyMoveTask(
             }
             val original = File(source.path)
             val before = original.lastModified()
+            // Azu 相簿（12/25）：先記下來源在媒體庫的拍攝時間，新檔掃描完放回同一個值（搬移時來源那筆之後會被刪掉，要先記）
+            val takenBefore = AzuTakenKeep.query(activity.applicationContext, listOf(source.path))[source.path]
             AzuTransfer.copy(
                 expected = source.size,
                 source = { activity.getFileInputStreamSync(source.path) },
@@ -272,6 +275,7 @@ class CopyMoveTask(
                 progress = { mCurrentProgress += it },
             )
             if (!activity.getDoesFilePathExist(destination.path)) throw IOException("找不到目的檔案，已保留原檔")
+            AzuTakenKeep.remember(destination.path, takenBefore, source = source.path)
             if (copyOnly) {
                 activity.rescanPath(destination.path) {
                     if (activity.baseConfig.keepLastModified) {
@@ -348,7 +352,8 @@ class CopyMoveTask(
                 val dateModified = cursor.getIntValue(MediaStore.Images.Media.DATE_MODIFIED)
 
                 val values = ContentValues().apply {
-                    put(MediaStore.Images.Media.DATE_TAKEN, dateTaken)
+                    // Azu 相簿（12/25）：來源沒有拍攝時間（null 讀出來是 0）就不寫，原本會把新檔寫成 1970 年
+                    if (dateTaken > 0L) put(MediaStore.Images.Media.DATE_TAKEN, dateTaken)
                     put(MediaStore.Images.Media.DATE_MODIFIED, dateModified)
                 }
 

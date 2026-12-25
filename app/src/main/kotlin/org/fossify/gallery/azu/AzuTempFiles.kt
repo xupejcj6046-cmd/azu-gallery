@@ -40,7 +40,8 @@ object AzuTempFiles {
                     val app = context.applicationContext
                     fixed.forEach { AzuThumbKeys.contentChanged(it.path) }
                     val times = fixed.associate { it.path to it.mtime }
-                    android.media.MediaScannerConnection.scanFile(app, fixed.map { it.path }.toTypedArray(), null) { path, _ ->
+                    // 掃描前後保留媒體庫的拍攝時間（12/25，見 commons 的 AzuTakenKeep）
+                    org.fossify.commons.helpers.AzuTakenKeep.scanFiles(app, fixed.map { it.path }) { path ->
                         // 檔案時間改不回去的（掃描會拿今天當修改時間），把媒體庫的日期改回原本的
                         times[path]?.let { AzuKeepDates.afterRescan(app, path, it) }
                     }
@@ -50,7 +51,7 @@ object AzuTempFiles {
             // 記憶卡上「先寫好再換上」換到一半被砍掉的：照紀錄換好或放回原檔
             try {
                 val fixed = AzuSafeWrite.recoverSaf(context.applicationContext)
-                if (fixed.isNotEmpty()) android.media.MediaScannerConnection.scanFile(context.applicationContext, fixed.toTypedArray(), null, null)
+                if (fixed.isNotEmpty()) org.fossify.commons.helpers.AzuTakenKeep.scanFiles(context, fixed.toList())
             } catch (ignored: Exception) {
             }
             // 看漫畫壓縮檔時解出來的圖：沒解完的殘留、太久沒看的、佔太多的清掉

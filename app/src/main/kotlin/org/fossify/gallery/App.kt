@@ -60,7 +60,8 @@ class App : FossifyApp() {
                     }
                     a.finalPath?.let { rescan.add(it) }
                 }
-                if (rescan.isNotEmpty()) android.media.MediaScannerConnection.scanFile(this, rescan.toTypedArray(), null, null)
+                // Azu 相簿（12/25）：掃描前後保留媒體庫的拍攝時間（見 AzuTakenKeep）
+                if (rescan.isNotEmpty()) org.fossify.commons.helpers.AzuTakenKeep.scanFiles(this, rescan.toList())
                 recovered = true
             } catch (e: Exception) {
                 android.util.Log.w("AzuRename", "rename recovery failed", e)

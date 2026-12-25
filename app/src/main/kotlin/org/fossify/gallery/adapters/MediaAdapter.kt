@@ -64,7 +64,7 @@ import org.fossify.gallery.databinding.VideoItemGridBinding
 import org.fossify.gallery.databinding.VideoItemListBinding
 import org.fossify.gallery.dialogs.DeleteWithRememberDialog
 import org.fossify.gallery.extensions.config
-import org.fossify.gallery.extensions.fixDateTaken
+import org.fossify.gallery.extensions.fixDateTakenByUser
 import org.fossify.gallery.extensions.getShortcutImage
 import org.fossify.gallery.extensions.handleMediaManagementPrompt
 import org.fossify.gallery.extensions.launchResizeImageDialog
@@ -533,9 +533,8 @@ class MediaAdapter(
             activity.applicationContext.rescanFolderMedia(fileDirItems.first().getParentPath())
 
             val newPaths = fileDirItems.map { "$destinationPath/${it.name}" }.toMutableList() as ArrayList<String>
-            activity.rescanPaths(newPaths) {
-                activity.fixDateTaken(newPaths, false)
-            }
+            // Azu 相簿（12/25）：不再跑 fixDateTaken；拍攝時間由 rescanPaths 放回來源原本的值，App 自己記的也抄過去
+            org.fossify.gallery.azu.AzuDateTakenKeep.afterCopyMove(activity, newPaths)
 
             if (!isCopyOperation) {
                 listener?.refreshItems()
@@ -572,7 +571,7 @@ class MediaAdapter(
 
     private fun fixDateTaken() {
         ensureBackgroundThread {
-            activity.fixDateTaken(getSelectedPaths(), true) {
+            activity.fixDateTakenByUser(getSelectedPaths(), true) {
                 listener?.refreshItems()
                 finishActMode()
             }

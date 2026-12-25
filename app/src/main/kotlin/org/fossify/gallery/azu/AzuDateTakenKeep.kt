@@ -6,7 +6,10 @@ import android.net.Uri
 import android.provider.MediaStore
 import org.fossify.commons.extensions.getFilenameFromPath
 import org.fossify.commons.extensions.getParentPath
+import org.fossify.commons.extensions.rescanPaths
+import org.fossify.commons.helpers.ensureBackgroundThread
 import org.fossify.gallery.extensions.dateTakensDB
+import org.fossify.gallery.extensions.mediaDB
 import org.fossify.gallery.models.DateTaken
 
 /**
@@ -26,8 +29,7 @@ object AzuDateTakenKeep {
     data class Snapshot(val store: Long?, val app: Long?)
 
     /** 重新掃描後要寫回媒體庫的值：存檔前有值、而且跟掃描後不一樣才寫；不用寫回傳 null */
-    fun toRestore(before: Long?, afterRescan: Long?): Long? =
-        if (before != null && before > 0L && before != afterRescan) before else null
+    fun toRestore(before: Long?, afterRescan: Long?): Long? = org.fossify.commons.helpers.AzuTakenKeep.toRestore(before, afterRescan)
 
     /** 另存成新檔時要不要把原圖在 App 表裡的拍攝時間抄給新檔（覆蓋時同一個路徑，本來就留著） */
     fun copyAppEntry(snapshot: Snapshot, sourcePath: String?, targetPath: String): Long? =
@@ -69,6 +71,45 @@ object AzuDateTakenKeep {
                     )
                 )
             } catch (ignored: Exception) {
+            }
+        }
+    }
+
+    /**
+     * 複製、搬移完成後呼叫（12/25）：掃描新路徑，媒體庫的拍攝時間由 rescanPaths 放回來源原本的值（commons 的 AzuTakenKeep，
+     * 複製／搬移前就記好了）；App 自己表裡記的拍攝時間也從來源抄給新路徑（新路徑已經有的不動）。
+     * 只抄真的是這次複製、搬移出來的檔（[AzuTakenKeep.sourceOf] 查得到來源）：目的地原本就有的同名照片不碰。
+     */
+    fun afterCopyMove(context: Context, newPaths: ArrayList<String>) {
+        context.rescanPaths(newPaths) {
+            ensureBackgroundThread {
+                val ours = newPaths.filter { org.fossify.commons.helpers.AzuTakenKeep.sourceOf(it) != null }
+                if (ours.isEmpty()) return@ensureBackgroundThread
+                val store = org.fossify.commons.helpers.AzuTakenKeep.query(context, ours)
+                for (path in ours) {
+                    val source = org.fossify.commons.helpers.AzuTakenKeep.sourceOf(path) ?: continue
+                    try {
+                        var appTaken = context.dateTakensDB.getDateTakenOf(path)?.taken
+                        if (appTaken == null) {
+                            val taken = context.dateTakensDB.getDateTakenOf(source)?.taken
+                            if (taken != null && copyAppEntry(Snapshot(null, taken), source, path) != null) {
+                                context.dateTakensDB.insertAll(
+                                    listOf(
+                                        DateTaken(
+                                            null, path, path.getFilenameFromPath(), path.getParentPath(), taken,
+                                            (System.currentTimeMillis() / 1000).toInt(), java.io.File(path).lastModified()
+                                        )
+                                    )
+                                )
+                                appTaken = taken
+                            }
+                        }
+                        // App 的照片快取可能在放回去之前就讀了掃描算的值（複製時 MediaAdapter 馬上重讀資料夾）：改成跟原圖一樣
+                        val cacheTaken = appTaken ?: store[path]
+                        if (cacheTaken != null && cacheTaken > 0L) context.mediaDB.updateFavoriteDateTaken(path, cacheTaken)
+                    } catch (ignored: Exception) {
+                    }
+                }
             }
         }
     }

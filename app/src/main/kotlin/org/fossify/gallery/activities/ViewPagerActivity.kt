@@ -55,6 +55,7 @@ import org.fossify.commons.extensions.getDuration
 import org.fossify.commons.extensions.getFilenameFromPath
 import org.fossify.commons.extensions.getFileOutputStream
 import org.fossify.commons.dialogs.ConfirmationDialog
+import org.fossify.gallery.azu.AzuDateTakenKeep
 import org.fossify.gallery.azu.AzuOriginals
 import org.fossify.commons.extensions.getFinalUriFromPath
 import org.fossify.commons.extensions.getImageResolution
@@ -108,7 +109,6 @@ import org.fossify.gallery.dialogs.SaveAsDialog
 import org.fossify.gallery.dialogs.SlideshowDialog
 import org.fossify.gallery.extensions.config
 import org.fossify.gallery.extensions.favoritesDB
-import org.fossify.gallery.extensions.fixDateTaken
 import org.fossify.gallery.extensions.getFavoritePaths
 import org.fossify.gallery.extensions.getShortcutImage
 import org.fossify.gallery.extensions.handleMediaManagementPrompt
@@ -489,6 +489,8 @@ class ViewPagerActivity : BaseViewerActivity(), ViewPager.OnPageChangeListener, 
                 }
             }
             ensureBackgroundThread {
+                // Azu 相簿（12/25）：寫回原圖前記下拍攝時間，掃描完放回同一個值（見 AzuTakenKeep）
+                org.fossify.commons.helpers.AzuTakenKeep.rememberNow(this, path)
                 val safe = AzuOriginals.writeBack(backup, File(path)).let { r ->
                     // 記憶卡（Android 8～10 走 SAF）：一樣先寫暫存檔再用 renameDocument 換上，換不上才直接寫
                     if (r != org.fossify.gallery.azu.AzuSafeWrite.Result.NO_DIRECT_ACCESS) r else try {
@@ -989,9 +991,8 @@ class ViewPagerActivity : BaseViewerActivity(), ViewPager.OnPageChangeListener, 
         val fileDirItems = arrayListOf(FileDirItem(currPath, currPath.getFilenameFromPath()))
         tryCopyMoveFilesTo(fileDirItems, isCopyOperation) {
             val newPath = "$it/${currPath.getFilenameFromPath()}"
-            rescanPaths(arrayListOf(newPath)) {
-                fixDateTaken(arrayListOf(newPath), false)
-            }
+            // Azu 相簿（12/25）：不再跑 fixDateTaken；拍攝時間由 rescanPaths 放回來源原本的值，App 自己記的也抄過去
+            AzuDateTakenKeep.afterCopyMove(this, arrayListOf(newPath))
 
             config.tempFolderPath = ""
             if (!isCopyOperation) {

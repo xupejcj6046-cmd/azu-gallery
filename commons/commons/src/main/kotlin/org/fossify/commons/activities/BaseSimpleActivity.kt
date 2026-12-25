@@ -52,6 +52,7 @@ import org.fossify.commons.extensions.applyColorFilter
 import org.fossify.commons.extensions.applyFontToTextView
 import org.fossify.commons.extensions.baseConfig
 import org.fossify.commons.extensions.buildDocumentUriSdk30
+import org.fossify.commons.extensions.rescanPaths
 import org.fossify.commons.extensions.canManageMedia
 import org.fossify.commons.extensions.createAndroidDataOrObbPath
 import org.fossify.commons.extensions.createAndroidDataOrObbUri
@@ -985,6 +986,9 @@ abstract class BaseSimpleActivity : EdgeToEdgeActivity() {
                                 ensureBackgroundThread {
                                     val updatedPaths = ArrayList<String>(fileDirItems.size)
                                     val destinationFolder = File(destination)
+                                    // Azu 相簿（12/25）：搬之前記下媒體庫的拍攝時間，新路徑掃描完放回同一個值（舊路徑那筆馬上會被刪掉）
+                                    val takenBefore = org.fossify.commons.helpers.AzuTakenKeep.query(applicationContext, fileDirItems.map { it.path })
+                                    val renamedPaths = ArrayList<String>()
                                     for (oldFileDirItem in fileDirItems) {
                                         var newFile = File(destinationFolder, oldFileDirItem.name)
                                         if (newFile.exists()) {
@@ -1000,10 +1004,14 @@ abstract class BaseSimpleActivity : EdgeToEdgeActivity() {
                                             if (!baseConfig.keepLastModified) {
                                                 newFile.setLastModified(System.currentTimeMillis())
                                             }
+                                            org.fossify.commons.helpers.AzuTakenKeep.remember(newFile.absolutePath, takenBefore[oldFileDirItem.path], source = oldFileDirItem.path)
                                             updatedPaths.add(newFile.absolutePath)
+                                            // 「保留兩者」改了名字的：呼叫的地方只會掃「目的資料夾/原檔名」，這裡自己掃
+                                            if (newFile.name != oldFileDirItem.name) renamedPaths.add(newFile.absolutePath)
                                             deleteFromMediaStore(oldFileDirItem.path)
                                         }
                                     }
+                                    if (renamedPaths.isNotEmpty()) rescanPaths(renamedPaths)
 
                                     runOnUiThread {
                                         if (updatedPaths.isEmpty()) {

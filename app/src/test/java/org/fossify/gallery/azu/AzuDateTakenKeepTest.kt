@@ -1,6 +1,7 @@
 package org.fossify.gallery.azu
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -63,7 +64,8 @@ class AzuDateTakenKeepTest {
         assertTrue(save.indexOf("AzuDateTakenKeep.snapshot(") in 0 until save.indexOf("AzuSafeWrite.replace("))
         val scan = code.substringAfter("private fun scanFinalPath(").substringBefore("// ===== Azu 相簿")
         assertTrue(scan.contains("AzuDateTakenKeep.restore("))
-        // fixDateTaken 只留給裁切給別的 App、或沒記到的情況
-        assertTrue(scan.contains("if (isCropIntent || takenBefore == null)"))
+        // 12/25 第二輪：fixDateTaken 連裁切、沒記到的情況都不跑了（rescanPaths 會放回掃描前的值）
+        assertTrue(scan.contains("if (!isCropIntent && takenBefore != null)"))
+        assertFalse(code.contains("fixDateTaken("))
     }
 }
