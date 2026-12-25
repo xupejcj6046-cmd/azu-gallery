@@ -47,8 +47,31 @@ class AzuDateTakenKeepTest {
         assertEquals("/sdcard/DCIM/p.JPG", AzuDateTakenKeep.snapshotFrom("/sdcard/DCIM/P.jpg", "/sdcard/DCIM/p.JPG")) // 只差大小寫是同一個檔
         // 另存成已經存在的 Q：內容和 EXIF 是 P 的，記 P 的值（原本記成 Q 自己的）
         assertEquals("/sdcard/DCIM/P.jpg", AzuDateTakenKeep.snapshotFrom("/sdcard/DCIM/P.jpg", "/sdcard/DCIM/Q.jpg"))
-        // 別的 App 傳來的網址（沒有路徑）：只能查目的檔
-        assertEquals("/sdcard/DCIM/Q.jpg", AzuDateTakenKeep.snapshotFrom(null, "/sdcard/DCIM/Q.jpg"))
+        // azu27 第五輪（Codex 第 8 項）：別的 App 傳來的網址（沒有路徑）：不能拿目的檔自己的值（另存蓋掉 Q 時那是 Q 的日期）
+        assertNull(AzuDateTakenKeep.snapshotFrom(null, "/sdcard/DCIM/Q.jpg"))
+    }
+
+    @Test
+    fun unknownSourceIsNeverTheTargetItself() {
+        // azu27 第五輪（Codex 第 8 項）：外部分享的 A（只有網址）另存蓋掉相簿裡的 B：B 以前的 App 日期紀錄要刪掉，不能當成同一張留著
+        val snap = AzuDateTakenKeep.Snapshot(Taken.Absent, null, from = null)
+        assertFalse(snap.sameAs("/sdcard/DCIM/B.jpg"))
+        assertEquals(AppEntry.Delete, AzuDateTakenKeep.appEntryFor(snap.app, snap.sameAs("/sdcard/DCIM/B.jpg")))
+        // 真的覆蓋原圖（路徑一樣，只差大小寫也算）：App 表不動
+        val own = AzuDateTakenKeep.Snapshot(Taken.Value(1684030830000L), 1684030830000L, from = "/sdcard/DCIM/P.jpg")
+        assertTrue(own.sameAs("/sdcard/DCIM/p.JPG"))
+        assertEquals(AppEntry.Keep, AzuDateTakenKeep.appEntryFor(own.app, own.sameAs("/sdcard/DCIM/P.jpg")))
+        // 另存成別的路徑：抄原圖的
+        assertEquals(AppEntry.Put(1684030830000L), AzuDateTakenKeep.appEntryFor(own.app, own.sameAs("/sdcard/DCIM/Q.jpg")))
+        // snapshot()：原圖路徑不知道時，絕不查目標檔
+        val code = listOf(
+            File("src/main/kotlin/org/fossify/gallery/azu/AzuDateTakenKeep.kt"),
+            File("app/src/main/kotlin/org/fossify/gallery/azu/AzuDateTakenKeep.kt"),
+        ).first { it.isFile }.readText().replace("\r\n", "\n")
+        val fn = code.substringAfter("fun snapshot(context: Context").substringBefore("\n    /**")
+        assertFalse(fn.contains("from ?: targetPath"))
+        assertTrue(fn.contains("if (from != null) AzuTakenKeep.before(context, from)"))
+        assertTrue(code.substringAfter("fun restore(context: Context, targetPath: String, snapshot: Snapshot)").substringBefore("\n    }").contains("snapshot.sameAs(targetPath)"))
     }
 
     @Test

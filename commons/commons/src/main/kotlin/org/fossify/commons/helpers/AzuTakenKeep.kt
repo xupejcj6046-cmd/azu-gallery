@@ -112,6 +112,14 @@ object AzuTakenKeep {
     fun sameFile(before: FileId?, now: FileId?): Boolean = before != null && before == now
 
     /**
+     * azu27 第五輪（Codex 第 9 項）：送出寫入前的最後一次核對。查媒體庫會重試好幾次（中間會等），這段時間檔案可能被
+     * 外部的檔案管理員換掉、或刪掉重放：查到的那一筆要是掃描後看到的那一筆（[expectRowId]），檔案身分也要還是掃描前記的那個
+     * （[expectId]，現在拿不到身分也算不是）。呼叫的地方沒有預期值的那一項不比。
+     */
+    fun stillSame(expectId: FileId?, idNow: FileId?, expectRowId: Long?, rowId: Long): Boolean =
+        (expectRowId == null || expectRowId == rowId) && (expectId == null || sameFile(expectId, idNow))
+
+    /**
      * azu27 審查（Codex 第 2 項）：使用者規定 Android 11（API 30）以上不准改媒體庫的 datetaken，連寫入請求都不送；
      * 只讀、驗證、記 log。Android 8～10 才寫回（而且只寫「保住原值」，見 [decide]）。
      */
@@ -312,8 +320,9 @@ object AzuTakenKeep {
      * 寫回並讀回確認（背景執行緒）；成功回傳 true，失敗記 log。
      * azu27 審查：Android 11 以上不送出寫入請求（[mayWriteTaken]，Codex 第 2 項）；
      * [expectId] 是掃描前記的檔案身分，寫之前再核對一次，換過檔就不寫（Codex 第 8 項）。
+     * azu27 第五輪（Codex 第 9 項）：[expectRowId] 是掃描後查到的那一筆的 _ID；查完、送出之前再核對一次（見 [stillSame]）。
      */
-    fun write(context: Context, path: String, action: Action, expectId: FileId? = null): Boolean {
+    fun write(context: Context, path: String, action: Action, expectId: FileId? = null, expectRowId: Long? = null): Boolean {
         if (action is Action.None) return true
         if (!mayWriteTaken()) {
             Log.i(TAG, "不寫：Android ${android.os.Build.VERSION.SDK_INT} 不改媒體庫的拍攝時間，$path 維持系統的值（只記錄，想要 $action）")
@@ -326,6 +335,10 @@ object AzuTakenKeep {
         val row = queryRows(context, listOf(path)).rows[path]
         if (row == null) {
             Log.w(TAG, "寫回失敗：媒體庫找不到 $path（$action）")
+            return false
+        }
+        if (!stillSame(expectId, fileId(path), expectRowId, row.id)) {
+            Log.w(TAG, "不寫：$path 查詢期間換了檔或換了那一筆（_ID ${row.id}，預期 $expectRowId；$action）")
             return false
         }
         val values = ContentValues().apply {
@@ -404,10 +417,11 @@ object AzuTakenKeep {
                     result[path] = false
                     continue
                 }
-                val ok = write(context, path, action, expectId = id)
+                val rowId = after.rows[path]?.id
+                val ok = write(context, path, action, expectId = id, expectRowId = rowId)
                 result[path] = ok
-                // 防晚到的掃描蓋掉：3 秒後再看一次（檔案身分要還是同一個）
-                scheduleRecheck(context, path, wanted, id)
+                // 防晚到的掃描蓋掉：3 秒後再看一次（檔案身分、媒體庫那一筆都要還是同一個）
+                scheduleRecheck(context, path, wanted, id, rowId)
             }
         } catch (e: Exception) {
             Log.w(TAG, "掃描後寫回出錯", e)
@@ -416,7 +430,7 @@ object AzuTakenKeep {
     }
 
     /** 晚到的掃描（例如 Android 11 以上寫檔當下系統自己的掃描）可能蓋掉剛寫回的值：3 秒後再看一次 */
-    private fun scheduleRecheck(context: Context, path: String, wanted: Taken, id: FileId?) {
+    private fun scheduleRecheck(context: Context, path: String, wanted: Taken, id: FileId?, rowId: Long?) {
         // azu27 審查（Codex 第 8 項）：拿不到檔案身分就不排（3 秒後沒辦法確認還是同一個檔）
         if (id == null) return
         val app = context.applicationContext
@@ -429,7 +443,7 @@ object AzuTakenKeep {
                     val action = decide(wanted, before(app, path))
                     if (action is Action.None) return@ensureBackgroundThread
                     Log.i(TAG, "延遲檢查：$path 又被改掉，補寫（$action）")
-                    write(app, path, action, expectId = id)
+                    write(app, path, action, expectId = id, expectRowId = rowId)
                 }
             }, RECHECK_MS)
         } catch (ignored: Exception) {

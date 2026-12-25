@@ -1034,7 +1034,12 @@ fun AppCompatActivity.fixDateTakenByUser(
 
                 runOnUiThread {
                     if (showToasts) {
-                        toast(if (didUpdateFile) R.string.dates_fixed_successfully else org.fossify.commons.R.string.unknown_error_occurred)
+                        // azu27 第五輪（Claude 第 6 項）：Android 11 以上只改了阿梓相簿自己的日期表，說清楚其他 App 看到的不變
+                        when {
+                            !didUpdateFile -> toast(org.fossify.commons.R.string.unknown_error_occurred)
+                            writeStore -> toast(R.string.dates_fixed_successfully)
+                            else -> toast(R.string.azu_dates_fixed_app_only, android.widget.Toast.LENGTH_LONG)
+                        }
                     }
 
                     callback?.invoke()
@@ -1112,9 +1117,14 @@ fun BaseSimpleActivity.saveRotatedImageToFile(
         // azu27 審查（Codex 第 15 項）：另存的，App 日期表要跟著原圖（寫檔前先讀原圖的紀錄）
         val sourceApp = if (newPath == oldPath) null else AzuDateTakenKeep.appTakenOf(this, oldPath)
         // 要蓋掉已經存在的檔案（原地旋轉，或另存時選了已有的檔名）：先把它備份到 App 裡，之後可以「復原成原始照片」
-        if (File(newPath).exists() && !AzuOriginals.backup(this, newPath)) {
+        // azu27 第五輪（Codex 第 7 項）：Android 8～10 查不到要蓋掉的那張現在的拍攝時間也不轉（日後復原放不回去）
+        val backup = if (File(newPath).exists()) AzuOriginals.backupOrWhy(this, newPath) else AzuOriginals.Backup.DONE
+        if (backup != AzuOriginals.Backup.DONE) {
             org.fossify.commons.helpers.AzuTakenKeep.forget(listOf(newPath))
-            if (showToasts) toast(R.string.azu_backup_failed)
+            if (showToasts) {
+                if (backup == AzuOriginals.Backup.DATE_UNKNOWN) toast(getString(org.fossify.commons.R.string.azu_taken_unknown_skipped, 1))
+                else toast(R.string.azu_backup_failed)
+            }
             onFailure()
             return
         }
@@ -1405,8 +1415,11 @@ fun BaseSimpleActivity.resizeImage(oldPath: String, newPath: String, size: Point
         callback(ok)
     }
     // Azu 相簿：要蓋掉已經存在的檔案（同檔名縮小、多張一起縮）先備份到 App 裡，之後可以「復原成原始照片」；備份失敗就不縮
-    if (newFile.exists() && !AzuOriginals.backup(this, newPath)) {
-        toast(R.string.azu_backup_failed)
+    // azu27 第五輪（Codex 第 7 項）：Android 8～10 查不到要蓋掉的那張現在的拍攝時間也不縮（日後復原放不回去）
+    val backup = if (newFile.exists()) AzuOriginals.backupOrWhy(this, newPath) else AzuOriginals.Backup.DONE
+    if (backup != AzuOriginals.Backup.DONE) {
+        if (backup == AzuOriginals.Backup.DATE_UNKNOWN) toast(getString(org.fossify.commons.R.string.azu_taken_unknown_skipped, 1))
+        else toast(R.string.azu_backup_failed)
         done(false)
         return
     }

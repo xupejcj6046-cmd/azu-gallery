@@ -55,17 +55,23 @@ object AzuOriginals {
     private fun datesPrefs(context: Context) = context.getSharedPreferences("azu_original_dates", Context.MODE_PRIVATE)
 
     /**
-     * 備份當下原圖的拍攝日期：[store] 媒體庫的（只會是 Value、Null；null = 不知道），
-     * [app] App 日期表的值（null = 沒有紀錄），[appKnown] App 日期表有沒有查成功（查失敗就不動它）
+     * 備份當下原圖的拍攝日期：[store] 媒體庫的（azu27 第五輪 Codex 第 7 項：查詢失敗、沒有這一筆、NULL、0、有值五種分開記；
+     * null = 舊版記的「-」，不知道是哪一種），[app] App 日期表的值（null = 沒有紀錄），[appKnown] App 日期表有沒有查成功（查失敗就不動它）
      */
     data class Dates(val store: Taken?, val app: Long?, val appKnown: Boolean)
 
-    /** 存成字串：`s:<媒體庫>|<App 表>`，媒體庫是 `v:<毫秒>`、`null`、`-`（不知道），App 表是 `a:<毫秒>`、`none`、`-`（不知道） */
+    /**
+     * 存成字串：`s:<媒體庫>|<App 表>`，媒體庫是 `v:<毫秒>`、`null`、`zero`、`absent`（沒有這一筆）、`failed`（查詢失敗）、
+     * `-`（舊版的「不知道」），App 表是 `a:<毫秒>`、`none`、`-`（不知道）
+     */
     internal fun encodeDates(d: Dates): String {
         val store = when (val t = d.store) {
             is Taken.Value -> "v:${t.millis}"
             Taken.Null -> "null"
-            else -> "-"
+            Taken.Zero -> "zero"
+            Taken.Absent -> "absent"
+            Taken.Failed -> "failed"
+            null -> "-"
         }
         val app = when {
             !d.appKnown -> "-"
@@ -82,6 +88,9 @@ object AzuOriginals {
         if (parts.size != 2) return null
         val store: Taken? = when {
             parts[0] == "null" -> Taken.Null
+            parts[0] == "zero" -> Taken.Zero
+            parts[0] == "absent" -> Taken.Absent
+            parts[0] == "failed" -> Taken.Failed
             parts[0].startsWith("v:") -> parts[0].removePrefix("v:").toLongOrNull()?.takeIf { it > 0L }?.let { Taken.Value(it) }
             else -> null
         }
@@ -94,9 +103,9 @@ object AzuOriginals {
         }
     }
 
-    /** 現在（還沒覆蓋）這張照片的拍攝日期（背景執行緒） */
+    /** 現在（還沒覆蓋）這張照片的拍攝日期（背景執行緒）；媒體庫的照查到的樣子記（Codex 第 7 項：原本查詢失敗、沒有這一筆、0 都併成「不知道」） */
     private fun currentDates(context: Context, path: String): Dates {
-        val store = AzuTakenKeep.before(context, path).takeIf { it is Taken.Value || it == Taken.Null }
+        val store = AzuTakenKeep.before(context, path)
         return try {
             Dates(store, context.dateTakensDB.getDateTakenOf(path)?.taken?.takeIf { it > 0L }, appKnown = true)
         } catch (e: Exception) {
@@ -113,16 +122,15 @@ object AzuOriginals {
 
     /**
      * 復原前呼叫（背景執行緒，寫回之前）：媒體庫的拍攝時間要放回哪個值，登記成這次操作（寫完要 commit），回傳操作編號。
-     * - 備份時有記：放回記的值；記的是「不知道」就不放回任何值（現在的值可能是別張蓋過來的），交給系統掃描。
-     * - 舊版備份沒有記：照舊保留現在的值（[current] 查現在的值）；Android 8～10 查不到（重試過）回傳 null，呼叫的地方停手（Codex 第 7 項）。
+     * - 備份時記到有值或 NULL：放回記的值。
+     * - 備份時記的是不知道（查詢失敗、沒有這一筆、0、舊版的「-」）或舊版備份沒有記：照舊保留現在的值（[current] 查現在的值）；
+     *   Android 8～10 查不到（重試過）回傳 null，呼叫的地方停手（Codex 第 7 項）。
+     *   azu27 第五輪（Claude 第 3 項）：原本記的是「不知道」就不放回任何值、交給系統掃描，EXIF 沒寫時區的照片會差 8 小時。
+     *   現在 Android 8～10 查不到原圖的拍攝時間就不備份（見 [backupOrWhy]），新的備份不會再記到「查詢失敗」。
      */
     fun keepForRevert(path: String, dates: Dates?, sdk: Int = android.os.Build.VERSION.SDK_INT, current: () -> Taken): Long? {
-        if (dates != null) {
-            val store = dates.store
-            if (store == null) {
-                AzuTakenKeep.forget(listOf(path))
-                return 0L
-            }
+        val store = dates?.store
+        if (store != null && (store is Taken.Value || store == Taken.Null)) {
             return AzuTakenKeep.newOp().also { AzuTakenKeep.keep(path, store, it) }
         }
         val now = current()
@@ -218,26 +226,70 @@ object AzuOriginals {
     /** 復原時用：這張照片留著的原圖（照片剛改名、搬過來的話，會先把紀錄接過來） */
     fun originalFor(context: Context, path: String): File? = if (has(context, path)) backupFile(context, path) else null
 
+    /** [backupOrWhy] 的結果：[DATE_UNKNOWN] = Android 8～10 查不到這張現在的拍攝時間（重試過），沒備份 */
+    enum class Backup { DONE, FAILED, DATE_UNKNOWN }
+
     /**
-     * 覆蓋之前呼叫（背景執行緒）。已經有原圖就不再存。回傳 true 表示原圖已保留。
-     * 第一次備份時一起記下原圖現在的拍攝日期（[readDates]，Codex 第 3 項），復原時放回。
+     * azu27 第五輪（Codex 第 7 項）：備份時記的拍攝時間是「查詢失敗」，而且是 Android 8～10（掃描後要靠記的值放回去）：
+     * 日後復原放不回原本的值，不備份，呼叫的地方也不覆蓋
      */
-    fun backup(context: Context, path: String, readDates: () -> Dates = { currentDates(context, path) }): Boolean = lock.withLock {
+    fun mayBackup(dates: Dates, sdk: Int = android.os.Build.VERSION.SDK_INT): Boolean = !AzuTakenKeep.mustStop(dates.store ?: Taken.Failed, sdk)
+
+    /** 同 [backupOrWhy]，只回傳有沒有保留好原圖 */
+    fun backup(context: Context, path: String, readDates: () -> Dates = { currentDates(context, path) }): Boolean =
+        backupOrWhy(context, path, readDates) == Backup.DONE
+
+    /**
+     * 覆蓋之前呼叫（背景執行緒）。已經有原圖就不再存。回傳 DONE 表示原圖已保留。
+     * 第一次備份時一起記下原圖現在的拍攝日期（[readDates]，Codex 第 3 項），復原時放回。
+     * azu27 第五輪（Codex 第 7 項）：Android 8～10 查不到這張現在的拍攝時間就不備份（[mayBackup]）；
+     * 記日期、記備份檔名任何一個沒寫成功（commit 回傳 false）都算備份失敗，兩筆都拿掉、備份檔刪掉
+     */
+    fun backupOrWhy(context: Context, path: String, readDates: () -> Dates = { currentDates(context, path) }, sdk: Int = android.os.Build.VERSION.SDK_INT): Backup = lock.withLock {
         cleanup(context)
-        if (has(context, path)) return true
+        if (has(context, path)) return Backup.DONE
         val dates = try {
             readDates()
         } catch (e: Exception) {
-            Dates(null, null, appKnown = false)
+            Dates(Taken.Failed, null, appKnown = false)
         }
-        val dst = copyOriginal(File(path), dir(context)) ?: return false
-        try {
-            datesPrefs(context).edit().putString(dst.name, encodeDates(dates)).commit()
-            prefs(context).edit().putString(key(path), dst.name).commit().also { changed() }
-        } catch (e: Exception) {
+        if (!mayBackup(dates, sdk)) return Backup.DATE_UNKNOWN
+        val dst = copyOriginal(File(path), dir(context)) ?: return Backup.FAILED
+        val ok = recordBoth(
+            putDates = { datesPrefs(context).edit().putString(dst.name, encodeDates(dates)).commit() },
+            putName = { prefs(context).edit().putString(key(path), dst.name).commit() },
+            removeName = { prefs(context).edit().remove(key(path)).commit() },
+            removeDates = { datesPrefs(context).edit().remove(dst.name).commit() },
+        )
+        if (!ok) {
             dst.delete()
+            return Backup.FAILED
+        }
+        changed()
+        Backup.DONE
+    }
+
+    /**
+     * 備份的兩筆紀錄（記日期、記備份檔名）都要寫成功才算數：任何一筆失敗（commit 回傳 false 或出錯）兩筆都拿掉、回傳 false
+     * （原本不看 commit 的結果，日期沒記到也當備份成功，之後復原放不回原本的日期）
+     */
+    internal fun recordBoth(putDates: () -> Boolean, putName: () -> Boolean, removeName: () -> Unit, removeDates: () -> Unit): Boolean {
+        val ok = try {
+            putDates() && putName()
+        } catch (e: Exception) {
             false
         }
+        if (!ok) {
+            try {
+                removeName()
+            } catch (e: Exception) {
+            }
+            try {
+                removeDates()
+            } catch (e: Exception) {
+            }
+        }
+        return ok
     }
 
     /**

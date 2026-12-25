@@ -43,10 +43,12 @@ class AzuDateRulesTest {
             AzuOriginals.Dates(null, null, appKnown = false),
         )
         cases.forEach { d -> assertEquals(d.toString(), d, AzuOriginals.decodeDates(AzuOriginals.encodeDates(d))) }
-        // 查詢失敗、沒有這一筆、0 都記成「不知道」（不會記成 1970）
+        // azu27 第五輪（Codex 第 7 項）：查詢失敗、沒有這一筆、0 分開記（原本都併成「不知道」），也不會記成 1970
         listOf(Taken.Failed, Taken.Absent, Taken.Zero).forEach { t ->
-            assertNull(AzuOriginals.decodeDates(AzuOriginals.encodeDates(AzuOriginals.Dates(t, null, appKnown = true)))!!.store)
+            assertEquals(t, AzuOriginals.decodeDates(AzuOriginals.encodeDates(AzuOriginals.Dates(t, null, appKnown = true)))!!.store)
         }
+        // 舊版記的「-」：還是「不知道」
+        assertNull(AzuOriginals.decodeDates("s:-|none")!!.store)
         // 舊版備份沒有記、壞資料：回傳 null（復原時照舊）
         assertNull(AzuOriginals.decodeDates(null))
         assertNull(AzuOriginals.decodeDates("v:123"))
@@ -72,17 +74,78 @@ class AzuDateRulesTest {
     }
 
     @Test
-    fun revert_unknownBackupValue_putsBackNothing() {
-        // 備份時不知道原本的值：不放回任何值（現在的值可能是別張蓋過來的），也不查現在的
-        val p = "/sdcard/DCIM/A.jpg"
-        val t = System.currentTimeMillis()
-        AzuTakenKeep.keepCommitted(p, Taken.Value(b2025), id = null, now = t)
-        assertEquals(true to Taken.Value(b2025), AzuTakenKeep.peekForTest(p, t + 1, null))
+    fun revert_unknownBackupValue_keepsTheCurrentValue_orStopsOnAndroid8To10() {
+        // azu27 第五輪（Claude 第 3 項）：備份時不知道原本的值（舊版「-」、查詢失敗、沒有這一筆、0）：
+        // 跟舊版備份一樣保留現在的值（原本交給系統掃描，EXIF 沒寫時區的照片會差 8 小時）；Android 8～10 查不到就停手
+        val unknowns = listOf<Taken?>(null, Taken.Failed, Taken.Absent, Taken.Zero)
+        unknowns.forEachIndexed { i, store ->
+            val p = "/sdcard/DCIM/U$i.jpg"
+            var asked = false
+            val op = AzuOriginals.keepForRevert(p, AzuOriginals.Dates(store, null, appKnown = false), sdk = 28) { asked = true; Taken.Value(a2020) }
+            assertNotNull("$store", op)
+            assertTrue("$store：要查現在的值", asked)
+            val t = System.currentTimeMillis()
+            assertTrue(AzuTakenKeep.commit(p, op!!, id = null, now = t))
+            assertEquals(true to Taken.Value(a2020), AzuTakenKeep.peekForTest(p, t + 1, null))
+            assertNull("$store：Android 9 查不到現在的值就停手", AzuOriginals.keepForRevert(p, AzuOriginals.Dates(store, null, appKnown = false), sdk = 28) { Taken.Failed })
+            assertNotNull("Android 11 以上照做（本來就不寫）", AzuOriginals.keepForRevert(p, AzuOriginals.Dates(store, null, appKnown = false), sdk = 30) { Taken.Failed })
+        }
+        // 有記到值、NULL 的：放回記的值，不查現在的
         var asked = false
-        val op = AzuOriginals.keepForRevert(p, AzuOriginals.Dates(null, null, appKnown = false), sdk = 28) { asked = true; Taken.Value(b2025) }
-        assertEquals(0L, op)
+        assertNotNull(AzuOriginals.keepForRevert("/sdcard/DCIM/V.jpg", AzuOriginals.Dates(Taken.Value(a2020), null, appKnown = true), sdk = 28) { asked = true; Taken.Failed })
+        assertNotNull(AzuOriginals.keepForRevert("/sdcard/DCIM/N.jpg", AzuOriginals.Dates(Taken.Null, null, appKnown = true), sdk = 28) { asked = true; Taken.Failed })
         assertFalse(asked)
-        assertEquals(false to null, AzuTakenKeep.peekForTest(p, t + 2, null))
+    }
+
+    @Test
+    fun backupRecords_bothOrNeither() {
+        // azu27 第五輪（Codex 第 7 項）：記日期、記備份檔名任何一筆沒寫成功都算備份失敗，兩筆都拿掉（原本不看 commit 的結果）
+        class Store { val log = ArrayList<String>() }
+        fun attempt(dates: () -> Boolean, name: () -> Boolean): Pair<Boolean, List<String>> {
+            val st = Store()
+            val ok = AzuOriginals.recordBoth(
+                putDates = { st.log += "putDates"; dates() },
+                putName = { st.log += "putName"; name() },
+                removeName = { st.log += "removeName" },
+                removeDates = { st.log += "removeDates" },
+            )
+            return ok to st.log
+        }
+        assertEquals(true to listOf("putDates", "putName"), attempt({ true }, { true }))
+        assertEquals("日期沒記到：檔名不記、兩筆都拿掉", false to listOf("putDates", "removeName", "removeDates"), attempt({ false }, { true }))
+        assertEquals(false to listOf("putDates", "putName", "removeName", "removeDates"), attempt({ true }, { false }))
+        assertEquals("出錯也一樣", false to listOf("putDates", "removeName", "removeDates"), attempt({ throw IllegalStateException("disk") }, { true }))
+        // 拿掉的時候出錯，另一筆照樣拿
+        val log = ArrayList<String>()
+        assertFalse(AzuOriginals.recordBoth({ true }, { false }, removeName = { throw IllegalStateException("x") }, removeDates = { log += "removeDates" }))
+        assertEquals(listOf("removeDates"), log)
+    }
+
+    @Test
+    fun backup_refusedWhenTheTargetsDateIsUnknownOnAndroid8To10() {
+        // azu27 第五輪（Codex 第 7 項）：A 另存蓋掉 B，B 的拍攝時間查不到（重試過）：Android 8～10 不備份、不覆蓋
+        assertFalse(AzuOriginals.mayBackup(AzuOriginals.Dates(Taken.Failed, null, appKnown = true), sdk = 28))
+        assertFalse(AzuOriginals.mayBackup(AzuOriginals.Dates(Taken.Failed, null, appKnown = false), sdk = 29))
+        assertTrue("Android 11 以上本來就不寫拍攝時間，照做", AzuOriginals.mayBackup(AzuOriginals.Dates(Taken.Failed, null, appKnown = true), sdk = 30))
+        listOf(Taken.Value(a2020), Taken.Null, Taken.Zero, Taken.Absent).forEach {
+            assertTrue("$it", AzuOriginals.mayBackup(AzuOriginals.Dates(it, null, appKnown = true), sdk = 28))
+        }
+        // 備份的流程：先查（readDates）、查不到就不複製；記日期、記檔名兩個 commit 都要成功，失敗兩筆都拿掉、備份檔刪掉
+        val orig = code("azu/AzuOriginals.kt")
+        val backup = orig.substringAfter("fun backupOrWhy(context: Context, path: String").substringBefore("\n    /**")
+        assertTrue(backup.indexOf("if (!mayBackup(dates, sdk)) return Backup.DATE_UNKNOWN") in 0 until backup.indexOf("copyOriginal("))
+        assertTrue(backup.indexOf("val ok = recordBoth(") in 0 until backup.indexOf("dst.delete()"))
+        assertTrue(backup.indexOf("dst.delete()") < backup.indexOf("changed()"))
+        assertTrue(backup.contains("Dates(Taken.Failed, null, appKnown = false)"))
+        // 編輯器「儲存」不再先備份（備份在 saveBitmapToPath 檢查完才做）
+        val edit = code("activities/EditActivity.kt")
+        val overwrite = edit.substringAfter("private fun saveBitmap(overwrite: Boolean").substringBefore("\n    private fun ")
+        assertFalse(overwrite.contains("AzuOriginals.backup"))
+        // 旋轉、縮小、編輯器：查不到拍攝時間跟備份失敗分開提示
+        val act = code("extensions/Activity.kt")
+        assertTrue(act.substringAfter("fun BaseSimpleActivity.saveRotatedImageToFile(").substringBefore("\nfun ").contains("AzuOriginals.Backup.DATE_UNKNOWN"))
+        assertTrue(act.substringAfter("fun BaseSimpleActivity.resizeImage(").substringBefore("\nfun ").contains("AzuOriginals.Backup.DATE_UNKNOWN"))
+        assertTrue(edit.substringAfter("private fun saveBitmapToPath(").substringBefore("\n    private fun ").contains("AzuOriginals.Backup.DATE_UNKNOWN ->"))
     }
 
     @Test
@@ -111,7 +174,7 @@ class AzuDateRulesTest {
         assertTrue(saf.indexOf("AzuTakenKeep.commit(path, takenOp)") < saf.indexOf("AzuOriginals.restoreAppDate(this, path, dates)"))
         // 備份時記、刪備份時一起清
         val orig = code("azu/AzuOriginals.kt")
-        val backup = orig.substringAfter("fun backup(context: Context, path: String").substringBefore("\n    /**")
+        val backup = orig.substringAfter("fun backupOrWhy(context: Context, path: String").substringBefore("\n    /**")
         assertTrue(backup.indexOf("readDates()") in 0 until backup.indexOf("copyOriginal("))
         assertTrue(backup.contains("datesPrefs(context).edit().putString(dst.name, encodeDates(dates)).commit()"))
         assertTrue(orig.substringAfter("fun forget(context: Context, path: String)").substringBefore("\n    /**").contains("datesPrefs(context).edit().remove(b.name).commit()"))
@@ -124,6 +187,17 @@ class AzuDateRulesTest {
     }
 
     // ---------------- Codex 第 2 項：手動修正在 Android 11 以上不送出 ----------------
+
+    @Test
+    fun manualFixOnAndroid11SaysOnlyTheAppsDatesChanged() {
+        // azu27 第五輪（Claude 第 6 項）：Android 11 以上只改了 App 自己的日期表，不能說「日期修復完成」讓人以為照片本身改好了
+        val act = code("extensions/Activity.kt")
+        val fix = act.substringAfter("fun AppCompatActivity.fixDateTakenByUser(").substringBefore("\n/** Azu 相簿：[onFailure]")
+        val done = fix.substringAfter("if (showToasts) {\n                        // azu27 第五輪").substringBefore("\n                    }")
+        assertTrue(done.indexOf("writeStore -> toast(R.string.dates_fixed_successfully)") in 0 until done.indexOf("else -> toast(R.string.azu_dates_fixed_app_only"))
+        val zh = File(root.parentFile!!.parentFile!!.parentFile!!.parentFile!!, "res/values-zh-rTW/azu_strings.xml").readText()
+        assertTrue(zh.contains("其他 App 看到的不變"))
+    }
 
     @Test
     fun manualFixDoesNotSendMediaStoreWritesOnAndroid11() {
@@ -149,12 +223,12 @@ class AzuDateRulesTest {
         val rotate = act.substringAfter("fun BaseSimpleActivity.saveRotatedImageToFile(").substringBefore("\nfun ")
         assertTrue(rotate.contains("AzuTakenKeep.startOrNull(this, newPath"))
         assertFalse(rotate.contains("AzuTakenKeep.start(this"))
-        assertTrue(rotate.indexOf("if (takenOp == null) {") in 0 until rotate.indexOf("AzuOriginals.backup("))
+        assertTrue(rotate.indexOf("if (takenOp == null) {") in 0 until rotate.indexOf("AzuOriginals.backupOrWhy("))
         val exif = act.substringAfter("fun Activity.tryRotateByExif(").substringBefore("\nfun ")
         assertTrue(exif.contains("AzuTakenKeep.startOrNull(this, path) ?: return false"))
         val resize = act.substringAfter("fun BaseSimpleActivity.resizeImage(").substringBefore("\nfun ")
         assertTrue(resize.contains("AzuTakenKeep.startOrNull(this, newPath"))
-        assertTrue(resize.indexOf("if (takenOp == null) {") in 0 until resize.indexOf("AzuOriginals.backup("))
+        assertTrue(resize.indexOf("if (takenOp == null) {") in 0 until resize.indexOf("AzuOriginals.backupOrWhy("))
         // 丟進回收桶：每一張先看，查不到的不丟（原檔不動），最後跳提示
         val trash = act.substringAfter("fun BaseSimpleActivity.movePathsInRecycleBin(").substringBefore("\nfun ")
         val loop = trash.substringAfter("for (source in paths) {")
@@ -166,7 +240,7 @@ class AzuDateRulesTest {
         // 編輯器：先查、查不到就不存（也不先備份）
         val edit = code("activities/EditActivity.kt")
         val save = edit.substringAfter("private fun saveBitmapToPath(").substringBefore("\n    private fun ")
-        assertTrue(save.indexOf("AzuTakenKeep.mustStop(snap.store)") in 0 until save.indexOf("AzuOriginals.backup("))
+        assertTrue(save.indexOf("AzuTakenKeep.mustStop(snap.store)") in 0 until save.indexOf("AzuOriginals.backupOrWhy("))
         // 用網址查的也重試
         val keep = code("azu/AzuDateTakenKeep.kt")
         assertTrue(keep.substringAfter("private fun queryUri(").contains("AzuTakenKeep.retry(AzuTakenKeep.QUERY_TRIES)"))

@@ -27,8 +27,14 @@ import java.io.File
  * EXIF 一律不動；檔案修改時間的「+1 秒」由 AzuMediaDates 管，這裡不碰。
  */
 object AzuDateTakenKeep {
-    /** 存檔前記下來的：[store] 媒體庫的值，[app] 原圖在 App 表裡的紀錄（沒有是 null），[from] 從哪個檔查的 */
-    data class Snapshot(val store: Taken, val app: Long?, val from: String?)
+    /** 存檔前記下來的：[store] 媒體庫的值，[app] 原圖在 App 表裡的紀錄（沒有是 null），[from] 原圖的路徑（不知道是 null） */
+    data class Snapshot(val store: Taken, val app: Long?, val from: String?) {
+        /**
+         * 存到 [targetPath] 是不是覆蓋原圖本身。azu27 第五輪（Codex 第 8 項）：原圖路徑不知道（別的 App 給的網址）不能當成同一張
+         * （原本會讓蓋掉的那張留著自己以前的 App 日期紀錄）
+         */
+        fun sameAs(targetPath: String): Boolean = from != null && from.equals(targetPath, ignoreCase = true)
+    }
 
     /** 目的路徑在 App 表裡該怎麼處理：Keep 不動、Delete 刪掉舊紀錄、Put 寫入這個值 */
     sealed class AppEntry {
@@ -47,18 +53,24 @@ object AzuDateTakenKeep {
         else -> AppEntry.Delete
     }
 
-    /** 編輯器存到 [targetPath] 時要記哪個檔的拍攝時間：只有真的覆蓋原檔才記自己的，其他（另存、蓋掉別張）都記原圖 */
-    fun snapshotFrom(sourcePath: String?, targetPath: String): String? =
-        if (sourcePath == null || sourcePath.equals(targetPath, ignoreCase = true)) targetPath else sourcePath
+    /**
+     * 編輯器存到 [targetPath] 時要記哪個檔的拍攝時間：只有真的覆蓋原檔才記自己的，其他（另存、蓋掉別張）都記原圖。
+     * azu27 第五輪（Codex 第 8 項）：原圖路徑不知道（別的 App 給的 content:// 網址）回傳 null：不能拿目標檔自己的值
+     * （另存蓋掉別張時，那是被蓋掉的那張的日期，內容和 EXIF 卻是原圖的）
+     */
+    fun snapshotFrom(sourcePath: String?, targetPath: String): String? = when {
+        sourcePath == null -> null
+        sourcePath.equals(targetPath, ignoreCase = true) -> targetPath
+        else -> sourcePath
+    }
 
     /** 存檔前呼叫（背景執行緒；要在寫檔之前：Android 11 以上寫完檔系統就會自己重新掃描） */
     fun snapshot(context: Context, sourcePath: String?, sourceUri: Uri?, targetPath: String): Snapshot {
         val from = snapshotFrom(sourcePath, targetPath)
-        var store = AzuTakenKeep.before(context, from ?: targetPath)
-        if (sourcePath == null && store is Taken.Absent && from == targetPath) {
-            // 從別的 App 開的（只有 content:// 網址）：查不到路徑時用網址查
-            store = sourceUri?.takeIf { it.authority == MediaStore.AUTHORITY }?.let { queryUri(context, it) } ?: store
-        }
+        // 原圖只有網址：媒體庫的網址用網址查（查不到重試過算查詢失敗，Android 8～10 會停手）；
+        // 別家的網址查不到媒體庫的值，當成「沒有這一筆」（掃描照 EXIF 算，EXIF 是原圖的），絕不拿目標檔自己的
+        val store = if (from != null) AzuTakenKeep.before(context, from)
+        else sourceUri?.takeIf { it.authority == MediaStore.AUTHORITY }?.let { queryUri(context, it) } ?: Taken.Absent
         val app = sourcePath?.let {
             try {
                 context.dateTakensDB.getDateTakenOf(it)?.taken
@@ -90,8 +102,7 @@ object AzuDateTakenKeep {
 
     /** 編輯器存檔、重新掃描之後呼叫（背景執行緒）：App 表跟著原圖；媒體庫的值 rescanPaths 已經放回並確認過 */
     fun restore(context: Context, targetPath: String, snapshot: Snapshot) {
-        val same = snapshot.from == null || snapshot.from.equals(targetPath, ignoreCase = true)
-        applyAppEntry(context, targetPath, appEntryFor(snapshot.app, same))
+        applyAppEntry(context, targetPath, appEntryFor(snapshot.app, snapshot.sameAs(targetPath)))
         cacheTaken(context, targetPath)
     }
 

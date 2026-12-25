@@ -85,7 +85,7 @@ class AzuIntentGuardTest {
         val edit = java.io.File(root, "activities/EditActivity.kt").readText().replace("\r\n", "\n")
         val save = edit.substringAfter("private fun saveBitmapToPath(").substringBefore("\n    private fun ")
         assertTrue(save.contains("AzuIntentGuard.mayWrite(!isCropIntent, azuExifReadFailed, datesVerified = true)"))
-        assertTrue(save.contains("azuEncodeWithExif(mustKeepDates = !isCropIntent)"))
+        assertTrue(save.contains("azuEncodeWithExif(mustKeepDates = !isCropIntent, overwritingSource = overwritingSource)"))
         assertFalse(save.contains("mayWrite(file.exists()"))
         assertFalse(save.contains("mustKeepDates = file.exists()"))
         // 主要的寫法（暫存檔再換上）抄 EXIF 失敗就整個不寫（prepare 回傳 false）

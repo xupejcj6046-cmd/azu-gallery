@@ -541,9 +541,9 @@ class EditActivity : BaseCropActivity() {
      * Codex 審查 12/25 第 5 項：先在 App 自己的暫存區壓縮好、把原圖 EXIF（拍攝日期、時區、次秒）抄上去並讀回確認，
      * 確認過才拿去寫目標檔。[mustKeepDates]（除了裁切給別的 App 都是，另存新檔也是）時，EXIF 讀不到或抄不進去就回傳 null，目標檔完全不碰。
      */
-    private fun azuEncodeWithExif(mustKeepDates: Boolean, compress: (OutputStream) -> Boolean): File? {
+    private fun azuEncodeWithExif(mustKeepDates: Boolean, overwritingSource: Boolean, compress: (OutputStream) -> Boolean): File? {
         if (!org.fossify.gallery.azu.AzuIntentGuard.mayWrite(mustKeepDates, azuExifReadFailed, datesVerified = true)) {
-            toast(R.string.azu_edit_keep_date_failed)
+            toast(azuDateFailedMessage(overwritingSource), android.widget.Toast.LENGTH_LONG)
             return null
         }
         val dir = File(cacheDir, "azu_encode").apply { mkdirs() }
@@ -562,11 +562,21 @@ class EditActivity : BaseCropActivity() {
         val dated = AzuKeepDates.copyExifDates(oldExif, tmp.path)
         if (!org.fossify.gallery.azu.AzuIntentGuard.mayWrite(mustKeepDates, azuExifReadFailed, dated)) {
             tmp.delete()
-            toast(R.string.azu_edit_keep_date_failed)
+            toast(azuDateFailedMessage(overwritingSource), android.widget.Toast.LENGTH_LONG)
             return null
         }
         return tmp
     }
+
+    /**
+     * azu27 第五輪（Claude 第 5 項）：拍攝日期保不住、沒存的時候說清楚。覆蓋原圖：沒有蓋掉原檔；
+     * 存副本：這次沒存、編輯內容還在、可以再按一次（原本兩種都說「沒有蓋掉原檔」）
+     */
+    private fun azuDateFailedMessage(overwritingSource: Boolean): Int =
+        if (overwritingSource) R.string.azu_edit_keep_date_failed else R.string.azu_edit_copy_date_failed
+
+    /** 存到 [path] 是不是蓋回正在編輯的這張原圖 */
+    private fun azuIsSourcePath(path: String): Boolean = azuSourceFile()?.absolutePath?.equals(path, ignoreCase = true) == true
 
     private fun startSaveFlow(overwrite: Boolean) {
         if (azuChaining) {
@@ -1311,14 +1321,10 @@ class EditActivity : BaseCropActivity() {
                 uri = saveUri,
                 onPath = { path ->
                     ensureWritablePath(targetPath = path, confirmOverwrite = false) { target ->
-                        // Azu 相簿：覆蓋前先把原圖留一份，之後可以在看圖頁復原
-                        ensureBackgroundThread {
-                            if (AzuOriginals.backup(this, target)) {
-                                saveBitmapToPath(bitmap, target, showSavingToast)
-                            } else {
-                                toast(R.string.azu_backup_failed)
-                            }
-                        }
+                        // Azu 相簿：覆蓋前先把原圖留一份（之後可以在看圖頁復原），在 saveBitmapToPath 裡檢查完 EXIF、拍攝時間才做。
+                        // azu27 第五輪（Claude 第 3 項、Codex 第 7 項）：原本在這裡先備份、之後才檢查，被擋下也會留下一份
+                        // （日期可能沒記到），之後重試不會再記，照片還被標成「編輯過」
+                        saveBitmapToPath(bitmap, target, showSavingToast)
                     }
                 },
                 onContentUri = { contentUri ->
@@ -1357,8 +1363,9 @@ class EditActivity : BaseCropActivity() {
                 val file = File(path)
                 // Codex 審查 12/25 第 5 項：原圖 EXIF 讀不到（出錯，不是本來就沒有）就不寫。
                 // azu27 審查（Codex 第 6 項）：另存新檔也一樣（副本的拍攝日期也不能不見），只有裁切給別的 App 不管
+                val overwritingSource = azuIsSourcePath(file.absolutePath)
                 if (!org.fossify.gallery.azu.AzuIntentGuard.mayWrite(!isCropIntent, azuExifReadFailed, datesVerified = true)) {
-                    toast(R.string.azu_edit_keep_date_failed)
+                    toast(azuDateFailedMessage(overwritingSource), android.widget.Toast.LENGTH_LONG)
                     return@ensureBackgroundThread
                 }
                 // 寫檔之前記下拍攝時間（azu27 審查第 6 項）：只有真的覆蓋原圖才記它自己的；
@@ -1366,13 +1373,24 @@ class EditActivity : BaseCropActivity() {
                 val snap = org.fossify.gallery.azu.AzuDateTakenKeep.snapshot(this, azuSourceFile()?.absolutePath, azuSourceUri, file.absolutePath)
                 // azu27 審查（Codex 第 7 項）：Android 8～10 重試過還是查不到原本的拍攝時間，存完就放不回去：不存（原檔不動、也不先備份）
                 if (!isCropIntent && org.fossify.commons.helpers.AzuTakenKeep.mustStop(snap.store)) {
-                    toast(getString(org.fossify.commons.R.string.azu_taken_unknown_skipped, 1))
+                    // azu27 第五輪（Claude 第 5 項）：說清楚這次沒存、編輯內容還在（原本說「照片留在原處」）
+                    toast(R.string.azu_edit_taken_unknown, android.widget.Toast.LENGTH_LONG)
                     return@ensureBackgroundThread
                 }
                 // Azu 相簿：要蓋掉一個已經存在的檔案（「儲存」覆蓋，或另存時選了已有的檔名）一律先備份，備份失敗就不寫
-                if (file.exists() && !AzuOriginals.backup(this, path)) {
-                    toast(R.string.azu_backup_failed)
-                    return@ensureBackgroundThread
+                // azu27 第五輪（Codex 第 7 項）：Android 8～10 查不到要蓋掉的那張現在的拍攝時間也不寫（日後復原放不回去）
+                if (file.exists()) {
+                    when (AzuOriginals.backupOrWhy(this, path)) {
+                        AzuOriginals.Backup.DONE -> Unit
+                        AzuOriginals.Backup.DATE_UNKNOWN -> {
+                            toast(R.string.azu_edit_taken_unknown, android.widget.Toast.LENGTH_LONG)
+                            return@ensureBackgroundThread
+                        }
+                        AzuOriginals.Backup.FAILED -> {
+                            toast(R.string.azu_backup_failed)
+                            return@ensureBackgroundThread
+                        }
+                    }
                 }
                 azuSavedTime = azuTimeAfterSave(file)
                 azuTakenBefore = snap
@@ -1401,7 +1419,7 @@ class EditActivity : BaseCropActivity() {
                         AzuSafeWrite.Result.NO_DIRECT_ACCESS -> {
                         // 換不上（檔案系統不支援改名）：照原本的方式直接寫（要蓋掉的檔上面已經備份）。
                         // 先在暫存區壓好、抄好 EXIF 並確認，才打開目標檔（打開就會清空），抄不進去就不碰目標檔
-                        val encoded = azuEncodeWithExif(mustKeepDates = !isCropIntent) { azuCompressTo(bitmap, file, it) }
+                        val encoded = azuEncodeWithExif(mustKeepDates = !isCropIntent, overwritingSource = overwritingSource) { azuCompressTo(bitmap, file, it) }
                         // azu27 第五輪（Codex 第 2 項，Claude 第 7 項）：打開目標（會清空）之前先存一份寫入前的版本，存不下來就不寫
                         val before = if (encoded == null) null else
                             AzuSafeWrite.keepBefore(azuRescueDir(), file.name, getDoesFilePathExist(path)) { getFileInputStreamSync(path) }
@@ -1485,7 +1503,9 @@ class EditActivity : BaseCropActivity() {
                 // Codex 審查 12/25 第 5 項：先在暫存區壓好、抄好 EXIF 並確認，才打開目標（"wt" 一打開就清空）。
                 // 蓋的是原本那張（不是別的 App 指定的裁切輸出）時，日期抄不進去就不寫，原檔不動
                 val quality = if (isCropCommit) 100 else 90
-                encoded = azuEncodeWithExif(mustKeepDates = !isCropCommit) { bitmap.compress(getCompressionFormatFromUri(uri), quality, it) }
+                encoded = azuEncodeWithExif(mustKeepDates = !isCropCommit, overwritingSource = uri == azuSourceUri) {
+                    bitmap.compress(getCompressionFormatFromUri(uri), quality, it)
+                }
                     ?: return@ensureBackgroundThread
                 // azu27 審查（Codex 第 16 項）：內容換過的修改時間 = 寫入前「這個目標」的時間 + 1 秒，打開（清空）之前讀
                 val azuTargetBefore = if (!isCropCommit && !isCropIntent && uri == azuSourceUri) AzuKeepDates.sourceTime(this, uri) else 0L
