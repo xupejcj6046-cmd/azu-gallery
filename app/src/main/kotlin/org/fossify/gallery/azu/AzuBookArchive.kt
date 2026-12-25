@@ -32,7 +32,8 @@ import java.util.zip.ZipFile
  */
 object AzuBookArchive {
     val ARCHIVE_EXTENSIONS = setOf("cbz", "zip", "cbr", "rar", "cb7", "7z")
-    private val IMAGE_EXTENSIONS = setOf("jpg", "jpeg", "png", "webp", "gif", "bmp", "avif", "heic", "heif")
+    /** 看本、漫畫壓縮檔認得的頁面格式（跟相簿本身一樣收 .jxl、.apng；點子 12/25 A3）。看本和壓縮檔共用這一份 */
+    val IMAGE_EXTENSIONS = setOf("jpg", "jpeg", "png", "webp", "gif", "bmp", "avif", "heic", "heif", "jxl", "apng")
     private const val DIR = "azu_books"
     private const val DONE_MARK = ".azu_done"
     private const val MAX_PAGES = 5000
@@ -105,6 +106,9 @@ object AzuBookArchive {
         val title = name.substringBeforeLast('.', name).ifEmpty { name }
         return Source(null, uri, "uri:$name:$size", title)
     }
+
+    /** 網址對到的實際檔案路徑（查上鎖用；對不到回傳 null） */
+    fun localPath(context: Context, uri: Uri): String? = realPath(context, uri)
 
     private fun realPath(context: Context, uri: Uri): String? {
         try {

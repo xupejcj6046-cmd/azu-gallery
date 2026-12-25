@@ -95,9 +95,10 @@ object AzuShareClean {
             var failed = 0
             val batch = File(dir, System.currentTimeMillis().toString())
             val result = ArrayList<String>(paths.size)
+            val stripPrivate = AzuPrefs.stripPrivateOnShare(activity)
             paths.forEachIndexed { index, path ->
                 val copy = try {
-                    strip(path, File(batch, index.toString())) {
+                    strip(path, File(batch, index.toString()), stripPrivate) {
                         // 大的影片要複製一陣子，先說一聲
                         if (!noticeShown) {
                             noticeShown = true
@@ -137,6 +138,79 @@ object AzuShareClean {
     }
 
     /**
+     * 點子 12/25 A2：別的 App 交給相簿打開的照片（content:// 網址）分享時也要去掉位置。
+     * file:// 網址照 [prepare]；content:// 網址先在暫存區抄一份（檔名跟對方給的一樣），在那份上去位置。
+     * callback 拿到的是要分享的路徑或網址字串：沒有位置就是原本的網址；去掉了是暫存區的複本路徑。
+     */
+    fun prepareUri(activity: Activity, uri: android.net.Uri, onCancel: () -> Unit = {}, callback: (String) -> Unit) {
+        if (!AzuPrefs.stripLocationOnShare(activity) || (uri.scheme != "content" && uri.scheme != "file")) {
+            callback(uri.toString())
+            return
+        }
+        if (uri.scheme == "file") {
+            val path = uri.path
+            if (path == null) callback(uri.toString()) else prepare(activity, arrayListOf(path), onCancel) { callback(it.first()) }
+            return
+        }
+        ensureBackgroundThread {
+            val dir = File(activity.cacheDir, DIR)
+            cleanOld(dir)
+            val batch = File(dir, System.currentTimeMillis().toString())
+            val result: StripResult = try {
+                val name = AzuShareNames.safeName(displayName(activity, uri), activity.contentResolver.getType(uri))
+                val incoming = File(File(batch, "in"), name)
+                incoming.parentFile?.mkdirs()
+                val size = sizeOf(activity, uri)
+                if (size > 0 && incoming.parentFile!!.usableSpace < size * 2 + SPARE_BYTES) {
+                    StripResult.Failed
+                } else {
+                    val input = activity.contentResolver.openInputStream(uri)
+                    if (input == null) {
+                        StripResult.Failed
+                    } else {
+                        input.use { stream -> incoming.outputStream().use { stream.copyTo(it) } }
+                        val stripped = strip(incoming.path, File(batch, "0"), AzuPrefs.stripPrivateOnShare(activity)) {
+                            activity.runOnUiThread { if (!activity.isDestroyed) activity.toast(R.string.azu_share_preparing) }
+                        }
+                        incoming.delete()
+                        stripped
+                    }
+                }
+            } catch (e: Throwable) {
+                StripResult.Failed
+            }
+            activity.runOnUiThread {
+                if (activity.isDestroyed) return@runOnUiThread
+                when (result) {
+                    is StripResult.Clean -> {
+                        activity.toast(R.string.azu_share_location_removed)
+                        callback(result.path)
+                    }
+
+                    StripResult.Nothing -> callback(uri.toString())
+                    StripResult.Failed -> askShareWithLocation(activity, 1, single = true, onShare = { callback(uri.toString()) }, onCancel = onCancel)
+                }
+            }
+        }
+    }
+
+    private fun displayName(activity: Activity, uri: android.net.Uri): String? = try {
+        activity.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst() && !c.isNull(0)) c.getString(0) else null
+        }
+    } catch (e: Exception) {
+        null
+    } ?: uri.lastPathSegment
+
+    private fun sizeOf(activity: Activity, uri: android.net.Uri): Long = try {
+        activity.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.SIZE), null, null, null)?.use { c ->
+            if (c.moveToFirst() && !c.isNull(0)) c.getLong(0) else -1L
+        } ?: -1L
+    } catch (e: Exception) {
+        -1L
+    }
+
+    /**
      * 有位置資訊去不掉時先停下來問：按「仍然分享」才呼叫 onShare；按「取消」、返回鍵、點外面都算取消，不分享。
      * 只有「分享時去掉位置」開著才會走到這裡（關著的話 prepare 直接分享、不問）。
      */
@@ -173,10 +247,11 @@ object AzuShareClean {
         class Clean(val path: String) : StripResult()
     }
 
-    private fun strip(path: String, folder: File, onBigCopy: () -> Unit): StripResult {
+    private fun strip(path: String, folder: File, stripPrivate: Boolean, onBigCopy: () -> Unit): StripResult {
         val source = File(path)
         val extension = source.extension.lowercase()
         if (extension in AzuLocationStrip.EXTENSIONS && source.isFile) return stripOwn(source, folder, onBigCopy)
+        if (stripPrivate && extension in WRITABLE && source.isFile) stripPrivate(source, folder)?.let { return it }
         if (extension !in READABLE || !source.isFile) return StripResult.Nothing
         if (!hasLocation(ExifInterface(path))) return StripResult.Nothing
         if (extension !in WRITABLE) return StripResult.Failed
@@ -198,6 +273,37 @@ object AzuShareClean {
         }
         copy.setLastModified(source.lastModified()) // 分享出去的複本也保留原檔日期
         return StripResult.Clean(copy.path)
+    }
+
+    /**
+     * 點子 12/25 B1：設定「也去掉相機序號、擁有者名字」開著時，JPG、PNG、WebP 用上傳圖床的清法（[AzuImgbedClean]，只抄白名單）
+     * 做一份複本：拿掉位置、相機和鏡頭序號、擁有者、作者、廠商自訂資料、EXIF 小縮圖；拍攝時間、相機型號、轉向照留。
+     * 清法看不懂這個檔（壞檔、副檔名跟內容不合）就回傳 null，照原本「只去位置」的做法。原檔只讀。
+     */
+    private fun stripPrivate(source: File, folder: File): StripResult? {
+        val format = try {
+            AzuImgbedPrepare.sniff(AzuImgbedPrepare.readHead(source))
+        } catch (e: Exception) {
+            null
+        } ?: return null
+        folder.mkdirs()
+        if (folder.usableSpace < source.length() + SPARE_BYTES) return null
+        val copy = File(folder, source.name)
+        try {
+            val clean = when (format) {
+                AzuImgbedPrepare.Format.JPG -> AzuImgbedClean.jpeg(source, copy).let { AzuImgbedClean.jpegIsClean(copy) }
+                AzuImgbedPrepare.Format.PNG -> AzuImgbedClean.png(source, copy).let { AzuImgbedClean.pngIsClean(copy) }
+                AzuImgbedPrepare.Format.WEBP -> AzuImgbedClean.webp(source, copy).let { AzuImgbedClean.webpIsClean(copy) }
+                else -> return null
+            }
+            if (clean && !hasLocation(ExifInterface(copy.path))) {
+                copy.setLastModified(source.lastModified()) // 分享出去的複本也保留原檔日期
+                return StripResult.Clean(copy.path)
+            }
+        } catch (ignored: Exception) {
+        }
+        copy.delete()
+        return null
     }
 
     /**
@@ -256,5 +362,37 @@ object AzuShareClean {
             batch.deleteRecursively()
             total -= sizes[batch] ?: 0L
         }
+    }
+}
+
+/** 從別的 App 拿到的檔名整理成能放進暫存區的名字（純邏輯，見 test/AzuShareNamesTest） */
+object AzuShareNames {
+    private val MIME_EXTENSIONS = mapOf(
+        "image/jpeg" to "jpg",
+        "image/jpg" to "jpg",
+        "image/png" to "png",
+        "image/webp" to "webp",
+        "image/heic" to "heic",
+        "image/heif" to "heif",
+        "image/avif" to "avif",
+        "image/x-adobe-dng" to "dng",
+        "image/dng" to "dng",
+        "video/mp4" to "mp4",
+        "video/quicktime" to "mov",
+    )
+    private const val MAX_BYTES = 150
+
+    fun safeName(name: String?, mime: String?): String {
+        var base = name.orEmpty().substringAfterLast('/').replace(Regex("[\\\\:*?\"<>|\\u0000-\\u001f]"), "_").trim()
+        if (base.isEmpty() || base == "." || base == "..") base = "shared"
+        base = base.trimStart('.').ifEmpty { "shared" }
+        val ext = base.substringAfterLast('.', "")
+        val wanted = MIME_EXTENSIONS[mime?.lowercase()?.substringBefore(';')?.trim()]
+        if ((ext.isEmpty() || ext.length > 5) && wanted != null) base = "$base.$wanted"
+        // 太長時截前面、留副檔名（去位置要看副檔名決定怎麼處理）
+        val dot = base.lastIndexOf('.')
+        val extPart = if (dot > 0 && base.length - dot <= 6) base.substring(dot) else ""
+        val stem = base.substring(0, base.length - extPart.length)
+        return AzuNames.fitBytes(stem, MAX_BYTES - extPart.toByteArray(Charsets.UTF_8).size).ifEmpty { "shared" } + extPart
     }
 }

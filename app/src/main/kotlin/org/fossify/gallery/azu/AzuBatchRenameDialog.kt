@@ -43,6 +43,8 @@ class AzuBatchRenameDialog(
 ) {
     companion object {
         private const val PREVIEW_LIMIT = 300
+        /** 點子 12/25 B2：記住上次的規則（檔案、資料夾分開記） */
+        private const val PREFS = "azu_batch_rename"
     }
 
     private val ctx = activity
@@ -123,9 +125,17 @@ class AzuBatchRenameDialog(
     }
 
     init {
+        val clear = MyTextView(ctx).apply {
+            text = ctx.getString(R.string.azu_brn_clear)
+            setTextColor(ctx.getProperPrimaryColor())
+            textSize = 14f
+            setPadding(0, dp(8), 0, dp(8))
+            setOnClickListener { applyOptions(AzuRenamePlan.Options()) }
+        }
         val column = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(8), dp(20), dp(8))
+            addView(clear)
             addView(label(R.string.azu_brn_section_find))
             addView(find)
             addView(replace)
@@ -148,6 +158,7 @@ class AzuBatchRenameDialog(
             schedule()
         }
         orderGroup.setOnCheckedChangeListener { _, _ -> schedule() }
+        applyOptions(loadOptions())
 
         val builder = ctx.getAlertDialogBuilder()
             .setPositiveButton(R.string.azu_brn_run, null)
@@ -172,6 +183,43 @@ class AzuBatchRenameDialog(
                 }
             }
         }
+    }
+
+    private fun prefsKey(name: String) = (if (isFolders) "folders_" else "files_") + name
+
+    private fun loadOptions(): AzuRenamePlan.Options {
+        val prefs = ctx.getSharedPreferences(PREFS, android.content.Context.MODE_PRIVATE)
+        val saved = prefs.all.filterKeys { it.startsWith(prefsKey("")) }
+            .map { (key, value) -> key.removePrefix(prefsKey("")) to value?.toString() }.toMap()
+        return AzuRememberedOptions.renameFromMap(saved, isFolders)
+    }
+
+    private fun saveOptions(options: AzuRenamePlan.Options) {
+        val editor = ctx.getSharedPreferences(PREFS, android.content.Context.MODE_PRIVATE).edit()
+        AzuRememberedOptions.renameToMap(options).forEach { (key, value) -> editor.putString(prefsKey(key), value) }
+        editor.apply()
+    }
+
+    /** 把選項填回畫面（打開時填上次的；按「清空」填預設） */
+    private fun applyOptions(o: AzuRenamePlan.Options) {
+        prefix.setText(o.prefix)
+        suffix.setText(o.suffix)
+        find.setText(o.find)
+        replace.setText(o.replace)
+        ignoreCase.isChecked = o.ignoreCase
+        numbering.isChecked = o.numbering
+        numberingBox.visibility = if (o.numbering) View.VISIBLE else View.GONE
+        pattern.setText(o.pattern)
+        start.setText(o.start.toString())
+        orderGroup.check(
+            when (o.order) {
+                AzuRenamePlan.Order.TAKEN -> if (isFolders) orderName.id else orderTaken.id
+                AzuRenamePlan.Order.MODIFIED -> orderModified.id
+                AzuRenamePlan.Order.NAME -> orderName.id
+            }
+        )
+        descending.isChecked = o.descending
+        schedule()
     }
 
     private fun options() = AzuRenamePlan.Options(
@@ -275,6 +323,7 @@ class AzuBatchRenameDialog(
     private fun run() {
         val current = rows
         if (!AzuRenamePlan.canRun(current)) return
+        saveOptions(options())
         dialog?.dismiss()
         AzuBatchRename.run(activity, current, isFolders, onDone)
     }

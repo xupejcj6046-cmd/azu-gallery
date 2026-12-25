@@ -178,7 +178,7 @@ object AzuSafeWrite {
         val tmp = rec.tmp
         val target = rec.target
         val valid = isOurTmp(tmp) && tmp.parentFile == target.parentFile &&
-            tmp.name.startsWith("." + target.name.take(80) + ".")
+            (tmp.name.startsWith("." + AzuNames.tmpStem(target.name) + ".") || tmp.name.startsWith("." + target.name.take(80) + ".")) // 後者：舊版留下的紀錄
         if (!valid || !tmp.isFile) {
             entry.delete()
             return null
@@ -401,8 +401,8 @@ object AzuSafeWrite {
         write: (OutputStream) -> Boolean,
     ): Result {
         val dir = target.parentFile ?: return Result.NO_DIRECT_ACCESS
-        // 檔名太長時暫存檔名只取前段，不然加上尾巴會超過檔名長度上限、建不出暫存檔
-        val tmp = File(dir, "." + target.name.take(80) + "." + java.lang.Long.toHexString(tmpCounter.incrementAndGet()) + TMP_SUFFIX)
+        // 檔名太長時暫存檔名只取前段（照位元組算，中日文一個字 3 位元組），不然加上尾巴會超過 255 位元組、建不出暫存檔
+        val tmp = File(dir, "." + AzuNames.tmpStem(target.name) + "." + java.lang.Long.toHexString(tmpCounter.incrementAndGet()) + TMP_SUFFIX)
         if (!dir.isDirectory) return Result.NO_DIRECT_ACCESS
         val journal = journalFor(tmp)
         try {

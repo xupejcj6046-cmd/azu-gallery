@@ -364,4 +364,15 @@
     <string name="azu_cover_pick_title">Pick a page for the cover</string>
     <string name="azu_recent_change_cover">Change cover</string>
     <string name="azu_recent_remove">Remove from list</string>
+    <string name="azu_edit_output_refused">The other app asked to save the result somewhere Azu Gallery won\'t write to, so nothing was saved</string>
+    <string name="azu_copied_to_clipboard">Copied</string>
+    <string name="azu_tidy_days_button">Older than %1$d days</string>
+    <string name="azu_tidy_days_title">Pre-select screenshots older than</string>
+    <string name="azu_brn_clear">Clear all fields</string>
+    <string name="azu_recent_search_description">Recent search: %1$s</string>
+    <string name="azu_recent_search_remove">Remove \"%1$s\" from recent searches?</string>
+    <string name="azu_moved_to_bin">Moved %1$d to the recycle bin</string>
+    <string name="azu_undo_delete">Undo</string>
+    <string name="azu_undo_delete_done">Put back</string>
+    <string name="azu_share_private_setting">Also remove camera serial number and owner name when sharing (JPG, PNG, WebP)</string>
 </resources>

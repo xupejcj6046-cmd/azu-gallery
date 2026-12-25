@@ -6,6 +6,7 @@ import android.content.Context
 object AzuPrefs {
     private const val FILE = "azu_settings"
     private const val SHARE_STRIP_LOCATION = "share_strip_location"
+    private const val SHARE_STRIP_PRIVATE = "share_strip_private"
     private const val BIN_DAYS = "bin_days"
     private const val HIGH_REFRESH_RATE = "high_refresh_rate"
 
@@ -20,6 +21,14 @@ object AzuPrefs {
 
     fun setStripLocationOnShare(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean(SHARE_STRIP_LOCATION, enabled).apply()
+    }
+
+    /** 分享時也去掉相機序號、擁有者名字等個資（預設關；要「去掉位置」開著才有作用） */
+    fun stripPrivateOnShare(context: Context) =
+        stripLocationOnShare(context) && prefs(context).getBoolean(SHARE_STRIP_PRIVATE, false)
+
+    fun setStripPrivateOnShare(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(SHARE_STRIP_PRIVATE, enabled).apply()
     }
 
     /** 畫面用螢幕最高的更新率（預設開） */

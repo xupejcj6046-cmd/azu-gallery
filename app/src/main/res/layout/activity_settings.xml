@@ -273,6 +273,22 @@
 
             </RelativeLayout>
 
+            <!-- 阿梓相簿（點子 12/25 B1）：分享時也去掉相機序號、擁有者名字等個資（要先開「去掉位置」） -->
+            <RelativeLayout
+                android:id="@+id/azu_settings_share_private_holder"
+                style="@style/SettingsHolderSwitchStyle"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content">
+
+                <org.fossify.commons.views.MyMaterialSwitch
+                    android:id="@+id/azu_settings_share_private"
+                    style="@style/SettingsSwitchStyle"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="@string/azu_share_private_setting" />
+
+            </RelativeLayout>
+
             <RelativeLayout
                 android:id="@+id/settings_change_date_time_format_holder"
                 style="@style/SettingsHolderTextViewOneLinerStyle"

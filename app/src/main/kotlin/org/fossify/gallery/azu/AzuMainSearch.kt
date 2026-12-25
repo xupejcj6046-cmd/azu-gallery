@@ -54,6 +54,7 @@ class AzuMainSearch(
     private var loading = false
     private var pendingText = ""
     private var open = false
+    private var lastFoundText = ""
     private val adapter = StripAdapter()
 
     init {
@@ -72,6 +73,9 @@ class AzuMainSearch(
     }
 
     fun onClosed() {
+        // 點子 12/25 B5：搜到東西才記成「最近搜尋」（打字中途的半個字不記）
+        if (lastFoundText.isNotBlank()) rememberSearch(lastFoundText)
+        lastFoundText = ""
         open = false
         seq.incrementAndGet()
         handler.removeCallbacksAndMessages(null)
@@ -132,6 +136,7 @@ class AzuMainSearch(
             activity.runOnUiThread {
                 if (mySeq != seq.get() || !open || activity.isFinishing) return@runOnUiThread
                 adapter.submit(found.take(LIMIT), sources)
+                lastFoundText = if (found.isNotEmpty()) text else ""
                 label.text = if (found.isEmpty()) {
                     activity.getString(R.string.azu_main_search_no_files)
                 } else {
@@ -164,14 +169,29 @@ class AzuMainSearch(
             }
             activity.runOnUiThread {
                 if (activity.isFinishing) return@runOnUiThread
+                // 最近 5 次搜尋放最前面（只存在手機上），長按可以刪掉一筆
+                recentSearches().forEach { hints.addView(chip(it, recent = true)) }
                 (words + tags).forEach { hints.addView(chip(it)) }
             }
         }
     }
 
-    private fun chip(word: String): TextView {
+    private fun prefs() = activity.getSharedPreferences(PREFS, android.content.Context.MODE_PRIVATE)
+
+    private fun recentSearches(): List<String> = AzuRecentSearches.decode(prefs().getString(PREF_RECENT, null))
+
+    private fun rememberSearch(text: String) {
+        prefs().edit().putString(PREF_RECENT, AzuRecentSearches.encode(AzuRecentSearches.add(recentSearches(), text))).apply()
+    }
+
+    private fun forgetSearch(text: String) {
+        prefs().edit().putString(PREF_RECENT, AzuRecentSearches.encode(AzuRecentSearches.remove(recentSearches(), text))).apply()
+        showHints()
+    }
+
+    private fun chip(word: String, recent: Boolean = false): TextView {
         val density = activity.resources.displayMetrics.density
-        val primary = activity.getProperPrimaryColor()
+        val primary = if (recent) activity.getProperTextColor() else activity.getProperPrimaryColor()
         return TextView(activity).apply {
             text = word
             setTextColor(primary)
@@ -187,10 +207,22 @@ class AzuMainSearch(
                 marginEnd = (8 * density).toInt()
             }
             setOnClickListener { setQuery(word) }
+            if (recent) {
+                contentDescription = activity.getString(R.string.azu_recent_search_description, word)
+                setOnLongClickListener {
+                    androidx.appcompat.app.AlertDialog.Builder(activity)
+                        .setMessage(activity.getString(R.string.azu_recent_search_remove, word))
+                        .setPositiveButton(org.fossify.commons.R.string.ok) { _, _ -> forgetSearch(word) }
+                        .setNegativeButton(org.fossify.commons.R.string.cancel, null)
+                        .show()
+                    true
+                }
+            }
         }
     }
 
     private fun openFile(path: String) {
+        if (pendingText.isNotBlank()) rememberSearch(pendingText)
         Intent(activity, ViewPagerActivity::class.java).apply {
             putExtra(PATH, path)
             putExtra(SHOW_ALL, false)
@@ -260,5 +292,7 @@ class AzuMainSearch(
 
     private companion object {
         const val LIMIT = 30
+        const val PREFS = "azu_main_search"
+        const val PREF_RECENT = "recent"
     }
 }

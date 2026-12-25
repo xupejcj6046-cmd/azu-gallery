@@ -85,7 +85,7 @@ class ComicReaderActivity : SimpleActivity() {
         /** azu23：從「最近看過」長按「換封面」打開：一開就是頁面總覽，點一頁設為封面後關掉 */
         const val EXTRA_PICK_COVER = "azu_comic_pick_cover"
         private const val PREFS = "azu_comic"
-        private val IMAGE_EXTENSIONS = setOf("jpg", "jpeg", "png", "webp", "gif", "bmp", "avif", "heic", "heif")
+        private val IMAGE_EXTENSIONS = AzuBookArchive.IMAGE_EXTENSIONS
         private val STRIP_EXTENSIONS = setOf("jpg", "jpeg", "png", "webp")
         private const val TYPE_IMAGE = 0
         private const val TYPE_STRIP = 1
@@ -100,6 +100,10 @@ class ComicReaderActivity : SimpleActivity() {
 
         private fun isPage(file: File) =
             file.isFile && !file.name.startsWith('.') && file.extension.lowercase() in IMAGE_EXTENSIONS
+
+        /** 看本記過進度的鍵（「page:<資料夾或壓縮檔>」），相似照片拿來排除看過的漫畫資料夾 */
+        fun progressKeys(context: Context): Set<String> =
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).all.keys.filterTo(HashSet()) { it.startsWith("page:") }
 
         /** 資料夾改名：這個資料夾（和底下的資料夾）記的頁數、模式、方向跟著走 */
         fun moveFolderPrefs(context: Context, oldDir: String, newDir: String) {
@@ -126,11 +130,15 @@ class ComicReaderActivity : SimpleActivity() {
             if (changed) editor.apply()
         }
 
-        fun listPages(folder: String): List<File> =
-            File(folder).listFiles()
-                ?.filter { isPage(it) }
-                ?.sortedWith { a, b -> NaturalOrder.compare(a.name, b.name) }
+        /** 只看檔名（副檔名），不對每個檔案問一次檔案系統：幾千張的資料夾問 isFile 會慢（點子 12/25 A6） */
+        fun listPages(folder: String): List<File> {
+            val dir = File(folder)
+            return dir.list()
+                ?.filter { name -> !name.startsWith('.') && name.substringAfterLast('.', "").lowercase() in IMAGE_EXTENSIONS }
+                ?.sortedWith(NaturalOrder)
+                ?.map { File(dir, it) }
                 .orEmpty()
+        }
     }
 
     private val binding by viewBinding(AzuActivityComicReaderBinding::inflate)
@@ -194,21 +202,53 @@ class ComicReaderActivity : SimpleActivity() {
         val fromOutside = intent.component?.className != ComicReaderActivity::class.java.name
         val archive = if (fromOutside) null else intent.getStringExtra(EXTRA_ARCHIVE)
         val uri = intent.data
+        // 紅隊 12/25 第 5 項：從別名進來又沒帶網址的（指名元件、只帶 azu_comic_path）直接結束，不准開資料夾
+        if (fromOutside && uri == null) {
+            finish()
+            return
+        }
+        if (fromOutside && uri != null) {
+            // 別的 App 給的網址指到上鎖資料夾裡的壓縮檔（file://、相簿自己的分享網址、媒體庫網址），先問密碼
+            val candidates = listOfNotNull(AzuBookArchive.localPath(this, uri)) +
+                AzuIntentGuard.ownProviderPaths(uri.authority, uri.path, "${org.fossify.gallery.BuildConfig.APPLICATION_ID}.provider")
+            AzuIntentGuard.checkLocked(this, candidates) { ok ->
+                if (ok) openArchive(null, uri, true) else finish()
+            }
+            return
+        }
         if (archive != null || uri != null) {
             openArchive(archive, uri, fromOutside)
             return
         }
 
-        folder = intent.getStringExtra(EXTRA_PATH).orEmpty()
+        folder = if (fromOutside) "" else intent.getStringExtra(EXTRA_PATH).orEmpty()
         bookKey = folder
         bookTitle = folder.getFilenameFromPath()
-        pages = listPages(folder)
-        if (pages.isEmpty()) {
-            toast(R.string.azu_no_images_in_folder)
-            finish()
-            return
-        }
-        startReading()
+        // 點子 12/25 A6：幾千張的資料夾列檔、排序要一陣子，先顯示「正在打開」，在背景列好再開始看（原本畫面會停住）
+        binding.comicTitle.text = bookTitle
+        binding.comicBottomBar.beGone()
+        binding.comicMode.beGone()
+        binding.comicDirection.beGone()
+        binding.comicLoading.beVisible()
+        binding.comicLoading.text = getString(R.string.azu_book_opening)
+        val folderToList = folder
+        Thread {
+            val listed = listPages(folderToList)
+            runOnUiThread {
+                if (isDestroyed || isFinishing) return@runOnUiThread
+                if (listed.isEmpty()) {
+                    toast(R.string.azu_no_images_in_folder)
+                    finish()
+                    return@runOnUiThread
+                }
+                pages = listed
+                binding.comicLoading.beGone()
+                binding.comicBottomBar.beVisible()
+                binding.comicMode.beVisible()
+                binding.comicDirection.beVisible()
+                startReading()
+            }
+        }.start()
     }
 
     /** 壓縮檔：背景把裡面的圖解到暫存區，解好再開始看 */
@@ -424,6 +464,10 @@ class ComicReaderActivity : SimpleActivity() {
         return try {
             val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(file.path, opts)
+            if ((opts.outWidth <= 0 || opts.outHeight <= 0) && file.extension.equals("jxl", true)) {
+                // 系統讀不出 .jxl 的寬高，改用 JXL 解碼器讀（只讀檔頭資訊）
+                com.awxkee.jxlcoder.JxlCoder.getSize(file.readBytes())?.let { opts.outWidth = it.width; opts.outHeight = it.height }
+            }
             if (opts.outWidth <= 0 || opts.outHeight <= 0) return null
             val orientation = try {
                 ExifInterface(file.path).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
@@ -823,6 +867,12 @@ class ComicReaderActivity : SimpleActivity() {
         val code = event.keyCode
         if (volumeKeys && pages.isNotEmpty() && (code == KeyEvent.KEYCODE_VOLUME_DOWN || code == KeyEvent.KEYCODE_VOLUME_UP)) {
             if (event.action == KeyEvent.ACTION_DOWN) turnPage(forward = code == KeyEvent.KEYCODE_VOLUME_DOWN)
+            return true
+        }
+        // 點子 12/25 B4：鍵盤、藍牙翻頁器（← →、PageUp／PageDown、空白鍵），左右照「右翻左」設定
+        val forward = if (pages.isNotEmpty()) AzuPageKeys.direction(code, event.isShiftPressed, rightToLeft) else null
+        if (forward != null) {
+            if (event.action == KeyEvent.ACTION_DOWN) turnPage(forward)
             return true
         }
         return super.dispatchKeyEvent(event)

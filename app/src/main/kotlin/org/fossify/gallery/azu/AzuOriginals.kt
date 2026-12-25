@@ -59,6 +59,10 @@ object AzuOriginals {
     // 不然每畫一格都要複製一次整份紀錄、再問一次檔案系統，照片多、捲得快時會卡。
     @Volatile
     private var editedKeys: Set<String>? = null
+
+    /** 紀錄裡的路徑用字串正規化過的版本（/sdcard 換成 /storage/emulated/0、不分大小寫），大部分格子靠它就答得出來 */
+    @Volatile
+    private var quickKeys: Set<String>? = null
     private val keyCache = LruCache<String, String>(4000)
 
     private fun cachedKey(path: String): String = keyCache.get(path) ?: key(path).also { keyCache.put(path, it) }
@@ -66,6 +70,7 @@ object AzuOriginals {
     /** 紀錄有變動之後呼叫，下次再重新讀 */
     private fun changed() {
         editedKeys = null
+        quickKeys = null
     }
 
     /** 這張照片有沒有留著原圖（看圖頁選單用，一次只問一張） */
@@ -84,6 +89,11 @@ object AzuOriginals {
             addAll(copies(context).all.keys)
         }.also { editedKeys = it }
         if (keys.isEmpty()) return false
+        // 點子 12/25 A7：原本每格第一次都在畫面執行緒做 canonicalPath（問檔案系統）。
+        // 先用字串比；媒體庫給的一般路徑（/storage/… 沒有 ./、../、//）字串比不到就是沒編輯過，不用再問檔案系統
+        val quick = quickKeys ?: keys.mapTo(HashSet()) { org.fossify.commons.helpers.AzuPathKey.of(it) }.also { quickKeys = it }
+        if (org.fossify.commons.helpers.AzuPathKey.of(path) in quick) return true
+        if (AzuEditedLookup.isPlainStoragePath(path)) return false
         return cachedKey(path) in keys
     }
 

@@ -54,6 +54,10 @@ class AzuCollageActivity : SimpleActivity() {
         private const val LAYOUT_VERTICAL = 0
         private const val LAYOUT_HORIZONTAL = 1
         private const val LAYOUT_GRID = 2
+        private const val PREFS = "azu_collage"
+        private const val PREF_LAYOUT = "layout"
+        private const val PREF_SPACING = "spacing"
+        private const val PREF_BLACK = "black_background"
 
         fun start(activity: Activity, paths: List<String>) {
             activity.startActivity(Intent(activity, AzuCollageActivity::class.java).putStringArrayListExtra(EXTRA_PATHS, ArrayList(paths)))
@@ -82,16 +86,28 @@ class AzuCollageActivity : SimpleActivity() {
         }
         if (paths.size > MAX_IMAGES) paths = ArrayList(paths.take(MAX_IMAGES))
 
+        // 點子 12/25 B7：記住上次的版面、間距、背景
+        val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
+        val saved = AzuRememberedOptions.collage(prefs.getInt(PREF_LAYOUT, LAYOUT_VERTICAL), prefs.getInt(PREF_SPACING, 0), prefs.getBoolean(PREF_BLACK, false))
+        layout = saved.layout
+        spacing = saved.spacing
+        background = if (saved.blackBackground) Color.BLACK else Color.WHITE
+        fun changed() {
+            prefs.edit().putInt(PREF_LAYOUT, layout).putInt(PREF_SPACING, spacing).putBoolean(PREF_BLACK, background == Color.BLACK).apply()
+            updateUi()
+            refreshPreview()
+        }
+
         binding.collageBack.setOnClickListener { finish() }
         binding.collageSave.setOnClickListener { save() }
-        binding.collageVertical.setOnClickListener { layout = LAYOUT_VERTICAL; updateUi(); refreshPreview() }
-        binding.collageHorizontal.setOnClickListener { layout = LAYOUT_HORIZONTAL; updateUi(); refreshPreview() }
-        binding.collageGrid.setOnClickListener { layout = LAYOUT_GRID; updateUi(); refreshPreview() }
-        binding.collageSpacingNone.setOnClickListener { spacing = 0; updateUi(); refreshPreview() }
-        binding.collageSpacingThin.setOnClickListener { spacing = 1; updateUi(); refreshPreview() }
-        binding.collageSpacingThick.setOnClickListener { spacing = 2; updateUi(); refreshPreview() }
-        binding.collageBgWhite.setOnClickListener { background = Color.WHITE; updateUi(); refreshPreview() }
-        binding.collageBgBlack.setOnClickListener { background = Color.BLACK; updateUi(); refreshPreview() }
+        binding.collageVertical.setOnClickListener { layout = LAYOUT_VERTICAL; changed() }
+        binding.collageHorizontal.setOnClickListener { layout = LAYOUT_HORIZONTAL; changed() }
+        binding.collageGrid.setOnClickListener { layout = LAYOUT_GRID; changed() }
+        binding.collageSpacingNone.setOnClickListener { spacing = 0; changed() }
+        binding.collageSpacingThin.setOnClickListener { spacing = 1; changed() }
+        binding.collageSpacingThick.setOnClickListener { spacing = 2; changed() }
+        binding.collageBgWhite.setOnClickListener { background = Color.WHITE; changed() }
+        binding.collageBgBlack.setOnClickListener { background = Color.BLACK; changed() }
         updateUi()
 
         // 先讀每張圖的長寬比例（用小縮圖，會照 EXIF 轉正）

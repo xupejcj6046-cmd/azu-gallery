@@ -497,6 +497,8 @@ fun Activity.setAsIntent(path: String, applicationId: String) {
             action = Intent.ACTION_ATTACH_DATA
             setDataAndType(newUri, getUriMimeType(path, newUri))
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            // 阿梓相簿：自己的「設為桌布」畫面認得是相簿開的，不再問一次上鎖密碼（只對這個檔有效）
+            putExtra(org.fossify.commons.helpers.AzuInternalPass.EXTRA, org.fossify.commons.helpers.AzuInternalPass.issue(path))
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             val chooser = Intent.createChooser(this, getString(R.string.set_as))
 
@@ -566,6 +568,8 @@ fun Activity.openEditorIntent(path: String, forceChooser: Boolean, applicationId
             }
 
             putExtra(REAL_FILE_PATH, path)
+            // 阿梓相簿：自己開的編輯器才認 REAL_FILE_PATH（別的 App 帶進來的不認，見 AzuInternalPass）
+            putExtra(org.fossify.commons.helpers.AzuInternalPass.EXTRA, org.fossify.commons.helpers.AzuInternalPass.issue(path))
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 
             // Azu 相簿：「編輯」直接開自己的編輯器（「用其他 App 編輯」才跳選擇器）
@@ -611,6 +615,8 @@ fun Activity.openPathIntent(
             }
 
             putExtra(REAL_FILE_PATH, path)
+            // 阿梓相簿：自己的看圖頁才認 skip_authentication、REAL_FILE_PATH（只對這一個檔有效，見 AzuInternalPass）
+            putExtra(org.fossify.commons.helpers.AzuInternalPass.EXTRA, org.fossify.commons.helpers.AzuInternalPass.issue(path))
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             try {
                 val chooser = Intent.createChooser(this, getString(R.string.open_with))
@@ -1539,6 +1545,19 @@ fun Activity.handleDeletePasswordProtection(callback: () -> Unit) {
         }
     } else {
         callback()
+    }
+}
+
+/**
+ * 阿梓相簿：別的 App 帶進來的檔案路徑——路徑正規化、一路往上查，任何一層上鎖就先問那一層的密碼（紅隊 12/25 第 4 項）。
+ * 相簿自己的資料夾畫面照舊用 [handleLockedFolderOpening]（只看那一層）。
+ */
+fun Activity.azuHandleLockedFilePath(filePath: String, callback: (success: Boolean) -> Unit) {
+    val locked = org.fossify.commons.helpers.AzuLockedPath.lockedFolderFor(filePath, baseConfig.azuProtectedFolders())
+    if (locked == null) {
+        callback(true)
+    } else {
+        handleLockedFolderOpening(locked, callback)
     }
 }
 

@@ -435,6 +435,7 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
                 val item = mMedia.firstOrNull { it is Medium } as? Medium ?: return
                 putExtra(SKIP_AUTHENTICATION, shouldSkipAuthentication())
                 putExtra(PATH, item.path)
+                putExtra(org.fossify.commons.helpers.AzuInternalPass.EXTRA, org.fossify.commons.helpers.AzuInternalPass.issue(item.path)) // 阿梓相簿：證明是相簿自己開的
                 putExtra(SHOW_ALL, mShowAll)
                 putExtra(SLIDESHOW_START_ON_ENTER, true)
                 startActivity(this)
@@ -1197,6 +1198,7 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
         Intent(this, ViewPagerActivity::class.java).apply {
             putExtra(SKIP_AUTHENTICATION, shouldSkipAuthentication())
             putExtra(PATH, path)
+            putExtra(org.fossify.commons.helpers.AzuInternalPass.EXTRA, org.fossify.commons.helpers.AzuInternalPass.issue(path)) // 阿梓相簿：證明是相簿自己開的
             putExtra(SHOW_ALL, mShowAll)
             putExtra(SHOW_FAVORITES, mPath == FAVORITES)
             putExtra(SHOW_RECYCLE_BIN, mPath == RECYCLE_BIN)
@@ -1282,7 +1284,12 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
 
             movePathsInRecycleBin(filtered.map { it.path } as ArrayList<String>) {
                 if (it) {
-                    deleteFilteredFiles(filtered)
+                    deleteFilteredFiles(filtered) {
+                        // 點子 12/25 B3：丟進回收桶後幾秒內可以按「復原」
+                        runOnUiThread {
+                            org.fossify.gallery.azu.AzuUndoBin.offer(this, binding.root, filtered.map { item -> item.path }) { refreshItems() }
+                        }
+                    }
                 } else {
                     toast(org.fossify.commons.R.string.unknown_error_occurred)
                 }
@@ -1302,7 +1309,7 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
         return intent.getBooleanExtra(SKIP_AUTHENTICATION, false)
     }
 
-    private fun deleteFilteredFiles(filtered: ArrayList<FileDirItem>) {
+    private fun deleteFilteredFiles(filtered: ArrayList<FileDirItem>, onDeleted: (() -> Unit)? = null) {
         deleteFiles(filtered) {
             if (!it) {
                 toast(org.fossify.commons.R.string.unknown_error_occurred)
@@ -1324,6 +1331,8 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
                 deleteDirectoryIfEmpty()
                 deleteDBDirectory()
                 finish()
+            } else {
+                onDeleted?.invoke()
             }
         }
     }

@@ -224,6 +224,12 @@ open class BaseConfig(val context: Context) {
 
     fun getFolderProtectionType(path: String) = prefs.getInt("$PROTECTED_FOLDER_TYPE$path", PROTECTION_NONE)
 
+    /** 阿梓相簿：所有上鎖的資料夾（設定檔裡記的原本寫法），給 [AzuLockedPath] 正規化後比對 */
+    fun azuProtectedFolders(): List<String> = prefs.all.keys
+        .filter { it.startsWith(PROTECTED_FOLDER_TYPE) }
+        .map { it.removePrefix(PROTECTED_FOLDER_TYPE) }
+        .filter { isFolderProtected(it) }
+
     var lastCopyPath: String
         get() = prefs.getString(LAST_COPY_PATH, "")!!
         set(lastCopyPath) = prefs.edit().putString(LAST_COPY_PATH, lastCopyPath).apply()

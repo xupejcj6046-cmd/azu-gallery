@@ -142,6 +142,7 @@ class EditActivity : BaseCropActivity() {
     private var currCropRotateAction = CROP_ROTATE_ASPECT_RATIO
     private var currAspectRatio = ASPECT_RATIO_FREE
     private var isCropIntent = false
+    private var azuInternal = false // 阿梓相簿：相簿自己開的編輯器（見 AzuInternalPass）
     private var isEditingWithThirdParty = false
     private var azuSharedIn = false        // 從別的 App「分享」進來的照片（只能另存，不覆蓋）
     private var azuShareAfterSave = false  // 存好之後接著跳出分享選單
@@ -272,6 +273,13 @@ class EditActivity : BaseCropActivity() {
             return
         }
 
+        // 阿梓相簿（紅隊 12/25 第 3 項）：real_file_path_2（拿哪個檔當來源）只認相簿自己開的編輯器（代號見 AzuInternalPass）；
+        // 別的 App 帶進來的拿掉，只用 Intent 真正給的網址，網址指到上鎖資料夾就先問密碼
+        azuInternal = org.fossify.commons.helpers.AzuInternalPass.allows(
+            intent.getStringExtra(org.fossify.commons.helpers.AzuInternalPass.EXTRA),
+            intent.getStringExtra(REAL_FILE_PATH)
+        )
+        if (!azuInternal) intent.removeExtra(REAL_FILE_PATH)
         val extras = intent.extras
         if (extras?.containsKey(REAL_FILE_PATH) == true) {
             val realPath = intent.extras!!.getString(REAL_FILE_PATH)
@@ -290,12 +298,41 @@ class EditActivity : BaseCropActivity() {
         // 結果「儲存」其實存到 檔名_1（已經有同名檔還會直接蓋掉）、不會保留原圖、也沒有「編輯過」小筆。
         // 改成跟 Android 11 以上一樣：存回原檔（存之前會先保留原圖）。別的 App 要裁切結果的用途照舊。
         val azuOwnEdit = !isCropIntent && extras?.containsKey(REAL_FILE_PATH) == true && uri!!.scheme == "file"
+        // 阿梓相簿（紅隊 12/25 第 3 項）：別的 App 指定的輸出位置只收它自己的網址，不收 file:// 路徑、相簿自己的分享網址、
+        // 沒授權的媒體庫網址（不然等於讓它指定蓋掉手機上任何一張照片）；裁切的輸出位置不能用就不裁，直接結束
+        val requestedOutput = extras?.get(MediaStore.EXTRA_OUTPUT) as? Uri
+        val outputUsable = requestedOutput != null && (
+            azuInternal || org.fossify.gallery.azu.AzuIntentGuard.outputAllowed(
+                requestedOutput.scheme, requestedOutput.authority, packageName,
+                org.fossify.gallery.azu.AzuIntentGuard.callerGrantedWrite(intent, requestedOutput)
+            ))
+        if (requestedOutput != null && !outputUsable && isCropIntent) {
+            toast(R.string.azu_edit_output_refused)
+            finish()
+            return
+        }
         saveUri = when {
             azuOwnEdit -> uri!!
-            extras?.containsKey(MediaStore.EXTRA_OUTPUT) == true
-                    && extras.get(MediaStore.EXTRA_OUTPUT) is Uri -> extras.get(MediaStore.EXTRA_OUTPUT) as Uri
+            outputUsable -> requestedOutput!!
             else -> uri!!
         }
+
+        if (!azuInternal) {
+            val candidates = listOfNotNull(uri!!.path.takeIf { uri!!.scheme == "file" }) +
+                org.fossify.gallery.azu.AzuIntentGuard.ownProviderPaths(originalUri?.authority, originalUri?.path, "${BuildConfig.APPLICATION_ID}.provider")
+            if (candidates.isNotEmpty()) {
+                org.fossify.gallery.azu.AzuIntentGuard.checkLocked(this, candidates) { ok ->
+                    if (ok) azuInitEditorContinue() else finish()
+                }
+                return
+            }
+        }
+        azuInitEditorContinue()
+    }
+
+    /** 來源確定、上鎖檢查過之後才載入圖片 */
+    private fun azuInitEditorContinue() {
+        if (isFinishing || isDestroyed) return
         azuSourceUri = uri
         // Azu 相簿：記下原檔的修改時間，存檔後（覆蓋或另存）改回這個時間，相簿才不會把它排到「今天」
         // （別的 App 丟進來的 content:// 網址也查得到：文件提供者或媒體庫記的時間）

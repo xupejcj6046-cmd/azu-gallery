@@ -362,4 +362,15 @@
     <string name="azu_cover_pick_title">選一頁當封面</string>
     <string name="azu_recent_change_cover">換封面</string>
     <string name="azu_recent_remove">從清單移除</string>
+    <string name="azu_edit_output_refused">對方 App 指定的存檔位置不安全，相簿不會寫進去，這次沒有存</string>
+    <string name="azu_copied_to_clipboard">已複製</string>
+    <string name="azu_tidy_days_button">超過 %1$d 天</string>
+    <string name="azu_tidy_days_title">多久以前的截圖先勾起來</string>
+    <string name="azu_brn_clear">全部清空</string>
+    <string name="azu_recent_search_description">最近搜尋：%1$s</string>
+    <string name="azu_recent_search_remove">從最近搜尋拿掉「%1$s」？</string>
+    <string name="azu_moved_to_bin">已把 %1$d 個移到回收桶</string>
+    <string name="azu_undo_delete">復原</string>
+    <string name="azu_undo_delete_done">已放回原處</string>
+    <string name="azu_share_private_setting">分享時也去掉相機序號、擁有者名字（JPG、PNG、WebP）</string>
 </resources>

@@ -9,6 +9,7 @@ import androidx.core.graphics.scale
 import com.canhub.cropper.CropImageView
 import org.fossify.commons.dialogs.RadioGroupDialog
 import org.fossify.commons.extensions.checkAppSideloading
+import org.fossify.commons.extensions.getRealPathFromURI
 import org.fossify.commons.extensions.toast
 import org.fossify.commons.extensions.viewBinding
 import org.fossify.commons.helpers.NavigationIcon
@@ -57,7 +58,20 @@ class SetWallpaperActivity : BaseCropActivity() {
             return
         }
 
-        handleImage(intent)
+        // 阿梓相簿（紅隊 12/25）：別的 App 給的網址指到上鎖資料夾（file://、相簿自己的分享網址）就先問密碼
+        val data = intent.data!!
+        // 媒體庫網址（content://media/...）也查出真正的路徑一起比對
+        val realPath = try { getRealPathFromURI(data) } catch (e: Exception) { null }
+        val candidates = listOfNotNull(data.path.takeIf { data.scheme == "file" }, realPath) +
+            org.fossify.gallery.azu.AzuIntentGuard.ownProviderPaths(data.authority, data.path, "${org.fossify.gallery.BuildConfig.APPLICATION_ID}.provider")
+        val token = intent.getStringExtra(org.fossify.commons.helpers.AzuInternalPass.EXTRA)
+        if (candidates.any { org.fossify.commons.helpers.AzuInternalPass.allows(token, it) }) {
+            handleImage(intent)
+        } else {
+            org.fossify.gallery.azu.AzuIntentGuard.checkLocked(this, candidates) { ok ->
+                if (ok) handleImage(intent) else finish()
+            }
+        }
     }
 
     override fun onResume() {

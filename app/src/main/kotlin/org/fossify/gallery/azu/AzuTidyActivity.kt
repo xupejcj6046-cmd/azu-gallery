@@ -88,7 +88,8 @@ class AzuTidyActivity : SimpleActivity() {
         /** 截圖交給「截圖整理」，不放進相似照片（不同對話的截圖長得很像，容易誤判） */
         private val SCREENSHOT_WORDS = listOf("screenshot", "screen_shot", "截圖", "截屏")
 
-        private const val OLD_SCREENSHOT_DAYS = 30
+        private const val PREFS = "azu_tidy"
+        private const val PREF_SCREENSHOT_DAYS = "screenshot_days"
         private const val DAY_MS = 24L * 60 * 60 * 1000
 
         fun start(activity: Activity, mode: Int) {
@@ -106,7 +107,8 @@ class AzuTidyActivity : SimpleActivity() {
         }
     }
 
-    private class Photo(val path: String, val time: Long, val size: Long, val pixels: Long, val favorite: Boolean)
+    /** storeDated：媒體庫有拍攝時間（沒有的話 time 是修改時間，不能拿來判斷連拍） */
+    private class Photo(val path: String, val time: Long, val size: Long, val pixels: Long, val favorite: Boolean, val storeDated: Boolean = true)
 
     /** 縮圖特徵：左右相鄰比亮暗 64 位元、上下相鄰比亮暗 64 位元、平均亮度、明暗起伏 */
     private class Sig(val h: Long, val v: Long, val mean: Int, val contrast: Int) {
@@ -182,6 +184,17 @@ class AzuTidyActivity : SimpleActivity() {
         }
         top.addView(back, LinearLayout.LayoutParams(dp(56), dp(56)))
         top.addView(title, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        if (mode == MODE_SCREENSHOTS) {
+            // 點子 12/25 B6：多久以前的截圖先勾起來，可以切 7／30／90 天，記住選擇
+            val days = TextView(this).apply {
+                setTextColor(primary)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+                setPadding(dp(16), dp(16), dp(16), dp(16))
+                text = getString(R.string.azu_tidy_days_button, screenshotDays())
+                setOnClickListener { chooseScreenshotDays(this) }
+            }
+            top.addView(days, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
 
         status = TextView(this).apply {
             setTextColor(textColor)
@@ -224,6 +237,29 @@ class AzuTidyActivity : SimpleActivity() {
 
     private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
 
+    private fun screenshotDays(): Int =
+        AzuTidyRules.screenshotDays(getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt(PREF_SCREENSHOT_DAYS, AzuTidyRules.DEFAULT_SCREENSHOT_DAYS))
+
+    private fun chooseScreenshotDays(button: TextView) {
+        if (loading || deleting) return
+        val options = AzuTidyRules.SCREENSHOT_DAY_CHOICES
+        val current = options.indexOf(screenshotDays())
+        val labels = options.map { getString(R.string.azu_tidy_days_button, it) }.toTypedArray()
+        androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle(R.string.azu_tidy_days_title)
+            .setSingleChoiceItems(labels, current) { dialog, which ->
+                dialog.dismiss()
+                val days = options[which]
+                if (days == screenshotDays()) return@setSingleChoiceItems
+                getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt(PREF_SCREENSHOT_DAYS, days).apply()
+                button.text = getString(R.string.azu_tidy_days_button, days)
+                status.setText(R.string.azu_tidy_loading)
+                load()
+            }
+            .setNegativeButton(org.fossify.commons.R.string.cancel, null)
+            .show()
+    }
+
     // ===== 載入 =====
 
     private fun load() {
@@ -265,9 +301,10 @@ class AzuTidyActivity : SimpleActivity() {
                 val file = File(path)
                 if (!file.isFile) continue
                 var time = if (c.isNull(1)) 0L else c.getLong(1)
+                val storeDated = time > 0L
                 if (time <= 0L) time = c.getLong(2) * 1000L
                 val pixels = c.getLong(4) * c.getLong(5)
-                photos.add(Photo(path, time, file.length(), pixels, path.lowercase() in favorites))
+                photos.add(Photo(path, time, file.length(), pixels, path.lowercase() in favorites, storeDated))
             }
         }
         return photos
@@ -279,16 +316,32 @@ class AzuTidyActivity : SimpleActivity() {
             "$like OR $like OR $like OR $like",
             arrayOf("%screenshot%", "%screen_shot%", "%截圖%", "%截屏%"),
             Int.MAX_VALUE
-        ).sortedByDescending { it.time }
-        val limit = System.currentTimeMillis() - OLD_SCREENSHOT_DAYS * DAY_MS
+        ).filterNot { AzuTidyRules.inMangaAppFolder(it.path) }.sortedByDescending { it.time }
+        val limit = System.currentTimeMillis() - screenshotDays() * DAY_MS
         return listOf(photos.filter { it.time < limit }, photos.filter { it.time >= limit })
     }
 
     private fun findSimilar(): List<List<Photo>> {
+        // 點子 12/25 A1：漫畫 App 的資料夾（Pictures/Mihon）、看本看過的資料夾、放漫畫壓縮檔的資料夾都不拿來比
+        val readFolders = AzuTidyRules.readFolders(ComicReaderActivity.progressKeys(this))
+        val archiveFolders = HashMap<String, Boolean>()
+        val hasArchives: (String) -> Boolean = { folder ->
+            archiveFolders.getOrPut(folder) {
+                try {
+                    File(folder).listFiles { file -> AzuBookArchive.isArchive(file) }?.isNotEmpty() == true
+                } catch (e: Exception) {
+                    false
+                }
+            }
+        }
         val photos = queryPhotos(null, null, MAX_SIMILAR).filter { photo ->
             val lower = photo.path.lowercase()
-            !lower.endsWith(".gif") && !lower.endsWith(".svg") && SCREENSHOT_WORDS.none { lower.contains(it) }
+            !lower.endsWith(".gif") && !lower.endsWith(".svg") && SCREENSHOT_WORDS.none { lower.contains(it) } &&
+                !AzuTidyRules.excluded(photo.path, readFolders, hasArchives)
         }
+        // 有沒有相機寫的拍攝日期：媒體庫沒有就沒有；媒體庫有的再看 EXIF（舊手機會拿修改時間填），只對可能成組的才讀
+        val datedCache = HashMap<String, Boolean>()
+        fun dated(photo: Photo): Boolean = photo.storeDated && datedCache.getOrPut(photo.path) { hasCameraDate(photo.path) }
         val cache = HashCache(this)
         val hashes = HashMap<String, Sig>()
         photos.forEachIndexed { index, photo ->
@@ -310,14 +363,17 @@ class AzuTidyActivity : SimpleActivity() {
         fun closeGroup() {
             if (current.size < 2) return
             result.add(current)
-            if (current.last().time - current.first().time > PRESELECT_SPAN_MS) manualGroups.add(current)
+            if (!AzuTidyRules.canPreselect(current.all { dated(it) }, current.last().time - current.first().time, PRESELECT_SPAN_MS)) {
+                manualGroups.add(current)
+            }
         }
         for (photo in sorted) {
             val first = current.firstOrNull()
             val last = current.lastOrNull()
             if (first != null && last != null && abs(photo.time - last.time) <= BURST_GAP_MS &&
                 abs(photo.time - first.time) <= BURST_SPAN_MS &&
-                hashes[photo.path]!!.distance(hashes[first.path]!!) <= BURST_BITS
+                hashes[photo.path]!!.distance(hashes[first.path]!!) <= BURST_BITS &&
+                AzuTidyRules.canBurst(dated(first), dated(photo))
             ) {
                 current.add(photo)
             } else {
@@ -341,9 +397,22 @@ class AzuTidyActivity : SimpleActivity() {
                     group.add(rest[j])
                 }
             }
-            if (group.size >= 2) result.add(group)
+            if (group.size >= 2) {
+                result.add(group)
+                // 沒有拍攝日期的（下載、複製來的圖）只列出來，不先勾
+                if (!group.all { dated(it) }) manualGroups.add(group)
+            }
         }
         return result.sortedByDescending { g -> g.maxOf { it.time } }
+    }
+
+    /** EXIF 裡有相機寫的拍攝時間（DateTimeOriginal／DateTimeDigitized） */
+    private fun hasCameraDate(path: String): Boolean = try {
+        val exif = androidx.exifinterface.media.ExifInterface(path)
+        !exif.getAttribute(androidx.exifinterface.media.ExifInterface.TAG_DATETIME_ORIGINAL).isNullOrBlank() ||
+            !exif.getAttribute(androidx.exifinterface.media.ExifInterface.TAG_DATETIME_DIGITIZED).isNullOrBlank()
+    } catch (e: Exception) {
+        false
     }
 
     /**
@@ -455,12 +524,12 @@ class AzuTidyActivity : SimpleActivity() {
             groups.add(old)
             groups.add(recent)
             if (old.isNotEmpty()) {
-                rows.add(Row(getString(R.string.azu_tidy_screenshots_old, OLD_SCREENSHOT_DAYS, old.size), null, 0))
+                rows.add(Row(getString(R.string.azu_tidy_screenshots_old, screenshotDays(), old.size), null, 0))
                 // 舊截圖先勾起來（我的最愛除外）
                 old.forEach { rows.add(Row(null, it, 0)); if (preselect && !it.favorite) selected.add(it.path) }
             }
             if (recent.isNotEmpty()) {
-                rows.add(Row(getString(R.string.azu_tidy_screenshots_recent, OLD_SCREENSHOT_DAYS, recent.size), null, 1))
+                rows.add(Row(getString(R.string.azu_tidy_screenshots_recent, screenshotDays(), recent.size), null, 1))
                 recent.forEach { rows.add(Row(null, it, 1)) }
             }
             status.text = if (old.isEmpty() && recent.isEmpty()) getString(R.string.azu_tidy_screenshots_none) else getString(R.string.azu_tidy_screenshots_hint)
@@ -543,10 +612,16 @@ class AzuTidyActivity : SimpleActivity() {
     private fun finishMove(moved: List<String>, missing: Set<String>, failed: Boolean) {
         if (isDestroyed) return
         deleting = false
-        if (moved.isNotEmpty()) toast(getString(R.string.azu_tidy_moved, moved.size))
         if (missing.isNotEmpty()) toast(getString(R.string.azu_tidy_missing, missing.size))
         if (failed) toast(org.fossify.commons.R.string.unknown_error_occurred)
         removeFromList(moved.toHashSet() + missing)
+        // 點子 12/25 B3：丟完幾秒內可以按「復原」把這一批放回去（原本只跳「已移到回收桶」）
+        if (moved.isNotEmpty()) {
+            AzuUndoBin.offer(this, list, moved) {
+                status.setText(R.string.azu_tidy_loading)
+                load()
+            }
+        }
     }
 
     /** 把這些照片從清單拿掉，其他照片的勾選照舊 */

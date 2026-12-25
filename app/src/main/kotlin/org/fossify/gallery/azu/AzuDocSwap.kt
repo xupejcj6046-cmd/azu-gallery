@@ -28,7 +28,7 @@ object AzuDocSwap {
 
         companion object {
             fun forTarget(target: String, unique: String) =
-                Names(target, ".${target.take(80)}.$unique.azusave.tmp", ".${target.take(80)}.$unique.azuold.tmp")
+                Names(target, ".${AzuNames.tmpStem(target)}.$unique.azusave.tmp", ".${AzuNames.tmpStem(target)}.$unique.azuold.tmp")
 
             fun decode(s: String): Names? = s.split('\n').takeIf { it.size >= 3 }?.let { Names(it[0], it[1], it[2]) }
         }

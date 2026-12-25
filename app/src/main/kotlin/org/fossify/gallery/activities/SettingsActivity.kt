@@ -199,7 +199,23 @@ class SettingsActivity : SimpleActivity() {
         binding.azuSettingsShareLocationHolder.setOnClickListener {
             binding.azuSettingsShareLocation.toggle()
             org.fossify.gallery.azu.AzuPrefs.setStripLocationOnShare(this, binding.azuSettingsShareLocation.isChecked)
+            azuUpdateSharePrivate()
         }
+        // 點子 12/25 B1：也去掉相機序號、擁有者名字（跟上傳圖床一樣的清法，只動分享出去的複本、日期不變）
+        binding.azuSettingsSharePrivate.isChecked = org.fossify.gallery.azu.AzuPrefs.stripPrivateOnShare(this)
+        binding.azuSettingsSharePrivateHolder.setOnClickListener {
+            if (!binding.azuSettingsShareLocation.isChecked) return@setOnClickListener
+            binding.azuSettingsSharePrivate.toggle()
+            org.fossify.gallery.azu.AzuPrefs.setStripPrivateOnShare(this, binding.azuSettingsSharePrivate.isChecked)
+        }
+        azuUpdateSharePrivate()
+    }
+
+    /** 「也去掉個資」要先開「去掉位置」才有作用，關著時變淡 */
+    private fun azuUpdateSharePrivate() {
+        val on = binding.azuSettingsShareLocation.isChecked
+        binding.azuSettingsSharePrivateHolder.alpha = if (on) 1f else 0.4f
+        binding.azuSettingsSharePrivate.isEnabled = on
     }
 
     // Azu 相簿：AI 看圖搜尋（實驗功能）。這一列下面的小字顯示掃描進度，畫面開著時每秒更新

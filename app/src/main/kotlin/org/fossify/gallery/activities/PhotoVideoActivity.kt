@@ -81,6 +81,11 @@ open class PhotoVideoActivity : BaseViewerActivity(), ViewPagerFragment.Fragment
     private var mMedium: Medium? = null
     private var mIsFullScreen = false
     private var mIsFromGallery = false
+    private var azuInternal = false // 阿梓相簿：相簿自己開的（見 AzuInternalPass）
+    private var azuPassToken: String? = null
+    private var azuLockCandidates: List<String> = emptyList()
+    private var azuLockPassed = false
+    private val AZU_SAVED_LOCK_PASSED = "azu_lock_passed"
     private var mFragment: ViewPagerFragment? = null
     private var mUri: Uri? = null
     private var mOriginalBrightness: Float? = null
@@ -152,7 +157,7 @@ open class PhotoVideoActivity : BaseViewerActivity(), ViewPagerFragment.Fragment
             when (menuItem.itemId) {
                 R.id.menu_set_as -> setAs(mUri!!.toString())
                 R.id.menu_open_with -> openPath(mUri!!.toString(), true)
-                R.id.menu_share -> sharePath(mUri!!.toString())
+                R.id.menu_share -> azuShare()
                 R.id.menu_edit -> openEditor(mUri!!.toString())
                 R.id.menu_properties -> showProperties()
                 R.id.menu_show_on_map -> showFileOnMap(mUri!!.toString())
@@ -167,6 +172,7 @@ open class PhotoVideoActivity : BaseViewerActivity(), ViewPagerFragment.Fragment
     }
 
     private fun checkIntent(savedInstanceState: Bundle? = null) {
+        azuLockPassed = savedInstanceState?.getBoolean(AZU_SAVED_LOCK_PASSED, false) == true
         if (intent.data == null && intent.action == Intent.ACTION_VIEW) {
             hideKeyboard()
             startActivity(Intent(this, MainActivity::class.java))
@@ -175,6 +181,16 @@ open class PhotoVideoActivity : BaseViewerActivity(), ViewPagerFragment.Fragment
         }
 
         mUri = intent.data ?: return
+        // 阿梓相簿（紅隊 12/25 第 1 項）：skip_authentication、real_file_path_2、is_from_gallery 只認相簿自己帶的
+        // （代號綁定那個檔，見 AzuInternalPass）；別的 App 帶進來的拿掉，之後照網址本身、照上鎖規則走
+        azuPassToken = intent.getStringExtra(org.fossify.commons.helpers.AzuInternalPass.EXTRA)
+        azuInternal = org.fossify.commons.helpers.AzuInternalPass.allows(azuPassToken, intent.getStringExtra(REAL_FILE_PATH))
+        if (!azuInternal) {
+            intent.removeExtra(REAL_FILE_PATH)
+            intent.removeExtra(SKIP_AUTHENTICATION)
+            intent.removeExtra(IS_FROM_GALLERY)
+            intent.removeExtra(org.fossify.commons.helpers.AzuInternalPass.EXTRA)
+        }
         val uri = mUri.toString()
         if (uri.startsWith("content:/") && uri.contains("/storage/") && !intent.getBooleanExtra(IS_IN_RECYCLE_BIN, false)) {
             val guessedPath = uri.substring(uri.indexOf("/storage/"))
@@ -224,6 +240,8 @@ open class PhotoVideoActivity : BaseViewerActivity(), ViewPagerFragment.Fragment
             return
         } else {
             val realPath = applicationContext.getRealPathFromURI(mUri!!) ?: ""
+            azuLockCandidates = listOf(realPath).filter { it.isNotEmpty() } +
+                org.fossify.gallery.azu.AzuIntentGuard.ownProviderPaths(mUri!!.authority, mUri!!.path, "${BuildConfig.APPLICATION_ID}.provider")
             val isFileFolderHidden = (File(realPath).isHidden || File(realPath.getParentPath(), NOMEDIA).exists() || realPath.contains("/."))
             val preventShowingHiddenFile = (isRPlus() && !isExternalStorageManager()) && isFileFolderHidden
             if (!preventShowingHiddenFile) {
@@ -239,6 +257,28 @@ open class PhotoVideoActivity : BaseViewerActivity(), ViewPagerFragment.Fragment
             }
         }
 
+        // 阿梓相簿：要在這頁直接顯示網址本身時，網址指到的檔在上鎖資料夾（含上層、含相簿自己的分享網址）就先問密碼
+        if (!azuInternal && !azuLockPassed && azuLockCandidates.isNotEmpty()) {
+            val shownName = filename
+            org.fossify.gallery.azu.AzuIntentGuard.checkLocked(this, azuLockCandidates) { ok ->
+                if (ok) {
+                    azuLockPassed = true
+                    azuShowInPlace(savedInstanceState, shownName)
+                } else {
+                    finish()
+                }
+            }
+            return
+        }
+        azuShowInPlace(savedInstanceState, filename)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(AZU_SAVED_LOCK_PASSED, azuLockPassed) // 阿梓相簿：轉向後不重問密碼（別的 App 改不到這份存檔）
+    }
+
+    private fun azuShowInPlace(savedInstanceState: Bundle?, filename: String) {
         showSystemUI()
         val bundle = Bundle()
         val file = File(mUri.toString())
@@ -270,6 +310,12 @@ open class PhotoVideoActivity : BaseViewerActivity(), ViewPagerFragment.Fragment
 
         mOriginalBrightness = window.updateBrightness(config.maxBrightness, mOriginalBrightness)
         initBottomActions()
+    }
+
+    /** 點子 12/25 A2：分享時照設定去掉位置（別的 App 給的網址先抄一份再去，原檔不動） */
+    private fun azuShare() {
+        val uri = mUri ?: return
+        org.fossify.gallery.azu.AzuShareClean.prepareUri(this, uri) { sharePath(it) }
     }
 
     private fun launchGesturePlayer() {
@@ -307,13 +353,16 @@ open class PhotoVideoActivity : BaseViewerActivity(), ViewPagerFragment.Fragment
     }
 
     private fun openViewPager(path: String) {
-        if (!intent.getBooleanExtra(IS_FROM_GALLERY, false)) {
+        if (!mIsFromGallery) {
             MediaActivity.mMedia.clear()
         }
         runOnUiThread {
             hideKeyboard()
             Intent(this, ViewPagerActivity::class.java).apply {
-                putExtra(SKIP_AUTHENTICATION, intent.getBooleanExtra(SKIP_AUTHENTICATION, false))
+                // 阿梓相簿：相簿自己開的、而且是同一個檔，才把「已經過密碼」轉交給看圖頁；其他一律讓看圖頁自己查上鎖
+                val passOn = azuInternal && org.fossify.commons.helpers.AzuInternalPass.allows(azuPassToken, path)
+                putExtra(SKIP_AUTHENTICATION, passOn && intent.getBooleanExtra(SKIP_AUTHENTICATION, false))
+                if (passOn) putExtra(org.fossify.commons.helpers.AzuInternalPass.EXTRA, azuPassToken)
                 putExtra(SHOW_FAVORITES, intent.getBooleanExtra(SHOW_FAVORITES, false))
                 putExtra(IS_VIEW_INTENT, true)
                 putExtra(IS_FROM_GALLERY, mIsFromGallery)
@@ -396,7 +445,7 @@ open class PhotoVideoActivity : BaseViewerActivity(), ViewPagerFragment.Fragment
         binding.bottomActions.bottomShare.beVisibleIf(visibleBottomActions and BOTTOM_ACTION_SHARE != 0)
         binding.bottomActions.bottomShare.setOnClickListener {
             if (mUri != null && binding.bottomActions.root.alpha == 1f) {
-                sharePath(mUri!!.toString())
+                azuShare()
             }
         }
 

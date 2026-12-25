@@ -64,6 +64,7 @@ import org.fossify.commons.extensions.getProperBackgroundColor
 import org.fossify.commons.extensions.getResolution
 import org.fossify.commons.extensions.getUriMimeType
 import org.fossify.commons.extensions.handleDeletePasswordProtection
+import org.fossify.commons.extensions.azuHandleLockedFilePath
 import org.fossify.commons.extensions.handleLockedFolderOpening
 import org.fossify.commons.extensions.hasPermission
 import org.fossify.commons.extensions.hideKeyboard
@@ -195,9 +196,11 @@ class ViewPagerActivity : BaseViewerActivity(), ViewPager.OnPageChangeListener, 
     companion object {
         private const val REQUEST_VIEW_VIDEO = 1
         private const val SAVED_PATH = "current_path"
+        private const val AZU_SAVED_AUTHORIZED = "azu_authorized"
     }
 
     private var mPath = ""
+    private var azuAuthorized = false // 阿梓相簿：這個畫面已經過上鎖檢查（或是相簿自己開的）
     private var mDirectory = ""
     private var mIsFullScreen = false
     private var mPos = -1
@@ -245,6 +248,7 @@ class ViewPagerActivity : BaseViewerActivity(), ViewPager.OnPageChangeListener, 
             mMediaFiles.removeAll { org.fossify.gallery.azu.AzuLock.inLockedFolder(it.path) { p -> config.isFolderProtected(p) } }
         }
 
+        azuAuthorized = savedInstanceState?.getBoolean(AZU_SAVED_AUTHORIZED, false) == true
         requestMediaPermissions {
             initViewPager(
                 savedPath = savedInstanceState?.getString(SAVED_PATH).orEmpty()
@@ -544,6 +548,8 @@ class ViewPagerActivity : BaseViewerActivity(), ViewPager.OnPageChangeListener, 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putString(SAVED_PATH, getCurrentPath())
+        // 阿梓相簿：已經過了上鎖檢查（或是相簿自己開的），轉向、被系統收掉再回來不要重問（別的 App 改不到這份存檔）
+        outState.putBoolean(AZU_SAVED_AUTHORIZED, azuAuthorized)
     }
 
     private fun initViewPager(savedPath: String) {
@@ -577,7 +583,13 @@ class ViewPagerActivity : BaseViewerActivity(), ViewPager.OnPageChangeListener, 
             val newIntent = Intent(this, ViewPagerActivity::class.java)
             newIntent.putExtras(intent!!.extras!!)
             newIntent.putExtra(PORTRAIT_PATH, mPath)
-            newIntent.putExtra(PATH, "${mPath.getParentPath().getParentPath()}/${mPath.getFilenameFromPath()}")
+            val portraitTarget = "${mPath.getParentPath().getParentPath()}/${mPath.getFilenameFromPath()}"
+            newIntent.putExtra(PATH, portraitTarget)
+            // 阿梓相簿：代號綁的是原本的檔；自己人才換一張綁新路徑的，外面來的照樣拿不到
+            newIntent.removeExtra(org.fossify.commons.helpers.AzuInternalPass.EXTRA)
+            if (azuIsInternal()) {
+                newIntent.putExtra(org.fossify.commons.helpers.AzuInternalPass.EXTRA, org.fossify.commons.helpers.AzuInternalPass.issue(portraitTarget))
+            }
 
             startActivity(newIntent)
             finish()
@@ -591,15 +603,35 @@ class ViewPagerActivity : BaseViewerActivity(), ViewPager.OnPageChangeListener, 
 
         showSystemUI()
 
-        if (intent.getBooleanExtra(SKIP_AUTHENTICATION, false)) {
+        // 阿梓相簿（紅隊 12/25 第 1、4 項）：skip_authentication 只有相簿自己開的才算數（代號見 AzuInternalPass）；
+        // 別的 App、桌面捷徑、相簿裡沒帶代號的入口，一律照路徑查上鎖：正規化後一路往上查，任何一層上鎖都要密碼
+        if (azuAuthorized || (intent.getBooleanExtra(SKIP_AUTHENTICATION, false) && azuIsInternal())) {
+            azuAuthorized = true
             initContinue()
         } else {
-            handleLockedFolderOpening(mPath.getParentPath()) { success ->
+            azuCheckLocked(mPath) { success ->
                 if (success) {
+                    azuAuthorized = true
                     initContinue()
                 } else {
                     finish()
                 }
+            }
+        }
+    }
+
+    /** 這個 Intent 是相簿自己開的（帶了綁定這個檔的代號） */
+    private fun azuIsInternal(): Boolean =
+        org.fossify.commons.helpers.AzuInternalPass.allows(intent.getStringExtra(org.fossify.commons.helpers.AzuInternalPass.EXTRA), mPath)
+
+    /** 上鎖資料夾（含上層、含換寫法的路徑）和上鎖的回收桶都要先過密碼 */
+    private fun azuCheckLocked(path: String, callback: (Boolean) -> Unit) {
+        azuHandleLockedFilePath(path) { ok ->
+            when {
+                !ok -> callback(false)
+                path.startsWith(recycleBinPath) || org.fossify.commons.helpers.AzuPathKey.isInside(path, recycleBinPath) ||
+                    intent.getBooleanExtra(SHOW_RECYCLE_BIN, false) -> handleLockedFolderOpening(RECYCLE_BIN, callback)
+                else -> callback(true)
             }
         }
     }
@@ -1313,8 +1345,13 @@ class ViewPagerActivity : BaseViewerActivity(), ViewPager.OnPageChangeListener, 
         val clipboard = getSystemService(ClipboardManager::class.java) as ClipboardManager
 
         val imagePath = getCurrentMedium()?.path ?: return
-        val clip = ClipData.newUri(contentResolver, "Image", getFinalUriFromPath(imagePath, BuildConfig.APPLICATION_ID))
-        clipboard.setPrimaryClip(clip)
+        // 點子 12/25 A2：跟分享一樣照設定去掉位置，複製的是去好位置的複本（原檔不動）
+        org.fossify.gallery.azu.AzuShareClean.prepare(this, arrayListOf(imagePath)) { paths ->
+            val uri = getFinalUriFromPath(paths.first(), BuildConfig.APPLICATION_ID) ?: return@prepare
+            clipboard.setPrimaryClip(ClipData.newUri(contentResolver, "Image", uri))
+            // Android 13 起系統自己會跳「已複製」，舊版才自己說
+            if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.TIRAMISU) toast(org.fossify.gallery.R.string.azu_copied_to_clipboard)
+        }
     }
 
     private fun checkDeleteConfirmation() {
@@ -1395,6 +1432,11 @@ class ViewPagerActivity : BaseViewerActivity(), ViewPager.OnPageChangeListener, 
                             if (media.isEmpty()) {
                                 deleteDirectoryIfEmpty()
                                 finish()
+                            } else {
+                                // 點子 12/25 B3：丟進回收桶後幾秒內可以按「復原」
+                                runOnUiThread {
+                                    org.fossify.gallery.azu.AzuUndoBin.offer(this, binding.root, listOf(path)) { refreshViewPager() }
+                                }
                             }
                         }
                     } else {
@@ -1614,6 +1656,7 @@ class ViewPagerActivity : BaseViewerActivity(), ViewPager.OnPageChangeListener, 
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 putExtra(IS_FROM_GALLERY, true)
                 putExtra(REAL_FILE_PATH, path)
+                putExtra(org.fossify.commons.helpers.AzuInternalPass.EXTRA, org.fossify.commons.helpers.AzuInternalPass.issue(path)) // 阿梓相簿
                 putExtra(SHOW_PREV_ITEM, binding.viewPager.currentItem != 0)
                 putExtra(SHOW_NEXT_ITEM, binding.viewPager.currentItem != mMediaFiles.lastIndex)
 
