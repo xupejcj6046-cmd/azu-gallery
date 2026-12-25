@@ -162,4 +162,25 @@ class AzuBookCoversTest {
         assertTrue(AzuBookCovers.markerExpired("x.none", 0, day * 31))
         assertFalse(AzuBookCovers.markerExpired("x.jpg", 0, day * 100))
     }
+
+    @Test
+    fun beforeTheComicsScanTheSizeRuleStillApplies() {
+        // azu27 審查第 14 項：還沒掃過漫畫檔時也照 30 MB 規則清（原本完全不清，快取一直長）；這次開 App 之後用過的留著
+        val start = 1_000_000L
+        val old = (1..2000).map { AzuBookCovers.CacheEntry("old$it.jpg", 27_000, lastUsed = it.toLong()) } // 約 54 MB，上次以前的
+        val shown = (1..40).map { AzuBookCovers.CacheEntry("shown$it.jpg", 27_000, lastUsed = start + it) }
+        val keep = AzuBookCovers.keepWhenUnknown(old + shown, start)
+        assertEquals(shown.map { it.name }.toSet(), keep)
+        val trimmed = AzuBookCovers.toTrim(old + shown, limit = 30L * 1024 * 1024, keep = keep)
+        assertTrue(trimmed.isNotEmpty())
+        assertTrue(trimmed.none { it.startsWith("shown") })
+        // 清完剩下的舊封面不超過 30 MB，先清最久沒用的
+        assertTrue((old.size - trimmed.size) * 27_000L <= 30L * 1024 * 1024)
+        assertEquals("old1.jpg", trimmed.first())
+        // 原始碼：還沒掃過時不再直接 return（不清）
+        val code = listOf(File("src/main/kotlin/org/fossify/gallery/azu/AzuBookCovers.kt"), File("app/src/main/kotlin/org/fossify/gallery/azu/AzuBookCovers.kt"))
+            .first { it.isFile }.readText()
+        assertFalse(code.contains("val keep = inUse ?: return"))
+        assertTrue(code.contains("val keep = inUse ?: keepWhenUnknown(entries, sessionStart)"))
+    }
 }

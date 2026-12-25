@@ -337,11 +337,11 @@ class DirectoryAdapter(
 
     override fun getIsItemSelectable(position: Int) = azuDirAt(position) != null
 
-    override fun getItemSelectionKey(position: Int) = azuDirAt(position)?.path?.hashCode()
+    override fun getItemSelectionKey(position: Int) = azuDirAt(position)?.path?.let { pathKey(it) }
 
     override fun getItemKeyPosition(key: Int): Int {
-        val rows = azuRows ?: return dirs.indexOfFirst { it.path.hashCode() == key }
-        return rows.indexOfFirst { it is Directory && it.path.hashCode() == key }
+        val rows = azuRows ?: return dirs.indexOfFirst { pathKey(it.path) == key }
+        return rows.indexOfFirst { it is Directory && pathKey(it.path) == key }
     }
 
     override fun onActionModeCreated() {}
@@ -386,7 +386,7 @@ class DirectoryAdapter(
 
     private fun moveSelectedItemsToTop() {
         selectedKeys.toMutableList().reversed().forEach { key ->
-            val position = dirs.indexOfFirst { it.path.hashCode() == key }
+            val position = dirs.indexOfFirst { pathKey(it.path) == key }
             val tempItem = dirs[position]
             dirs.removeAt(position)
             dirs.add(0, tempItem)
@@ -398,7 +398,7 @@ class DirectoryAdapter(
 
     private fun moveSelectedItemsToBottom() {
         selectedKeys.forEach { key ->
-            val position = dirs.indexOfFirst { it.path.hashCode() == key }
+            val position = dirs.indexOfFirst { pathKey(it.path) == key }
             val tempItem = dirs[position]
             dirs.removeAt(position)
             dirs.add(dirs.size, tempItem)
@@ -740,11 +740,10 @@ class DirectoryAdapter(
         }
 
         val fileDirItems = paths.map { FileDirItem(it, it.getFilenameFromPath()) } as ArrayList<FileDirItem>
-        activity.tryCopyMoveFilesTo(fileDirItems, isCopyOperation) {
-            val destinationPath = it
-            val newPaths = fileDirItems.map { "$destinationPath/${it.name}" }.toMutableList() as ArrayList<String>
-            // Azu 相簿（12/25）：不再跑 fixDateTaken；拍攝時間由 rescanPaths 放回來源原本的值，App 自己記的也抄過去
-            org.fossify.gallery.azu.AzuDateTakenKeep.afterCopyMove(activity, newPaths)
+        activity.tryCopyMoveFilesTo(fileDirItems, isCopyOperation) { _, results ->
+            // Azu 相簿（12/25）：不再跑 fixDateTaken；拍攝時間由 rescanPaths 放回來源原本的值。
+            // 用實際的目的路徑（保留兩者改過名的）：App 日期表、收藏、標籤跟著走（原本搬移時收藏沒跟著搬）
+            org.fossify.gallery.azu.AzuDateTakenKeep.afterCopyMove(activity, results, isCopyOperation)
 
             config.tempFolderPath = ""
             listener?.refreshItems()
@@ -945,7 +944,7 @@ class DirectoryAdapter(
 
     private fun getFirstSelectedItemPath() = getFirstSelectedItem()?.path
 
-    private fun getItemWithKey(key: Int): Directory? = dirs.firstOrNull { it.path.hashCode() == key }
+    private fun getItemWithKey(key: Int): Directory? = dirs.firstOrNull { pathKey(it.path) == key }
 
     private fun fillLockedFolders() {
         lockedFolderPaths.clear()
@@ -986,7 +985,7 @@ class DirectoryAdapter(
     }
 
     private fun setupView(view: View, directory: Directory, holder: ViewHolder) {
-        val isSelected = selectedKeys.contains(directory.path.hashCode())
+        val isSelected = selectedKeys.contains(pathKey(directory.path))
         bindItem(view).apply {
             dirPath?.text = "${directory.path.substringBeforeLast("/")}/"
             val thumbnailType = when {

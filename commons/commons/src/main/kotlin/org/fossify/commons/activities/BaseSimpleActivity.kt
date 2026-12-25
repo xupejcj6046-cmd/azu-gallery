@@ -52,7 +52,6 @@ import org.fossify.commons.extensions.applyColorFilter
 import org.fossify.commons.extensions.applyFontToTextView
 import org.fossify.commons.extensions.baseConfig
 import org.fossify.commons.extensions.buildDocumentUriSdk30
-import org.fossify.commons.extensions.rescanPaths
 import org.fossify.commons.extensions.canManageMedia
 import org.fossify.commons.extensions.createAndroidDataOrObbPath
 import org.fossify.commons.extensions.createAndroidDataOrObbUri
@@ -140,6 +139,10 @@ import java.util.regex.Pattern
 
 abstract class BaseSimpleActivity : EdgeToEdgeActivity() {
     var copyMoveCallback: ((destinationPath: String) -> Unit)? = null
+
+    /** Azu 相簿（12/25）：這次複製／搬移真的搬過去的「來源 → 實際目的路徑」，只在 [copyMoveCallback] 執行時有值 */
+    var copyMoveResults: List<kotlin.Pair<String, String>> = emptyList()
+        private set
     var actionOnPermission: ((granted: Boolean) -> Unit)? = null
     var isAskingPermissions = false
     var useDynamicTheme = true
@@ -987,8 +990,8 @@ abstract class BaseSimpleActivity : EdgeToEdgeActivity() {
                                     val updatedPaths = ArrayList<String>(fileDirItems.size)
                                     val destinationFolder = File(destination)
                                     // Azu 相簿（12/25）：搬之前記下媒體庫的拍攝時間，新路徑掃描完放回同一個值（舊路徑那筆馬上會被刪掉）
-                                    val takenBefore = org.fossify.commons.helpers.AzuTakenKeep.query(applicationContext, fileDirItems.map { it.path })
-                                    val renamedPaths = ArrayList<String>()
+                                    val takenBefore = org.fossify.commons.helpers.AzuTakenKeep.queryRows(applicationContext, fileDirItems.map { it.path })
+                                    val moved = ArrayList<kotlin.Pair<String, String>>()
                                     for (oldFileDirItem in fileDirItems) {
                                         var newFile = File(destinationFolder, oldFileDirItem.name)
                                         if (newFile.exists()) {
@@ -1004,29 +1007,33 @@ abstract class BaseSimpleActivity : EdgeToEdgeActivity() {
                                             if (!baseConfig.keepLastModified) {
                                                 newFile.setLastModified(System.currentTimeMillis())
                                             }
-                                            org.fossify.commons.helpers.AzuTakenKeep.remember(newFile.absolutePath, takenBefore[oldFileDirItem.path], source = oldFileDirItem.path)
+                                            // 搬成功才登記（綁這次操作和新檔的身分）
+                                            org.fossify.commons.helpers.AzuTakenKeep.keepCommitted(
+                                                newFile.absolutePath, takenBefore.taken(oldFileDirItem.path), source = oldFileDirItem.path
+                                            )
                                             updatedPaths.add(newFile.absolutePath)
-                                            // 「保留兩者」改了名字的：呼叫的地方只會掃「目的資料夾/原檔名」，這裡自己掃
-                                            if (newFile.name != oldFileDirItem.name) renamedPaths.add(newFile.absolutePath)
+                                            // 「保留兩者」改了名字的也照實際路徑交回去，呼叫的地方用這份掃描、搬日期和收藏
+                                            moved.add(oldFileDirItem.path to newFile.absolutePath)
                                             deleteFromMediaStore(oldFileDirItem.path)
                                         }
                                     }
-                                    if (renamedPaths.isNotEmpty()) rescanPaths(renamedPaths)
 
                                     runOnUiThread {
                                         if (updatedPaths.isEmpty()) {
-                                            copyMoveListener.copySucceeded(
+                                            copyMoveListener.copySucceededWithResults(
                                                 copyOnly = false,
                                                 copiedAll = fileCountToCopy == 0,
                                                 destinationPath = destination,
-                                                wasCopyingOneFileOnly = false
+                                                wasCopyingOneFileOnly = false,
+                                                results = moved,
                                             )
                                         } else {
-                                            copyMoveListener.copySucceeded(
+                                            copyMoveListener.copySucceededWithResults(
                                                 copyOnly = false,
                                                 copiedAll = fileCountToCopy <= updatedPaths.size,
                                                 destinationPath = destination,
-                                                wasCopyingOneFileOnly = updatedPaths.size == 1
+                                                wasCopyingOneFileOnly = updatedPaths.size == 1,
+                                                results = moved,
                                             )
                                         }
                                     }
@@ -1226,6 +1233,17 @@ abstract class BaseSimpleActivity : EdgeToEdgeActivity() {
     }
 
     val copyMoveListener = object : CopyMoveListener {
+        override fun copySucceededWithResults(
+            copyOnly: Boolean, copiedAll: Boolean, destinationPath: String, wasCopyingOneFileOnly: Boolean, results: List<kotlin.Pair<String, String>>
+        ) {
+            copyMoveResults = results
+            try {
+                copySucceeded(copyOnly, copiedAll, destinationPath, wasCopyingOneFileOnly)
+            } finally {
+                copyMoveResults = emptyList()
+            }
+        }
+
         override fun copySucceeded(
             copyOnly: Boolean,
             copiedAll: Boolean,

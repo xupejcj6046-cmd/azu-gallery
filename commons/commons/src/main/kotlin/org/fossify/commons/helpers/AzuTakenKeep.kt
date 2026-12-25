@@ -1,157 +1,338 @@
 package org.fossify.commons.helpers
 
+import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import android.provider.MediaStore
+import android.util.Log
+import java.io.File
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Azu 相簿（12/25）：任何會讓系統重新掃描照片的動作（複製、搬移、改名、旋轉、調整尺寸、從回收桶還原、
- * 復原成原始照片…），掃描完都把媒體庫的拍攝時間（datetaken）放回動作前的值。
+ * 復原成原始照片、編輯器存檔…），掃描完都把媒體庫的拍攝時間（datetaken）放回動作前的值。
  *
  * 原因：EXIF 拍攝時間沒寫時區時，Android 9 的系統掃描會照「檔案修改時間跟拍攝時間差多少」決定當 UTC 還是當地時間算，
- * 原本 Fossify 掃描完再跑 fixDateTaken 照手機時區重算，Fire 平板上照片的拍攝時間就少了 8 小時。
- * 規則：
- * - 動作前記下媒體庫原本的值（[remember]，或 [Context.rescanPaths] 掃描前自動查一次）；
- *   用 [remember] 記的優先（Android 11 以上寫檔當下系統就自己掃描過了，掃描前再查已經不是原本的值）。
- * - 掃描完，原本有值、而且跟掃描後不一樣才寫回去；原本沒有值（null）就不寫，讓系統照 EXIF 決定。
- * - 複製、搬移到新路徑：新路徑記的是來源原本的值（[remember] 的 source）。
- * - 記的值第一次用掉後再留 1 分鐘（[usable]）：同一個檔常被掃兩次（CopyMoveTask 自己掃一次、相簿複製完又掃一次），
- *   第二次掃描前查到的可能是第一次掃描剛算出、還沒放回去的值，要照記的值放回才不會錯。
- * - 使用者手動「修正拍攝日期」會先 [forget]，免得之後的掃描把修好的值又放回舊的。
- * 寫成不碰 Android 的函式（[toRestore]、[pick]、[expired]）的部分有單元測試（AzuTakenKeepTest）。
+ * Android 10 以上推不出時區就給 NULL；原本 Fossify 掃描完再跑 fixDateTaken 照手機時區重算，Fire 平板上就少了 8 小時。
+ *
+ * 規則（azu27 審查後，第三版）：
+ * - 記的值綁「當次操作＋實際檔案」：動作前 [keep] 記下（[newOp] 拿操作編號），動作真的寫完才 [commit]，
+ *   commit 時記下檔案身分（[FileId]：裝置＋inode＋大小）。沒 commit 的（失敗、取消）永遠不用。
+ *   之後掃描時檔案身分變了（刪掉 A 再放 B 到同一個路徑）立刻作廢；拿不到身分時只在 commit 後 1 分鐘內有效。
+ *   第一次用掉後再留 1 分鐘，給同一次操作的第二次掃描（CopyMoveTask 一次、相簿複製完又一次）。
+ * - 值分五種（[Taken]）：查詢失敗、媒體庫沒有這一筆、有這一筆但是空的、0（壞資料）、有效值。
+ *   原本有效值 → 放回；原本空的 → 掃描後被系統補值就寫回空的；查詢失敗、沒有這一筆、0 → 不知道原本是什麼，不動（[decide]）。
+ * - 寫回用那一筆的 item URI、檢查更新筆數、讀回確認 _ID 和值，失敗記 log（[write]）；3 秒後再檢查一次，
+ *   被晚到的掃描蓋掉就補寫（[RECHECK_MS]）。絕不用「刪掉再新增」補救。
+ * - 沒有記錄的一般重新掃描：用掃描前查到的值，但只在媒體庫那筆的大小跟檔案一樣（那筆描述的就是這個檔）時才用。
+ * - 使用者手動「修正拍攝日期」先 [forget]，之後的掃描、延遲檢查都不會把修好的值改回去。
+ * 寫成不碰 Android 的函式（[decide]、[usable]、[trustSnapshot]、[Taken.of]）有單元測試（AzuTakenKeepTest）。
  */
 object AzuTakenKeep {
+    private const val TAG = "AzuTakenKeep"
     private const val KEEP_MS = 10 * 60 * 1000L
+    private const val GRACE_MS = 60 * 1000L
+    private const val NO_ID_MS = 60 * 1000L
     private const val MAX_ENTRIES = 5000
     private const val CHUNK = 400
-    private const val GRACE_MS = 60 * 1000L
+    const val RECHECK_MS = 3000L
 
-    private class Before(val taken: Long?, val source: String?, val at: Long, val usedAt: Long? = null)
+    /** 媒體庫裡一張照片的拍攝時間 */
+    sealed class Taken {
+        /** 查詢失敗：不知道（不能當成「原本沒有」） */
+        object Failed : Taken() { override fun toString() = "查詢失敗" }
+        /** 媒體庫沒有這一筆 */
+        object Absent : Taken() { override fun toString() = "沒有這一筆" }
+        /** 有這一筆，拍攝時間是空的（NULL） */
+        object Null : Taken() { override fun toString() = "NULL" }
+        /** 0 或負數（1970 年，壞資料） */
+        object Zero : Taken() { override fun toString() = "0" }
+        data class Value(val millis: Long) : Taken() { override fun toString() = millis.toString() }
 
-    private val lock = Any()
-    private val before = LinkedHashMap<String, Before>()
-    private val sources = LinkedHashMap<String, Before>()
-
-    /** 掃描後要寫回的值：原本有值、而且跟掃描後不一樣才寫；不用寫回傳 null */
-    fun toRestore(before: Long?, afterRescan: Long?): Long? =
-        if (before != null && before > 0L && before != afterRescan) before else null
-
-    /**
-     * 要以哪個值當「原本的」：動作前用 [remember] 記過的優先（就算記的是 null＝原本沒有值，也照它不寫），
-     * 沒記過才用掃描前查到的（[snapshotHas]：掃描前媒體庫有沒有這一筆）。
-     */
-    fun pick(hasRemembered: Boolean, remembered: Long?, snapshotHas: Boolean, snapshot: Long?): Long? = when {
-        hasRemembered -> remembered
-        snapshotHas -> snapshot
-        else -> null
+        companion object {
+            fun of(isNull: Boolean, value: Long): Taken = when {
+                isNull -> Null
+                value > 0L -> Value(value)
+                else -> Zero
+            }
+        }
     }
 
-    fun expired(at: Long, now: Long) = now - at > KEEP_MS || now < at
+    sealed class Action {
+        object None : Action() { override fun toString() = "不用寫" }
+        object WriteNull : Action() { override fun toString() = "寫回 NULL" }
+        data class Write(val millis: Long) : Action()
+    }
 
-    /** 記的值還能不能用：記下後 10 分鐘內，而且第一次用掉（[usedAt]）後 1 分鐘內 */
-    fun usable(at: Long, usedAt: Long?, now: Long): Boolean =
-        !expired(at, now) && (usedAt == null || (now >= usedAt && now - usedAt <= GRACE_MS))
+    /** 動作前是 [before]、掃描後是 [after]，要怎麼寫回 */
+    fun decide(before: Taken, after: Taken): Action = when {
+        after is Taken.Failed || after is Taken.Absent -> Action.None // 掃描後還查不到：不動，記的值留給下一次
+        before is Taken.Value -> if (after == before) Action.None else Action.Write(before.millis)
+        before is Taken.Null -> if (after is Taken.Null) Action.None else Action.WriteNull
+        else -> Action.None // 查詢失敗、沒有這一筆、0：不知道原本是什麼
+    }
 
-    /** 不要再放回這些路徑記的值（使用者手動修正拍攝日期前呼叫） */
+    /** 檔案身分：同一個路徑換了別的檔（刪掉再放、換上別張）就不一樣 */
+    data class FileId(val dev: Long, val ino: Long, val size: Long)
+
+    fun fileId(path: String): FileId? = try {
+        val st = android.system.Os.stat(path)
+        FileId(st.st_dev, st.st_ino, st.st_size)
+    } catch (e: Throwable) {
+        null
+    }
+
+    /**
+     * 記的值現在能不能用：有 commit、記下後 10 分鐘內、第一次用掉（[usedAt]）後 1 分鐘內，
+     * 而且檔案還是 commit 時那一個（拿不到身分的只在 commit 後 1 分鐘內）。
+     */
+    fun usable(at: Long, committedAt: Long?, savedId: FileId?, currentId: FileId?, usedAt: Long?, now: Long): Boolean {
+        if (committedAt == null) return false
+        if (now < at || now - at > KEEP_MS) return false
+        if (usedAt != null && (now < usedAt || now - usedAt > GRACE_MS)) return false
+        return if (savedId != null) savedId == currentId else now >= committedAt && now - committedAt <= NO_ID_MS
+    }
+
+    /** 沒有記錄的掃描能不能信掃描前查到的值：那一筆的大小要跟檔案一樣（不然那筆描述的是換上之前的舊檔） */
+    fun trustSnapshot(rowSize: Long?, fileSize: Long?): Boolean =
+        rowSize != null && fileSize != null && rowSize > 0L && rowSize == fileSize
+
+    private class Entry(
+        val op: Long, val taken: Taken, val source: String?, val at: Long,
+        val committedAt: Long? = null, val id: FileId? = null, val usedAt: Long? = null,
+    )
+
+    private val lock = Any()
+    private val entries = LinkedHashMap<String, Entry>()
+    private val ops = AtomicLong(0)
+    private val generations = HashMap<String, Long>()
+
+    fun newOp(): Long = ops.incrementAndGet()
+
+    /** 動作前記下 [path] 原本的拍攝時間（[source] 是複製、搬移、另存的來源）；動作寫完要 [commit] 才會用 */
+    fun keep(path: String, taken: Taken, op: Long, source: String? = null, now: Long = System.currentTimeMillis()) {
+        synchronized(lock) {
+            entries.remove(path)
+            entries[path] = Entry(op, taken, source, now)
+            bump(path)
+            trim(now)
+        }
+    }
+
+    /** 動作真的寫完了：記下檔案現在的身分。不是同一次操作記的不算 */
+    fun commit(path: String, op: Long, id: FileId? = fileId(path), now: Long = System.currentTimeMillis()): Boolean = synchronized(lock) {
+        val e = entries[path] ?: return@synchronized false
+        if (e.op != op) return@synchronized false
+        entries[path] = Entry(e.op, e.taken, e.source, e.at, now, id)
+        true
+    }
+
+    /** 動作已經做完才查到原本的值（複製、搬移、改名、還原）：記下並馬上 commit */
+    fun keepCommitted(path: String, taken: Taken, source: String? = null, op: Long = newOp(), id: FileId? = fileId(path), now: Long = System.currentTimeMillis()) {
+        keep(path, taken, op, source, now)
+        commit(path, op, id, now)
+    }
+
+    /** 不要再放回這些路徑記的值（使用者手動修正拍攝日期、動作失敗） */
     fun forget(paths: Collection<String>) {
         synchronized(lock) {
             paths.forEach {
-                before.remove(it)
-                sources.remove(it)
+                entries.remove(it)
+                bump(it)
             }
         }
     }
 
-    /** 動作前記下 [path] 原本的拍攝時間（[taken] null＝媒體庫原本沒有值）；[source] 是複製、搬移的來源 */
-    fun remember(path: String, taken: Long?, source: String? = null, now: Long = System.currentTimeMillis()) {
-        synchronized(lock) {
-            val entry = Before(taken, source, now)
-            before.remove(path)
-            before[path] = entry
-            if (source != null) {
-                sources.remove(path)
-                sources[path] = entry
-            }
-            trim(before, now)
-            trim(sources, now)
-        }
+    /** 複製、搬移出來的檔的來源（App 自己的日期表要跟著抄）；檔案換過就查不到 */
+    fun sourceOf(path: String, now: Long = System.currentTimeMillis(), currentId: FileId? = fileId(path)): String? = synchronized(lock) {
+        val e = entries[path] ?: return@synchronized null
+        if (!usable(e.at, e.committedAt, e.id, currentId, e.usedAt, now)) null else e.source
     }
 
-    /** 查 [from]（沒給就是 [path] 自己）現在媒體庫的值，記成 [path] 原本的值 */
-    fun rememberNow(context: Context, path: String, from: String = path) {
-        val found = query(context, listOf(from))
-        remember(path, found[from], source = if (from == path) null else from)
+    private fun bump(path: String) {
+        generations[path] = (generations[path] ?: 0L) + 1L
     }
 
-    /** 複製、搬移出來的檔案的來源路徑（App 自己的日期表要跟著抄），10 分鐘內有效 */
-    fun sourceOf(path: String, now: Long = System.currentTimeMillis()): String? = synchronized(lock) {
-        sources[path]?.takeIf { !expired(it.at, now) }?.source
-    }
+    private fun generation(path: String): Long = synchronized(lock) { generations[path] ?: 0L }
 
-    private fun takeRemembered(path: String, consume: Boolean, now: Long): Before? = synchronized(lock) {
-        val entry = before[path] ?: return@synchronized null
-        if (!usable(entry.at, entry.usedAt, now)) {
-            before.remove(path)
+    private fun take(path: String, consume: Boolean, now: Long, currentId: FileId?): Entry? = synchronized(lock) {
+        val e = entries[path] ?: return@synchronized null
+        if (!usable(e.at, e.committedAt, e.id, currentId, e.usedAt, now)) {
+            // 沒 commit 的（動作還在做）留著；其他（過期、檔案換了）作廢
+            if (e.committedAt != null || now - e.at > KEEP_MS || now < e.at) entries.remove(path)
             return@synchronized null
         }
-        // 用掉不馬上刪：再留 1 分鐘給同一個檔的第二次掃描（見類別說明）
-        if (consume && entry.usedAt == null) before[path] = Before(entry.taken, entry.source, entry.at, now)
-        entry
+        if (consume && e.usedAt == null) entries[path] = Entry(e.op, e.taken, e.source, e.at, e.committedAt, e.id, now)
+        e
     }
 
-    private fun trim(map: LinkedHashMap<String, Before>, now: Long) {
-        val it = map.entries.iterator()
+    private fun trim(now: Long) {
+        val it = entries.entries.iterator()
         while (it.hasNext()) {
             val e = it.next()
-            if (map.size > MAX_ENTRIES || expired(e.value.at, now)) it.remove() else break
+            if (entries.size > MAX_ENTRIES || now - e.value.at > KEEP_MS || now < e.value.at) it.remove() else break
+        }
+        if (generations.size > MAX_ENTRIES * 2) generations.clear()
+    }
+
+    /** 媒體庫的一筆 */
+    data class Row(val id: Long, val taken: Taken, val size: Long, val mediaType: Int)
+
+    /** 查詢結果：[rows] 有這一筆的，[failed] 查詢出錯的路徑 */
+    class Rows(val rows: Map<String, Row>, val failed: Set<String>) {
+        fun taken(path: String): Taken = when {
+            path in failed -> Taken.Failed
+            else -> rows[path]?.taken ?: Taken.Absent
         }
     }
 
-    /** 媒體庫裡這些路徑的拍攝時間：有這一筆就有 key（值 null＝沒有拍攝時間）；查不到的路徑不在結果裡 */
-    fun query(context: Context, paths: Collection<String>): Map<String, Long?> {
-        val result = HashMap<String, Long?>()
-        if (paths.isEmpty()) return result
+    fun queryRows(context: Context, paths: Collection<String>): Rows {
+        val rows = HashMap<String, Row>()
+        val failed = HashSet<String>()
+        if (paths.isEmpty()) return Rows(rows, failed)
         val uri = MediaStore.Files.getContentUri("external")
-        val projection = arrayOf(MediaStore.MediaColumns.DATA, MediaStore.Images.ImageColumns.DATE_TAKEN)
+        val projection = arrayOf(
+            MediaStore.Files.FileColumns._ID, MediaStore.MediaColumns.DATA, MediaStore.Images.ImageColumns.DATE_TAKEN,
+            MediaStore.MediaColumns.SIZE, MediaStore.Files.FileColumns.MEDIA_TYPE,
+        )
         paths.distinct().chunked(CHUNK).forEach { chunk ->
             try {
                 val where = "${MediaStore.MediaColumns.DATA} IN (${chunk.joinToString(",") { "?" }})"
-                context.contentResolver.query(uri, projection, where, chunk.toTypedArray(), null)?.use { c ->
+                val cursor = context.contentResolver.query(uri, projection, where, chunk.toTypedArray(), null)
+                if (cursor == null) failed.addAll(chunk) else cursor.use { c ->
                     while (c.moveToNext()) {
-                        val path = c.getString(0) ?: continue
-                        result[path] = if (c.isNull(1)) null else c.getLong(1)
+                        val path = c.getString(1) ?: continue
+                        rows[path] = Row(c.getLong(0), Taken.of(c.isNull(2), c.getLong(2)), c.getLong(3), c.getInt(4))
                     }
                 }
-            } catch (ignored: Exception) {
+            } catch (e: Exception) {
+                Log.w(TAG, "查詢媒體庫失敗（${chunk.size} 個路徑）", e)
+                failed.addAll(chunk)
             }
+        }
+        return Rows(rows, failed)
+    }
+
+    /** 查一個路徑現在的值（要在背景執行緒） */
+    fun before(context: Context, path: String): Taken = queryRows(context, listOf(path)).taken(path)
+
+    /** 動作前呼叫（背景執行緒）：記 [path] 原本的值，從 [from] 查（另存、縮小成別的檔時是原圖），回傳操作編號，寫完要 [commit] */
+    fun start(context: Context, path: String, from: String = path): Long {
+        val op = newOp()
+        keep(path, before(context, from), op, source = if (from == path) null else from)
+        return op
+    }
+
+    private fun itemUri(row: Row) = when (row.mediaType) {
+        MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE -> ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, row.id)
+        MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO -> ContentUris.withAppendedId(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, row.id)
+        else -> ContentUris.withAppendedId(MediaStore.Files.getContentUri("external"), row.id)
+    }
+
+    /** 寫回並讀回確認（背景執行緒）；成功回傳 true，失敗記 log */
+    fun write(context: Context, path: String, action: Action): Boolean {
+        if (action is Action.None) return true
+        val row = queryRows(context, listOf(path)).rows[path]
+        if (row == null) {
+            Log.w(TAG, "寫回失敗：媒體庫找不到 $path（$action）")
+            return false
+        }
+        val values = ContentValues().apply {
+            if (action is Action.Write) put(MediaStore.Images.ImageColumns.DATE_TAKEN, action.millis)
+            else putNull(MediaStore.Images.ImageColumns.DATE_TAKEN)
+        }
+        val count = try {
+            context.contentResolver.update(itemUri(row), values, null, null)
+        } catch (e: Exception) {
+            Log.w(TAG, "寫回失敗：$path（$action，_ID ${row.id}）", e)
+            return false
+        }
+        if (count != 1) {
+            if (count == 0 && platformRefusesWrites()) {
+                // 12/25 realme（Android 16）實測：MediaProvider 記「Ignoring mutation of datetaken from 套件名」，更新 0 筆。
+                // Android 11 以上一般 App 改不了媒體庫的拍攝時間，只能記下來（不刪掉再新增）
+                Log.w(TAG, "寫回失敗：Android ${android.os.Build.VERSION.SDK_INT} 系統不讓 App 改媒體庫的拍攝時間，$path 維持系統掃描的值（想要 $action，_ID ${row.id}）")
+            } else {
+                Log.w(TAG, "寫回失敗：$path 更新了 $count 筆（$action，_ID ${row.id}）")
+            }
+            return false
+        }
+        val wanted = if (action is Action.Write) Taken.Value(action.millis) else Taken.Null
+        val back = queryRows(context, listOf(path)).rows[path]
+        val ok = back != null && back.id == row.id && back.taken == wanted
+        if (ok) Log.i(TAG, "寫回成功：$path → $wanted（_ID ${row.id}）")
+        else Log.w(TAG, "寫回後讀回不符：$path 想要 $wanted，讀到 ${back?.taken}（_ID ${row.id} → ${back?.id}）")
+        return ok
+    }
+
+    /** Android 11 以上 MediaProvider 不讓一般 App 改 datetaken（更新會被忽略、回傳 0 筆） */
+    fun platformRefusesWrites(sdk: Int = android.os.Build.VERSION.SDK_INT): Boolean = sdk >= 30
+
+    /** 讀回確認現在的值已經是 [expected]（或不用動）：回收桶還原後要確認了才刪記錄 */
+    fun settled(context: Context, path: String, expected: Taken): Boolean {
+        val now = before(context, path)
+        return now !is Taken.Failed && now !is Taken.Absent && decide(expected, now) is Action.None
+    }
+
+    /** 掃描前查到的值：[rows] 媒體庫的，[sizes] 那時候檔案的大小 */
+    class Snapshot(val rows: Rows, val sizes: Map<String, Long>) {
+        fun taken(path: String): Taken {
+            val t = rows.taken(path)
+            if (t is Taken.Failed || t is Taken.Absent) return t
+            return if (trustSnapshot(rows.rows[path]?.size, sizes[path])) t else Taken.Failed
+        }
+    }
+
+    /** [Context.rescanPaths] 掃描前呼叫（背景執行緒） */
+    fun beforeScan(context: Context, paths: List<String>): Snapshot = try {
+        Snapshot(queryRows(context, paths), paths.associateWith { File(it).let { f -> if (f.isFile) f.length() else -1L } })
+    } catch (e: Exception) {
+        Snapshot(Rows(emptyMap(), paths.toSet()), emptyMap())
+    }
+
+    /** 掃描完呼叫：把拍攝時間放回原本的值（見 [decide]），回傳每個有寫的路徑成功沒有 */
+    fun afterScan(context: Context, paths: List<String>, snapshot: Snapshot): Map<String, Boolean> {
+        val result = HashMap<String, Boolean>()
+        try {
+            val now = System.currentTimeMillis()
+            val after = queryRows(context, paths)
+            for (path in paths.distinct()) {
+                if (File(path).isDirectory) continue
+                val afterTaken = after.taken(path)
+                if (afterTaken is Taken.Failed || afterTaken is Taken.Absent) continue // 記的值留著給下一次掃描
+                val id = fileId(path)
+                val entry = take(path, consume = true, now = now, currentId = id)
+                val wanted = entry?.taken ?: snapshot.taken(path)
+                val action = decide(wanted, afterTaken)
+                if (action is Action.None) continue
+                val ok = write(context, path, action)
+                result[path] = ok
+                // 寫成功的才要防晚到的掃描蓋掉；系統不讓寫的（Android 11 以上）再試也一樣
+                if (ok || !platformRefusesWrites()) scheduleRecheck(context, path, wanted, id, entry != null)
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "掃描後寫回出錯", e)
         }
         return result
     }
 
-    /** [Context.rescanPaths] 掃描前呼叫 */
-    fun beforeScan(context: Context, paths: List<String>): Map<String, Long?> = try {
-        query(context, paths)
-    } catch (e: Exception) {
-        emptyMap()
-    }
-
-    /** 掃描完呼叫：把拍攝時間放回原本的值（見 [pick]、[toRestore]） */
-    fun afterScan(context: Context, paths: List<String>, snapshot: Map<String, Long?>) {
+    /** 晚到的掃描（例如 Android 11 以上寫檔當下系統自己的掃描）可能蓋掉剛寫回的值：3 秒後再看一次 */
+    private fun scheduleRecheck(context: Context, path: String, wanted: Taken, id: FileId?, fromEntry: Boolean) {
+        val app = context.applicationContext
+        val gen = generation(path)
         try {
-            val now = System.currentTimeMillis()
-            val after = query(context, paths)
-            val uri = MediaStore.Files.getContentUri("external")
-            for (path in paths.distinct()) {
-                if (!after.containsKey(path)) continue // 媒體庫還沒有這一筆：記的值留著給下一次掃描
-                val remembered = takeRemembered(path, consume = true, now = now)
-                val wanted = pick(remembered != null, remembered?.taken, snapshot.containsKey(path), snapshot[path])
-                val value = toRestore(wanted, after[path]) ?: continue
-                try {
-                    val values = ContentValues().apply { put(MediaStore.Images.ImageColumns.DATE_TAKEN, value) }
-                    context.contentResolver.update(uri, values, "${MediaStore.MediaColumns.DATA} = ?", arrayOf(path))
-                } catch (ignored: Exception) {
+            Handler(Looper.getMainLooper()).postDelayed({
+                ensureBackgroundThread {
+                    if (generation(path) != gen) return@ensureBackgroundThread // 之後又記了新的、或使用者手動修正過
+                    if (fromEntry && id != null && fileId(path) != id) return@ensureBackgroundThread // 檔案換過了
+                    val action = decide(wanted, before(app, path))
+                    if (action is Action.None) return@ensureBackgroundThread
+                    Log.i(TAG, "延遲檢查：$path 又被改掉，補寫（$action）")
+                    write(app, path, action)
                 }
-            }
+            }, RECHECK_MS)
         } catch (ignored: Exception) {
         }
     }
@@ -163,34 +344,37 @@ object AzuTakenKeep {
     fun scanFiles(context: Context, paths: List<String>, afterEach: ((String) -> Unit)? = null) {
         if (paths.isEmpty()) return
         val app = context.applicationContext
-        val snapshot = beforeScan(app, paths)
-        val left = java.util.concurrent.atomic.AtomicInteger(paths.size)
-        android.media.MediaScannerConnection.scanFile(app, paths.toTypedArray(), null) { _, _ ->
-            if (left.decrementAndGet() == 0) {
-                afterScan(app, paths, snapshot)
-                if (afterEach != null) paths.forEach { p ->
-                    try {
-                        afterEach(p)
-                    } catch (ignored: Exception) {
+        val list = paths.toList()
+        ensureBackgroundThread {
+            val snapshot = beforeScan(app, list)
+            val left = java.util.concurrent.atomic.AtomicInteger(list.size)
+            android.media.MediaScannerConnection.scanFile(app, list.toTypedArray(), null) { _, _ ->
+                if (left.decrementAndGet() == 0) {
+                    afterScan(app, list, snapshot)
+                    if (afterEach != null) list.forEach { p ->
+                        try {
+                            afterEach(p)
+                        } catch (ignored: Exception) {
+                        }
                     }
                 }
             }
         }
     }
 
-    internal fun clearForTest() = synchronized(lock) {
-        before.clear()
-        sources.clear()
+    fun clearForTest() = synchronized(lock) {
+        entries.clear()
+        generations.clear()
     }
 
-    internal fun rememberedForTest(path: String, now: Long): Pair<Boolean, Long?> {
-        val e = takeRemembered(path, consume = false, now = now)
+    /** 跟 [afterScan] 一樣「用掉」記的值；回傳（有沒有可用的記錄, 記的值） */
+    fun takeForTest(path: String, now: Long, currentId: FileId?): Pair<Boolean, Taken?> {
+        val e = take(path, consume = true, now = now, currentId = currentId)
         return (e != null) to e?.taken
     }
 
-    /** 跟 [afterScan] 一樣「用掉」記的值 */
-    internal fun takeForTest(path: String, now: Long): Pair<Boolean, Long?> {
-        val e = takeRemembered(path, consume = true, now = now)
+    fun peekForTest(path: String, now: Long, currentId: FileId?): Pair<Boolean, Taken?> {
+        val e = take(path, consume = false, now = now, currentId = currentId)
         return (e != null) to e?.taken
     }
 }

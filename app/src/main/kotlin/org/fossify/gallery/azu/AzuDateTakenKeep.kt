@@ -1,132 +1,169 @@
 package org.fossify.gallery.azu
 
-import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
 import android.provider.MediaStore
 import org.fossify.commons.extensions.getFilenameFromPath
 import org.fossify.commons.extensions.getParentPath
 import org.fossify.commons.extensions.rescanPaths
+import org.fossify.commons.helpers.AzuTakenKeep
+import org.fossify.commons.helpers.AzuTakenKeep.Taken
 import org.fossify.commons.helpers.ensureBackgroundThread
 import org.fossify.gallery.extensions.dateTakensDB
 import org.fossify.gallery.extensions.mediaDB
+import org.fossify.gallery.extensions.updateDBMediaPath
 import org.fossify.gallery.models.DateTaken
+import java.io.File
 
 /**
- * Azu 相簿：編輯器存檔（覆蓋、另存新檔）後，系統媒體庫的拍攝時間（datetaken）保持存檔前的值。
+ * Azu 相簿：編輯器存檔、複製、搬移之後，拍攝時間（系統媒體庫的 datetaken 和 App 自己的 date_takens 表）保持動作前的值。
  *
- * 12/25 實機（Fire 平板，Android 9）：EXIF 拍攝時間沒寫時區（沒有 OffsetTimeOriginal）時，
- * Android 9 的系統掃描把它當 UTC 算，存檔後原本會再跑 Fossify 的 fixDateTaken 照手機時區（UTC+8）算一次寫回，
- * 媒體庫的拍攝時間就少了 8 小時，違反「不能動照片拍攝日期」。
- * 現在存檔前先記下媒體庫（和 App 自己記的）拍攝時間，重新掃描後寫回同一個值，不再跑 fixDateTaken。
- * - 覆蓋（或另存時蓋掉一個已經存在的檔）：記那個檔自己的值。
- * - 另存成新檔：記原圖的值，新檔跟原圖一樣。
- * - 存檔前查不到（媒體庫沒有值）：什麼都不寫，讓系統掃描照 EXIF 決定（跟存檔前同一份 EXIF）。
+ * 12/25 實機（Fire 平板，Android 9）：EXIF 拍攝時間沒寫時區時，系統掃描會把它當 UTC 算，原本存檔後再跑 Fossify 的
+ * fixDateTaken 照手機時區（UTC+8）算，媒體庫的拍攝時間就少了 8 小時，違反「不能動照片拍攝日期」。
+ * 媒體庫那一半由 commons 的 [AzuTakenKeep] 處理（綁操作＋檔案身分、寫回後讀回確認），這裡管：
+ * - 編輯器：覆蓋原圖記原圖自己的值；另存成別的路徑（新檔，或蓋掉一個已經存在的別張）記原圖的值——內容和 EXIF 都是原圖的。
+ * - App 的 date_takens 表：目的路徑的舊紀錄（同路徑以前那張照片的）不能留著，MediaFetcher 會拿它蓋掉媒體庫的值。
+ *   來源有紀錄就抄過去（REPLACE），沒有就刪掉目的路徑的舊紀錄（[appEntryFor]）。
  * EXIF 一律不動；檔案修改時間的「+1 秒」由 AzuMediaDates 管，這裡不碰。
  */
 object AzuDateTakenKeep {
-    /** 存檔前記下來的拍攝時間：[store] 媒體庫的（沒有值是 null），[app] App 自己表裡記的（沒有是 null） */
-    data class Snapshot(val store: Long?, val app: Long?)
+    /** 存檔前記下來的：[store] 媒體庫的值，[app] 原圖在 App 表裡的紀錄（沒有是 null），[from] 從哪個檔查的 */
+    data class Snapshot(val store: Taken, val app: Long?, val from: String?)
 
-    /** 重新掃描後要寫回媒體庫的值：存檔前有值、而且跟掃描後不一樣才寫；不用寫回傳 null */
-    fun toRestore(before: Long?, afterRescan: Long?): Long? = org.fossify.commons.helpers.AzuTakenKeep.toRestore(before, afterRescan)
+    /** 目的路徑在 App 表裡該怎麼處理：Keep 不動、Delete 刪掉舊紀錄、Put 寫入這個值 */
+    sealed class AppEntry {
+        object Keep : AppEntry()
+        object Delete : AppEntry()
+        data class Put(val taken: Long) : AppEntry()
+    }
 
-    /** 另存成新檔時要不要把原圖在 App 表裡的拍攝時間抄給新檔（覆蓋時同一個路徑，本來就留著） */
-    fun copyAppEntry(snapshot: Snapshot, sourcePath: String?, targetPath: String): Long? =
-        snapshot.app?.takeIf { it > 0L && sourcePath != null && !sourcePath.equals(targetPath, ignoreCase = true) }
+    /**
+     * [sourceTaken] 是來源（原圖）在 App 表裡的值；[sameFile] 目的就是來源本身（覆蓋原檔）。
+     * 覆蓋原檔：紀錄本來就在，不動；寫到別的路徑：來源有值就寫入，沒有就刪掉目的路徑的舊紀錄。
+     */
+    fun appEntryFor(sourceTaken: Long?, sameFile: Boolean): AppEntry = when {
+        sameFile -> AppEntry.Keep
+        sourceTaken != null && sourceTaken > 0L -> AppEntry.Put(sourceTaken)
+        else -> AppEntry.Delete
+    }
 
-    /** 存檔前呼叫（要在寫檔之前：Android 11 以上寫完檔系統就會自己重新掃描） */
-    fun snapshot(context: Context, path: String?, uri: Uri?): Snapshot {
-        val store = path?.let { queryStore(context, it) } ?: uri?.takeIf { it.authority == MediaStore.AUTHORITY }?.let { queryUri(context, it) }
-        val app = path?.let {
+    /** 編輯器存到 [targetPath] 時要記哪個檔的拍攝時間：只有真的覆蓋原檔才記自己的，其他（另存、蓋掉別張）都記原圖 */
+    fun snapshotFrom(sourcePath: String?, targetPath: String): String? =
+        if (sourcePath == null || sourcePath.equals(targetPath, ignoreCase = true)) targetPath else sourcePath
+
+    /** 存檔前呼叫（背景執行緒；要在寫檔之前：Android 11 以上寫完檔系統就會自己重新掃描） */
+    fun snapshot(context: Context, sourcePath: String?, sourceUri: Uri?, targetPath: String): Snapshot {
+        val from = snapshotFrom(sourcePath, targetPath)
+        var store = AzuTakenKeep.before(context, from ?: targetPath)
+        if (sourcePath == null && store is Taken.Absent && from == targetPath) {
+            // 從別的 App 開的（只有 content:// 網址）：查不到路徑時用網址查
+            store = sourceUri?.takeIf { it.authority == MediaStore.AUTHORITY }?.let { queryUri(context, it) } ?: store
+        }
+        val app = sourcePath?.let {
             try {
                 context.dateTakensDB.getDateTakenOf(it)?.taken
             } catch (e: Exception) {
                 null
             }
         }
-        return Snapshot(store, app)
+        return Snapshot(store, app, sourcePath)
     }
 
-    /** 重新掃描之後呼叫（背景執行緒） */
-    fun restore(context: Context, targetPath: String, sourcePath: String?, snapshot: Snapshot) {
-        toRestore(snapshot.store, queryStore(context, targetPath))?.let { value ->
-            try {
-                val values = ContentValues().apply { put(MediaStore.Images.ImageColumns.DATE_TAKEN, value) }
-                context.contentResolver.update(
-                    MediaStore.Files.getContentUri("external"), values,
-                    "${MediaStore.MediaColumns.DATA} = ?", arrayOf(targetPath)
-                )
-            } catch (ignored: Exception) {
-            }
-        }
-        copyAppEntry(snapshot, sourcePath, targetPath)?.let { taken ->
-            try {
-                context.dateTakensDB.insertAll(
+    /** 把 App 表裡 [path] 的紀錄改成 [entry]（背景執行緒） */
+    fun applyAppEntry(context: Context, path: String, entry: AppEntry) {
+        try {
+            when (entry) {
+                AppEntry.Keep -> Unit
+                AppEntry.Delete -> context.dateTakensDB.deletePath(path)
+                is AppEntry.Put -> context.dateTakensDB.insertAll(
                     listOf(
                         DateTaken(
-                            null, targetPath, targetPath.getFilenameFromPath(), targetPath.getParentPath(), taken,
-                            (System.currentTimeMillis() / 1000).toInt(), java.io.File(targetPath).lastModified()
+                            null, path, path.getFilenameFromPath(), path.getParentPath(), entry.taken,
+                            (System.currentTimeMillis() / 1000).toInt(), File(path).lastModified()
                         )
                     )
                 )
-            } catch (ignored: Exception) {
             }
+        } catch (ignored: Exception) {
         }
     }
 
+    /** 編輯器存檔、重新掃描之後呼叫（背景執行緒）：App 表跟著原圖；媒體庫的值 rescanPaths 已經放回並確認過 */
+    fun restore(context: Context, targetPath: String, snapshot: Snapshot) {
+        val same = snapshot.from == null || snapshot.from.equals(targetPath, ignoreCase = true)
+        applyAppEntry(context, targetPath, appEntryFor(snapshot.app, same))
+        cacheTaken(context, targetPath)
+    }
+
+    /** App 的照片快取改成現在確定的值（App 表優先，沒有用媒體庫的有效值） */
+    private fun cacheTaken(context: Context, path: String) {
+        try {
+            val taken = context.dateTakensDB.getDateTakenOf(path)?.taken?.takeIf { it > 0L }
+                ?: (AzuTakenKeep.before(context, path) as? Taken.Value)?.millis
+            if (taken != null) context.mediaDB.updateFavoriteDateTaken(path, taken)
+        } catch (ignored: Exception) {
+        }
+    }
+
+    /** 資料夾整個搬過去的（快速搬移直接改名）展開成每個檔：（來源, 目的） */
+    fun expand(results: List<Pair<String, String>>): List<Pair<String, String>> {
+        val out = ArrayList<Pair<String, String>>()
+        for ((src, dst) in results) {
+            val d = File(dst)
+            if (d.isDirectory) {
+                d.walkTopDown().filter { it.isFile }.forEach { f ->
+                    out.add(src.trimEnd('/') + "/" + f.relativeTo(d).invariantSeparatorsPath to f.absolutePath)
+                }
+            } else {
+                out.add(src to dst)
+            }
+        }
+        return out
+    }
+
     /**
-     * 複製、搬移完成後呼叫（12/25）：掃描新路徑，媒體庫的拍攝時間由 rescanPaths 放回來源原本的值（commons 的 AzuTakenKeep，
-     * 複製／搬移前就記好了）；App 自己表裡記的拍攝時間也從來源抄給新路徑（新路徑已經有的不動）。
-     * 只抄真的是這次複製、搬移出來的檔（[AzuTakenKeep.sourceOf] 查得到來源）：目的地原本就有的同名照片不碰。
+     * 複製、搬移完成後呼叫（12/25，azu27 審查）：[results] 是真的搬過去的「來源 → 實際目的路徑」（保留兩者改過名的是新名字，
+     * 跳過和失敗的不在裡面），不能用「目的資料夾/原檔名」猜。
+     * - App 表：來源有紀錄就抄（複製）或搬（搬移）到目的路徑，沒有就刪掉目的路徑的舊紀錄。
+     * - 搬移：收藏、標籤、照片快取跟著實際路徑走（[updateDBMediaPath]）。
+     * - 掃描實際目的路徑，媒體庫的拍攝時間由 rescanPaths 放回來源原本的值（CopyMoveTask 搬完就登記好了）。
      */
-    fun afterCopyMove(context: Context, newPaths: ArrayList<String>) {
-        context.rescanPaths(newPaths) {
-            ensureBackgroundThread {
-                val ours = newPaths.filter { org.fossify.commons.helpers.AzuTakenKeep.sourceOf(it) != null }
-                if (ours.isEmpty()) return@ensureBackgroundThread
-                val store = org.fossify.commons.helpers.AzuTakenKeep.query(context, ours)
-                for (path in ours) {
-                    val source = org.fossify.commons.helpers.AzuTakenKeep.sourceOf(path) ?: continue
-                    try {
-                        var appTaken = context.dateTakensDB.getDateTakenOf(path)?.taken
-                        if (appTaken == null) {
-                            val taken = context.dateTakensDB.getDateTakenOf(source)?.taken
-                            if (taken != null && copyAppEntry(Snapshot(null, taken), source, path) != null) {
-                                context.dateTakensDB.insertAll(
-                                    listOf(
-                                        DateTaken(
-                                            null, path, path.getFilenameFromPath(), path.getParentPath(), taken,
-                                            (System.currentTimeMillis() / 1000).toInt(), java.io.File(path).lastModified()
-                                        )
-                                    )
-                                )
-                                appTaken = taken
-                            }
-                        }
-                        // App 的照片快取可能在放回去之前就讀了掃描算的值（複製時 MediaAdapter 馬上重讀資料夾）：改成跟原圖一樣
-                        val cacheTaken = appTaken ?: store[path]
-                        if (cacheTaken != null && cacheTaken > 0L) context.mediaDB.updateFavoriteDateTaken(path, cacheTaken)
-                    } catch (ignored: Exception) {
+    fun afterCopyMove(context: Context, results: List<Pair<String, String>>, isCopy: Boolean, callback: (() -> Unit)? = null) {
+        if (results.isEmpty()) {
+            callback?.invoke()
+            return
+        }
+        val app = context.applicationContext
+        ensureBackgroundThread {
+            val files = expand(results)
+            for ((src, dst) in files) {
+                try {
+                    val sourceTaken = app.dateTakensDB.getDateTakenOf(src)?.taken
+                    val entry = appEntryFor(sourceTaken, sameFile = false)
+                    if (isCopy) {
+                        applyAppEntry(app, dst, entry)
+                    } else {
+                        if (entry == AppEntry.Delete) app.dateTakensDB.deletePath(dst)
+                        // movePath 是 UPDATE OR REPLACE：目的路徑的舊紀錄被來源的蓋掉（目的現在就是來源那張）
+                        app.updateDBMediaPath(src, dst)
                     }
+                } catch (ignored: Exception) {
+                }
+            }
+            val scan = ArrayList(results.map { it.second })
+            app.rescanPaths(scan) {
+                ensureBackgroundThread {
+                    files.forEach { cacheTaken(app, it.second) }
+                    callback?.invoke()
                 }
             }
         }
     }
 
-    fun queryStore(context: Context, path: String): Long? = try {
-        context.contentResolver.query(
-            MediaStore.Files.getContentUri("external"), arrayOf(MediaStore.Images.ImageColumns.DATE_TAKEN),
-            "${MediaStore.MediaColumns.DATA} = ?", arrayOf(path), null
-        )?.use { c -> if (c.moveToFirst() && !c.isNull(0)) c.getLong(0) else null }
-    } catch (e: Exception) {
-        null
-    }
-
-    private fun queryUri(context: Context, uri: Uri): Long? = try {
+    private fun queryUri(context: Context, uri: Uri): Taken? = try {
         context.contentResolver.query(uri, arrayOf(MediaStore.Images.ImageColumns.DATE_TAKEN), null, null, null)
-            ?.use { c -> if (c.moveToFirst() && !c.isNull(0)) c.getLong(0) else null }
+            ?.use { c -> if (c.moveToFirst()) Taken.of(c.isNull(0), c.getLong(0)) else Taken.Absent }
     } catch (e: Exception) {
-        null
+        Taken.Failed
     }
 }

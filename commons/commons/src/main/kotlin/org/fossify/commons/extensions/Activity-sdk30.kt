@@ -69,7 +69,8 @@ fun BaseSimpleActivity.copyOldLastModified(sourcePath: String, destinationPath: 
             val dateModified = cursor.getIntValue(MediaStore.Images.Media.DATE_MODIFIED)
 
             val values = ContentValues().apply {
-                put(MediaStore.Images.Media.DATE_TAKEN, dateTaken)
+                // Azu 相簿（12/25）：來源沒有拍攝時間（NULL 讀出來是 0）就不寫，原本會把新檔寫成 1970 年
+                if (dateTaken > 0L) put(MediaStore.Images.Media.DATE_TAKEN, dateTaken)
                 put(MediaStore.Images.Media.DATE_MODIFIED, dateModified)
             }
 

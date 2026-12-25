@@ -25,6 +25,10 @@ abstract class MyRecyclerViewAdapter(val activity: BaseSimpleActivity, val recyc
     protected var contrastColor = properPrimaryColor.getContrastColor()
     protected var actModeCallback: MyActionModeCallback
     protected var selectedKeys = LinkedHashSet<Int>()
+
+    /** Azu 相簿：用完整路徑發的選取編號（不會撞號，見 AzuPathKeys）；用路徑當選取依據的清單改用它，不要用 hashCode */
+    private val azuPathKeys = org.fossify.commons.helpers.AzuPathKeys()
+    protected fun pathKey(path: String): Int = azuPathKeys.keyOf(path)
     protected var positionOffset = 0
     protected var actMode: ActionMode? = null
 

@@ -162,6 +162,7 @@ class EditActivity : BaseCropActivity() {
     // Azu 相簿 12/25：存檔前的拍攝時間（媒體庫、App 表），重新掃描後寫回，見 AzuDateTakenKeep
     @Volatile
     private var azuTakenBefore: org.fossify.gallery.azu.AzuDateTakenKeep.Snapshot? = null
+    private var azuTakenOp = 0L
     private var oldExif: ExifInterface? = null
     private var filterInitialBitmap: Bitmap? = null
     private var originalUri: Uri? = null
@@ -1359,11 +1360,13 @@ class EditActivity : BaseCropActivity() {
                     return@ensureBackgroundThread
                 }
                 azuSavedTime = azuTimeAfterSave(file)
-                // 寫檔之前記下拍攝時間：蓋掉已經存在的檔記它自己的，另存新檔記原圖的
-                azuTakenBefore = if (file.exists()) {
-                    org.fossify.gallery.azu.AzuDateTakenKeep.snapshot(this, file.absolutePath, null)
-                } else {
-                    org.fossify.gallery.azu.AzuDateTakenKeep.snapshot(this, azuSourceFile()?.absolutePath, azuSourceUri)
+                // 寫檔之前記下拍攝時間（azu27 審查第 6 項）：只有真的覆蓋原圖才記它自己的；
+                // 另存成新檔、或另存時蓋掉別張已經存在的檔，內容和 EXIF 都是原圖的，記原圖的值
+                val snap = org.fossify.gallery.azu.AzuDateTakenKeep.snapshot(this, azuSourceFile()?.absolutePath, azuSourceUri, file.absolutePath)
+                azuTakenBefore = snap
+                // 裁切給別的 App 只照系統掃描，不登記
+                azuTakenOp = if (isCropIntent) 0L else org.fossify.commons.helpers.AzuTakenKeep.newOp().also {
+                    org.fossify.commons.helpers.AzuTakenKeep.keep(file.absolutePath, snap.store, it, source = snap.from)
                 }
                 if (showSavingToast) {
                     toast(org.fossify.commons.R.string.saving)
@@ -1544,12 +1547,13 @@ class EditActivity : BaseCropActivity() {
     private fun scanFinalPath(path: String) {
         val paths = arrayListOf(path)
         val takenBefore = azuTakenBefore
+        // Azu 相簿：檔案寫好了才 commit（綁這次存檔和新檔的身分）；rescanPaths 掃完把存檔前的拍攝時間寫回並讀回確認
+        if (!isCropIntent && azuTakenOp != 0L) org.fossify.commons.helpers.AzuTakenKeep.commit(path, azuTakenOp)
         rescanPaths(paths) {
-            // Azu 相簿 12/25：編輯器存檔不跑 fixDateTaken（它照手機時區重算，EXIF 沒寫時區時 Android 9 會差 8 小時），
-            // 改成把存檔前的拍攝時間寫回去；裁切給別的 App（或沒記到）只照系統掃描，rescanPaths 會放回掃描前的值
+            // Azu 相簿 12/25：編輯器存檔不跑 fixDateTaken（它照手機時區重算，EXIF 沒寫時區時 Android 9 會差 8 小時）；
+            // App 自己的日期表跟著原圖（另存到別的路徑：原圖有紀錄就抄，沒有就刪掉那個路徑的舊紀錄）
             if (!isCropIntent && takenBefore != null) {
-                val source = azuSourceFile()?.absolutePath
-                ensureBackgroundThread { org.fossify.gallery.azu.AzuDateTakenKeep.restore(this, path, source, takenBefore) }
+                ensureBackgroundThread { org.fossify.gallery.azu.AzuDateTakenKeep.restore(this, path, takenBefore) }
             }
             // Azu 相簿：掃描會照檔案時間重寫媒體庫日期；檔案時間改不了（SAF）時再改回原檔的
             if (!isCropIntent) AzuKeepDates.afterRescan(this, path, azuSavedTime)

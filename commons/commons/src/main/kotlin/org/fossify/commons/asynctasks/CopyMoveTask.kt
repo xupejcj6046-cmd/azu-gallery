@@ -34,6 +34,8 @@ class CopyMoveTask(
     private var mListener: WeakReference<CopyMoveListener>? = null
     private var transferFailed = false
     private var mTransferredFiles = ArrayList<FileDirItem>()
+    // Azu 相簿（12/25）：真的搬過去的「來源 → 實際目的路徑」（保留兩者改過名的是新名字），完成時交給呼叫的地方
+    private val mResults = ArrayList<kotlin.Pair<String, String>>()
     private var mFileDirItemsToDelete = ArrayList<FileDirItem>()        // confirm the deletion of files on Android 11 from Downloads and Android at once
     private var mDocuments = LinkedHashMap<String, DocumentFile?>()
     private var mFiles = ArrayList<FileDirItem>()
@@ -120,7 +122,9 @@ class CopyMoveTask(
         val listener = mListener?.get() ?: return
 
         if (success) {
-            listener.copySucceeded(copyOnly, !transferFailed && mTransferredFiles.size >= mFileCountToCopy, mDestinationPath, mTransferredFiles.size == 1)
+            listener.copySucceededWithResults(
+                copyOnly, !transferFailed && mTransferredFiles.size >= mFileCountToCopy, mDestinationPath, mTransferredFiles.size == 1, mResults.toList()
+            )
         } else {
             listener.copyFailed()
         }
@@ -263,7 +267,7 @@ class CopyMoveTask(
             val original = File(source.path)
             val before = original.lastModified()
             // Azu 相簿（12/25）：先記下來源在媒體庫的拍攝時間，新檔掃描完放回同一個值（搬移時來源那筆之後會被刪掉，要先記）
-            val takenBefore = AzuTakenKeep.query(activity.applicationContext, listOf(source.path))[source.path]
+            val takenBefore = AzuTakenKeep.before(activity.applicationContext, source.path)
             AzuTransfer.copy(
                 expected = source.size,
                 source = { activity.getFileInputStreamSync(source.path) },
@@ -275,14 +279,14 @@ class CopyMoveTask(
                 progress = { mCurrentProgress += it },
             )
             if (!activity.getDoesFilePathExist(destination.path)) throw IOException("找不到目的檔案，已保留原檔")
-            AzuTakenKeep.remember(destination.path, takenBefore, source = source.path)
+            // 寫完才登記（綁這次操作和新檔的身分），新檔掃描完放回來源原本的值
+            AzuTakenKeep.keepCommitted(destination.path, takenBefore, source = source.path)
             if (copyOnly) {
-                activity.rescanPath(destination.path) {
-                    if (activity.baseConfig.keepLastModified) {
-                        updateLastModifiedValues(source, destination)
-                        activity.rescanPath(destination.path)
-                    }
+                // Azu 相簿（12/25）：先把修改時間改好再掃一次（原本掃描、改時間、再掃一次，兩次掃描各自算拍攝時間）
+                if (activity.baseConfig.keepLastModified) {
+                    updateLastModifiedValues(source, destination)
                 }
+                activity.rescanPath(destination.path)
             } else {
                 if (activity.baseConfig.keepLastModified) {
                     updateLastModifiedValues(source, destination)
@@ -294,6 +298,7 @@ class CopyMoveTask(
                 deleteSourceFile(source)
             }
             mTransferredFiles.add(source)
+            mResults.add(source.path to destination.path)
         } catch (e: Exception) {
             transferFailed = true
             activity.showErrorToast(e)

@@ -1,32 +1,69 @@
 package org.fossify.gallery.azu
 
 import android.content.Context
+import org.fossify.commons.helpers.AzuTakenKeep.Taken
 import java.io.File
 
 /**
- * Azu 相簿（12/25）：丟進回收桶時記下照片在媒體庫的拍攝時間（datetaken），還原時放回同一個值。
+ * Azu 相簿（12/25）：丟進回收桶時記下照片的拍攝時間，還原時放回同一個值。
  *
  * 丟進回收桶後原檔那一筆會從媒體庫刪掉，還原時是一個新檔、系統重新掃描；
  * EXIF 沒寫時區時 Android 9 的掃描會照檔案修改時間決定當 UTC 還是當地時間，原本再跑 fixDateTaken 就差了 8 小時。
  * 還原可能是幾天後、App 重開過，所以記在 App 的設定檔（azu_trash_taken.xml），key 是回收桶裡那份檔案的路徑。
- * 原本沒有值的不記（還原時就不寫，讓系統照 EXIF 決定）。清空回收桶時一起清掉；回收桶裡已經沒有的檔順手清。
+ *
+ * azu27 審查後（第 7、9 項）：
+ * - 媒體庫原本是 NULL 也記（還原後要維持 NULL）；查詢失敗、沒有這一筆、0 不記（不知道原本是什麼）。
+ * - App 自己日期表的值一起記（[Saved.app]），原路徑那筆紀錄丟進回收桶時刪掉，還原時寫到實際放回的路徑。
+ * - 還原時先 [peek] 不刪，確認整份放回去、掃描完讀回確認了才 [remove]。
+ * 清空回收桶時一起清掉；回收桶裡已經沒有的檔順手清。舊版存的 Long 值照樣讀得到。
  */
 object AzuTrashTaken {
     private const val PREFS = "azu_trash_taken"
     private const val TRIM_OVER = 3000
 
+    /** 記下的值：[store] 媒體庫的（只會是 Value 或 Null），[app] App 日期表的（沒有是 null） */
+    data class Saved(val store: Taken?, val app: Long?)
+
     fun key(trashPath: String): String = File(trashPath).path
+
+    /** 存成字串：`v:<毫秒>`（有效值）或 `null`（原本 NULL），後面可接 `|a:<毫秒>`（App 表的值）；都沒有回傳 null（不記） */
+    fun encode(saved: Saved): String? {
+        val store = when (val s = saved.store) {
+            is Taken.Value -> "v:${s.millis}"
+            Taken.Null -> "null"
+            else -> null
+        }
+        val app = saved.app?.takeIf { it > 0L }?.let { "a:$it" }
+        if (store == null && app == null) return null
+        return listOfNotNull(store ?: "-", app).joinToString("|")
+    }
+
+    fun decode(raw: Any?): Saved? {
+        if (raw is Long) return if (raw > 0L) Saved(Taken.Value(raw), null) else null // 舊版
+        if (raw !is String) return null
+        var store: Taken? = null
+        var app: Long? = null
+        raw.split('|').forEach { part ->
+            when {
+                part == "null" -> store = Taken.Null
+                part.startsWith("v:") -> part.removePrefix("v:").toLongOrNull()?.takeIf { it > 0L }?.let { store = Taken.Value(it) }
+                part.startsWith("a:") -> app = part.removePrefix("a:").toLongOrNull()?.takeIf { it > 0L }
+            }
+        }
+        return if (store == null && app == null) null else Saved(store, app)
+    }
 
     private fun prefs(context: Context) = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
-    /** 丟進回收桶時呼叫，一批一次寫（key 回收桶裡的路徑，值 null＝媒體庫原本沒有值，不記） */
-    fun saveAll(context: Context, entries: Map<String, Long?>) {
+    /** 丟進回收桶時呼叫，一批一次寫（key 回收桶裡的路徑） */
+    fun saveAll(context: Context, entries: Map<String, Saved>) {
         if (entries.isEmpty()) return
         try {
             val p = prefs(context)
             val editor = p.edit()
-            entries.forEach { (trashPath, taken) ->
-                if (taken != null && taken > 0L) editor.putLong(key(trashPath), taken) else editor.remove(key(trashPath))
+            entries.forEach { (trashPath, saved) ->
+                val v = encode(saved)
+                if (v != null) editor.putString(key(trashPath), v) else editor.remove(key(trashPath))
             }
             editor.apply()
             if (p.all.size > TRIM_OVER) trimMissing(context)
@@ -38,24 +75,26 @@ object AzuTrashTaken {
     fun move(context: Context, oldTrashPath: String, newTrashPath: String) {
         try {
             val p = prefs(context)
-            if (!p.contains(key(oldTrashPath))) return
-            val value = p.getLong(key(oldTrashPath), 0L)
-            p.edit().remove(key(oldTrashPath)).putLong(key(newTrashPath), value).apply()
+            val saved = decode(p.all[key(oldTrashPath)]) ?: return
+            val v = encode(saved) ?: return
+            p.edit().remove(key(oldTrashPath)).putString(key(newTrashPath), v).apply()
         } catch (ignored: Exception) {
         }
     }
 
-    /** 還原時呼叫：回傳記的值並刪掉（沒記過回傳 null，第二個值 false） */
-    fun take(context: Context, trashPath: String): Pair<Boolean, Long?> = try {
-        val p = prefs(context)
-        val k = key(trashPath)
-        if (!p.contains(k)) false to null else {
-            val value = p.getLong(k, 0L)
-            p.edit().remove(k).apply()
-            true to value.takeIf { it > 0L }
-        }
+    /** 還原時呼叫：只讀不刪（沒記過回傳 null） */
+    fun peek(context: Context, trashPath: String): Saved? = try {
+        decode(prefs(context).all[key(trashPath)])
     } catch (e: Exception) {
-        false to null
+        null
+    }
+
+    /** 確認還原完成、拍攝時間讀回確認了才刪 */
+    fun remove(context: Context, trashPath: String) {
+        try {
+            prefs(context).edit().remove(key(trashPath)).apply()
+        } catch (ignored: Exception) {
+        }
     }
 
     fun clear(context: Context) {

@@ -134,7 +134,6 @@ import org.fossify.gallery.extensions.dateTakensDB
 import org.fossify.gallery.extensions.getFileDateTaken
 import org.fossify.gallery.extensions.updateDBMediaPath
 import org.fossify.gallery.extensions.updateFavorite
-import org.fossify.gallery.extensions.updateFavoritePaths
 import org.fossify.gallery.fragments.PhotoFragment
 import org.fossify.gallery.fragments.VideoFragment
 import org.fossify.gallery.fragments.ViewPagerFragment
@@ -489,8 +488,8 @@ class ViewPagerActivity : BaseViewerActivity(), ViewPager.OnPageChangeListener, 
                 }
             }
             ensureBackgroundThread {
-                // Azu 相簿（12/25）：寫回原圖前記下拍攝時間，掃描完放回同一個值（見 AzuTakenKeep）
-                org.fossify.commons.helpers.AzuTakenKeep.rememberNow(this, path)
+                // Azu 相簿（12/25）：寫回原圖前記下拍攝時間，寫好了才 commit，掃描完放回同一個值（見 AzuTakenKeep）
+                val takenOp = org.fossify.commons.helpers.AzuTakenKeep.start(this, path)
                 val safe = AzuOriginals.writeBack(backup, File(path)).let { r ->
                     // 記憶卡（Android 8～10 走 SAF）：一樣先寫暫存檔再用 renameDocument 換上，換不上才直接寫
                     if (r != org.fossify.gallery.azu.AzuSafeWrite.Result.NO_DIRECT_ACCESS) r else try {
@@ -503,15 +502,21 @@ class ViewPagerActivity : BaseViewerActivity(), ViewPager.OnPageChangeListener, 
                     }
                 }
                 when (safe) {
-                    org.fossify.gallery.azu.AzuSafeWrite.Result.OK -> afterWritten()
-                    org.fossify.gallery.azu.AzuSafeWrite.Result.FAILED -> toast(R.string.image_editing_failed)
-                    org.fossify.gallery.azu.AzuSafeWrite.Result.NO_DIRECT_ACCESS -> runOnUiThread { azuRevertBySaf(path, backup, revertTime) }
+                    org.fossify.gallery.azu.AzuSafeWrite.Result.OK -> {
+                        org.fossify.commons.helpers.AzuTakenKeep.commit(path, takenOp)
+                        afterWritten()
+                    }
+                    org.fossify.gallery.azu.AzuSafeWrite.Result.FAILED -> {
+                        org.fossify.commons.helpers.AzuTakenKeep.forget(listOf(path))
+                        toast(R.string.image_editing_failed)
+                    }
+                    org.fossify.gallery.azu.AzuSafeWrite.Result.NO_DIRECT_ACCESS -> runOnUiThread { azuRevertBySaf(path, backup, revertTime, takenOp) }
                 }
             }
         }
     }
 
-    private fun azuRevertBySaf(path: String, backup: File, revertTime: Long) {
+    private fun azuRevertBySaf(path: String, backup: File, revertTime: Long, takenOp: Long) {
         run {
             getFileOutputStream(FileDirItem(path, path.getFilenameFromPath()), true) { out ->
                 if (out == null) {
@@ -521,6 +526,7 @@ class ViewPagerActivity : BaseViewerActivity(), ViewPager.OnPageChangeListener, 
                 ensureBackgroundThread {
                     try {
                         out.use { o -> backup.inputStream().use { it.copyTo(o) } }
+                        org.fossify.commons.helpers.AzuTakenKeep.commit(path, takenOp)
                         if (revertTime > 0L) File(path).setLastModified(revertTime)
                         // 直接寫回的也要換縮圖鍵（走 AzuSafeWrite 的已經換過），不然看到的還是編輯後的舊快取
                         org.fossify.gallery.azu.AzuThumbKeys.contentChanged(path)
@@ -989,15 +995,14 @@ class ViewPagerActivity : BaseViewerActivity(), ViewPager.OnPageChangeListener, 
         }
 
         val fileDirItems = arrayListOf(FileDirItem(currPath, currPath.getFilenameFromPath()))
-        tryCopyMoveFilesTo(fileDirItems, isCopyOperation) {
-            val newPath = "$it/${currPath.getFilenameFromPath()}"
-            // Azu 相簿（12/25）：不再跑 fixDateTaken；拍攝時間由 rescanPaths 放回來源原本的值，App 自己記的也抄過去
-            AzuDateTakenKeep.afterCopyMove(this, arrayListOf(newPath))
+        tryCopyMoveFilesTo(fileDirItems, isCopyOperation) { _, results ->
+            // Azu 相簿（12/25）：不再跑 fixDateTaken；拍攝時間由 rescanPaths 放回來源原本的值。
+            // 用實際的目的路徑（保留兩者改過名的）：App 日期表、收藏、標籤跟著走（AzuDateTakenKeep.afterCopyMove）
+            AzuDateTakenKeep.afterCopyMove(this, results, isCopyOperation)
 
             config.tempFolderPath = ""
             if (!isCopyOperation) {
                 refreshViewPager()
-                updateFavoritePaths(fileDirItems, it)
             }
         }
     }

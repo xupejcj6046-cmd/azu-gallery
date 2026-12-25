@@ -365,20 +365,21 @@ fun Context.rescanPaths(paths: List<String>, callback: (() -> Unit)? = null) {
         return
     }
 
-    // Azu 相簿（12/25）：掃描前記下媒體庫的拍攝時間，掃完放回原本的值（EXIF 沒寫時區時 Android 9 掃描會差 8 小時，見 AzuTakenKeep）
-    val takenBefore = org.fossify.commons.helpers.AzuTakenKeep.beforeScan(applicationContext, paths)
-    for (path in paths) {
-        Intent(Intent.ACTION_MEDIA_SCANNER_SCAN_FILE).apply {
-            data = Uri.fromFile(File(path))
-            sendBroadcast(this)
-        }
-    }
-
-    var cnt = paths.size
-    MediaScannerConnection.scanFile(applicationContext, paths.toTypedArray(), null) { s, uri ->
-        if (--cnt == 0) {
-            org.fossify.commons.helpers.AzuTakenKeep.afterScan(applicationContext, paths, takenBefore)
-            callback?.invoke()
+    // Azu 相簿（12/25，azu27 審查）：
+    // - 只用 MediaScannerConnection 掃一次、等它回呼。原本同時發 ACTION_MEDIA_SCANNER_SCAN_FILE 廣播，那次掃描沒有回呼，
+    //   可能在拍攝時間寫回之後才到，把剛寫回的值又蓋掉。
+    // - 掃描前記下媒體庫的拍攝時間、掃完放回原本的值並讀回確認（EXIF 沒寫時區時 Android 9 掃描會差 8 小時，見 AzuTakenKeep）。
+    // - 查媒體庫不在主執行緒做：整段搬到背景，callback 跟原本一樣在掃描的執行緒上呼叫。
+    val app = applicationContext
+    val list = paths.toList()
+    org.fossify.commons.helpers.ensureBackgroundThread {
+        val takenBefore = org.fossify.commons.helpers.AzuTakenKeep.beforeScan(app, list)
+        val left = java.util.concurrent.atomic.AtomicInteger(list.size)
+        MediaScannerConnection.scanFile(app, list.toTypedArray(), null) { _, _ ->
+            if (left.decrementAndGet() == 0) {
+                org.fossify.commons.helpers.AzuTakenKeep.afterScan(app, list, takenBefore)
+                callback?.invoke()
+            }
         }
     }
 }
@@ -453,6 +454,13 @@ fun Context.rescanAndDeletePath(path: String, callback: () -> Unit) {
 
 fun Context.updateInMediaStore(oldPath: String, newPath: String) {
     ensureBackgroundThread {
+        updateInMediaStoreSync(oldPath, newPath)
+    }
+}
+
+/** Azu 相簿（12/25）：同步版（改名時要先改好媒體庫的路徑，再掃描、放回拍攝時間；背景執行緒呼叫） */
+fun Context.updateInMediaStoreSync(oldPath: String, newPath: String) {
+    run {
         val values = ContentValues().apply {
             put(MediaColumns.DATA, newPath)
             put(MediaColumns.DISPLAY_NAME, newPath.getFilenameFromPath())

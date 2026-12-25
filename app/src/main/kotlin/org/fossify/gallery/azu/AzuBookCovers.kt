@@ -192,10 +192,20 @@ object AzuBookCovers {
 
     /**
      * 「漫畫檔」格子正在用的封面檔名（掃過整支手機的漫畫檔後記下來，見 AzuComics）。
-     * null 表示這次開 App 還沒掃過：那時候不照大小清（不知道哪些是正在用的，寧可先不清）。
+     * null 表示這次開 App 還沒掃過：那時候照 [keepWhenUnknown] 留這次用過的，其他照 30 MB 規則清。
      */
     @Volatile
     private var inUse: Set<String>? = null
+
+    /** 這次開 App 的時間：還沒掃過漫畫檔時，這之後用過（讀封面會更新修改時間）的封面當成正在用的 */
+    private val sessionStart = System.currentTimeMillis()
+
+    /**
+     * azu27 審查第 14 項：還沒掃過漫畫檔（[inUse] 是 null）時也照 30 MB 規則清，不然沒開過「漫畫檔」的人快取會一直長；
+     * 只留這次開 App 之後用過的（格子正在顯示的），免得刪了又重做。
+     */
+    fun keepWhenUnknown(entries: List<CacheEntry>, sessionStart: Long): Set<String> =
+        entries.filter { it.lastUsed >= sessionStart }.mapTo(HashSet()) { it.name }
 
     /** 記下手機裡現有漫畫檔（[stamps] 是 [stampOf] 的結果）：它們的封面清快取時留著 */
     fun markInUse(stamps: Collection<String>) {
@@ -340,9 +350,9 @@ object AzuBookCovers {
             val files = cacheDir(context).listFiles() ?: return
             val now = System.currentTimeMillis()
             files.filter { markerExpired(it.name, it.lastModified(), now) }.forEach { it.delete() }
-            // 還不知道哪些封面正在用（這次開 App 還沒掃過漫畫檔）：先不照大小清，免得刪了格子要用的又重做
-            val keep = inUse ?: return
             val entries = files.filter { it.name.endsWith(".jpg") }.map { CacheEntry(it.name, it.length(), it.lastModified()) }
+            // 還不知道哪些封面正在用（這次開 App 還沒掃過漫畫檔）：一樣照 30 MB 清，這次開 App 之後用過的留著
+            val keep = inUse ?: keepWhenUnknown(entries, sessionStart)
             toTrim(entries, CACHE_LIMIT, keep).forEach { File(cacheDir(context), it).delete() }
         } catch (ignored: Exception) {
         }

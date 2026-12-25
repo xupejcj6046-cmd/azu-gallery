@@ -1112,6 +1112,29 @@ private fun BaseSimpleActivity.renameCasually(
     isRenamingMultipleFiles: Boolean,
     callback: ((success: Boolean, android30RenameFormat: Android30RenameFormat) -> Unit)?
 ) {
+    // Azu 相簿（12/25，azu27 審查）：改名前先在背景查好媒體庫原本的拍攝時間（不在主執行緒查，Android 8～10 也查），
+    // 回到原本的執行緒照舊改名；確定改成功才登記到新名字（失敗、卡住、取消授權都不登記）
+    if (!File(oldPath).isFile) {
+        azuRenameCasually(oldPath, newPath, isRenamingMultipleFiles, null, callback)
+    } else if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
+        // 本來就在背景（批次改名）：直接查，接著在同一個執行緒改名
+        val takenBefore = org.fossify.commons.helpers.AzuTakenKeep.before(applicationContext, oldPath)
+        azuRenameCasually(oldPath, newPath, isRenamingMultipleFiles, takenBefore, callback)
+    } else {
+        org.fossify.commons.helpers.ensureBackgroundThread {
+            val takenBefore = org.fossify.commons.helpers.AzuTakenKeep.before(applicationContext, oldPath)
+            runOnUiThread { azuRenameCasually(oldPath, newPath, isRenamingMultipleFiles, takenBefore, callback) }
+        }
+    }
+}
+
+private fun BaseSimpleActivity.azuRenameCasually(
+    oldPath: String,
+    newPath: String,
+    isRenamingMultipleFiles: Boolean,
+    takenBefore: org.fossify.commons.helpers.AzuTakenKeep.Taken?,
+    callback: ((success: Boolean, android30RenameFormat: Android30RenameFormat) -> Unit)?
+) {
     val oldFile = File(oldPath)
     val newFile = File(newPath)
     // Azu 相簿：目標名稱已經有檔案時直接停手，不要蓋掉別人的檔案（大小寫不同的改名除外）
@@ -1124,10 +1147,6 @@ private fun BaseSimpleActivity.renameCasually(
     // 媒體庫：系統改名時自己會更新；舊的 updateInMediaStore 在 11 上一定失敗，照路徑刪舊紀錄可能刪到之後重用這個路徑的檔案，
     // 所以只重新掃描新舊兩個路徑（掃描不會刪檔），各掃一次就好（不另外發廣播，批次改名時通知才不會太多）。
     // 直接改名沒成功（例如沒開全部檔案存取權、照片是別的 App 的）照片原封不動，往下走舊做法：會跳系統的授權對話框
-    // Azu 相簿（12/25）：改名前記下媒體庫的拍攝時間，新名字掃描完放回同一個值（見 AzuTakenKeep）
-    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
-        org.fossify.commons.helpers.AzuTakenKeep.rememberNow(applicationContext, newPath, from = oldPath)
-    }
     val azuDirect = org.fossify.commons.helpers.AzuRenameMode.tryDirect(android.os.Build.VERSION.SDK_INT, oldFile, newFile)
     if (azuDirect == org.fossify.commons.helpers.AzuRenameMode.Result.STUCK) {
         toast(R.string.unknown_error_occurred)
@@ -1138,16 +1157,14 @@ private fun BaseSimpleActivity.renameCasually(
         if (!baseConfig.keepLastModified) {
             newFile.setLastModified(System.currentTimeMillis())
         }
+        // 改名成功才登記拍攝時間（綁這次操作和新檔的身分）
+        if (takenBefore != null) org.fossify.commons.helpers.AzuTakenKeep.keepCommitted(newPath, takenBefore, source = oldPath)
         // 只改大小寫時新舊是同一個檔（大小寫不分），只掃新路徑，免得多出一筆舊大小寫的紀錄
-        val azuScan = if (oldPath.equals(newPath, ignoreCase = true)) arrayOf(newPath) else arrayOf(newPath, oldPath)
-        val left = java.util.concurrent.atomic.AtomicInteger(azuScan.size)
-        val azuTaken = org.fossify.commons.helpers.AzuTakenKeep.beforeScan(applicationContext, azuScan.toList())
-        android.media.MediaScannerConnection.scanFile(applicationContext, azuScan, null) { _, _ ->
-            if (left.decrementAndGet() == 0) {
-                org.fossify.commons.helpers.AzuTakenKeep.afterScan(applicationContext, azuScan.toList(), azuTaken)
-                runOnUiThread {
-                    callback?.invoke(true, Android30RenameFormat.NONE)
-                }
+        val azuScan = if (oldPath.equals(newPath, ignoreCase = true)) listOf(newPath) else listOf(newPath, oldPath)
+        // 掃描（含放回拍攝時間）一律走 rescanPaths：背景查媒體庫、只掃一次
+        rescanPaths(azuScan) {
+            runOnUiThread {
+                callback?.invoke(true, Android30RenameFormat.NONE)
             }
         }
         return
@@ -1212,13 +1229,17 @@ private fun BaseSimpleActivity.renameCasually(
             if (!baseConfig.keepLastModified) {
                 newFile.setLastModified(System.currentTimeMillis())
             }
-            updateInMediaStore(oldPath, newPath)
-            scanPathsRecursively(arrayListOf(newPath)) {
-                if (!oldPath.equals(newPath, true)) {
-                    azuDeleteStaleFromMediaStore(oldPath)
-                }
-                runOnUiThread {
-                    callback?.invoke(true, Android30RenameFormat.NONE)
+            // Azu 相簿（12/25）：Android 8～10 也保留拍攝時間：改名成功才登記；先改好媒體庫的路徑再掃描（原本兩件事同時跑）
+            if (takenBefore != null) org.fossify.commons.helpers.AzuTakenKeep.keepCommitted(newPath, takenBefore, source = oldPath)
+            org.fossify.commons.helpers.ensureBackgroundThread {
+                updateInMediaStoreSync(oldPath, newPath)
+                scanPathsRecursively(arrayListOf(newPath)) {
+                    if (!oldPath.equals(newPath, true)) {
+                        azuDeleteStaleFromMediaStore(oldPath)
+                    }
+                    runOnUiThread {
+                        callback?.invoke(true, Android30RenameFormat.NONE)
+                    }
                 }
             }
         }

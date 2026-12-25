@@ -23,4 +23,8 @@ interface DateTakensDao {
 
     @Query("UPDATE OR REPLACE date_takens SET full_path = :newFullPath, filename = :newFilename, parent_path = :newParentPath WHERE full_path = :oldPath COLLATE NOCASE")
     fun movePath(oldPath: String, newFullPath: String, newFilename: String, newParentPath: String)
+
+    // Azu 相簿（12/25）：路徑上以前那張照片的紀錄（刪掉、搬走、別的檔放到同路徑時要清，不然 MediaFetcher 會拿它蓋掉媒體庫的值）
+    @Query("DELETE FROM date_takens WHERE full_path = :path COLLATE NOCASE")
+    fun deletePath(path: String)
 }

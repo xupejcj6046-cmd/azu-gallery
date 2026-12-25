@@ -1246,6 +1246,9 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
     private fun gotDirectories(newDirs: ArrayList<Directory>) {
         mIsGettingDirs = false
         mShouldStopFetching = false
+        // Azu 相簿（azu27 審查第 12 項）：一開始就分配這一輪的編號。之後每個非同步 callback（換畫面、刪資料庫、寫資料庫）
+        // 做事前都再檢查一次，被新的一輪取代了就不做（原本舊一輪晚到的結果會蓋掉新畫面、刪掉新一輪剛寫的資料）
+        val run = mDirsRun.incrementAndGet()
 
         // if hidden item showing is disabled but all Favorite items are hidden, hide the Favorites folder
         if (!config.shouldShowHidden) {
@@ -1265,16 +1268,17 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
 
         var isPlaceholderVisible = dirs.isEmpty()
 
+        val firstDirs = dirs.clone() as ArrayList<Directory>
         runOnUiThread {
-            checkPlaceholderVisibility(dirs)
-            setupAdapter(dirs.clone() as ArrayList<Directory>)
+            if (run != mDirsRun.get()) return@runOnUiThread
+            checkPlaceholderVisibility(firstDirs)
+            setupAdapter(firstDirs, run = run)
         }
 
         // cached folders have been loaded, recheck folders one by one starting with the first displayed
         mLastMediaFetcher?.shouldStop = true
         val fetcher = MediaFetcher(applicationContext)
         mLastMediaFetcher = fetcher
-        val run = mDirsRun.incrementAndGet()
         // 被新的一輪取代了：讀到一半的結果（getFilesFrom 被叫停時只回傳前面一段，甚至是空的）不能拿去更新畫面或刪資料庫
         fun superseded() = run != mDirsRun.get() || fetcher.shouldStop
         val getImages = mIsPickImageIntent || mIsGetImageContentIntent
@@ -1400,13 +1404,14 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
                     sortValue = getDirectorySortingValue(curMedia, path, name, size, mediaCnt)
                 }
 
-                setupAdapter(dirs)
+                setupAdapter(dirs, run = run)
 
                 // update directories and media files in the local db, delete invalid items. Intentionally creating a new thread
                 updateDBDirectory(directory)
                 if (!directory.isRecycleBin() && !directory.areFavorites() && !directory.isAzuVirtual()) {
                     Thread {
                         try {
+                            if (superseded()) return@Thread
                             mediaDB.insertAll(curMedia)
                         } catch (ignored: Exception) {
                         }
@@ -1415,6 +1420,7 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
 
                 if (!directory.isRecycleBin() && !directory.isAzuVirtual()) {
                     getCachedMedia(directory.path, getVideosOnly, getImagesOnly) {
+                        if (superseded()) return@getCachedMedia
                         val mediaToDelete = ArrayList<Medium>()
                         it.forEach {
                             if (!curMedia.contains(it)) {
@@ -1437,7 +1443,7 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
                     directoryDB.deleteDirPath(it.path)
                 }
                 dirs.removeAll(dirsToRemove)
-                setupAdapter(dirs)
+                setupAdapter(dirs, run = run)
             }
         } catch (ignored: Exception) {
         }
@@ -1523,11 +1529,12 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
                 noMediaFolders = noMediaFolders
             )
             dirs.add(newDir)
-            setupAdapter(dirs)
+            setupAdapter(dirs, run = run)
 
             // make sure to create a new thread for these operations, dont just use the common bg thread
             Thread {
                 try {
+                    if (superseded()) return@Thread
                     directoryDB.insert(newDir)
                     if (folder != RECYCLE_BIN && folder != FAVORITES && !AzuVirtualFolders.isVirtual(folder)) {
                         mediaDB.insertAll(newMedia)
@@ -1543,12 +1550,14 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
             checkLastMediaChanged()
         }
 
+        val shownDirs = dirs.clone() as ArrayList<Directory>
         runOnUiThread {
+            if (run != mDirsRun.get()) return@runOnUiThread
             binding.directoriesRefreshLayout.isRefreshing = false
-            checkPlaceholderVisibility(dirs)
+            checkPlaceholderVisibility(shownDirs)
         }
 
-        checkInvalidDirectories(dirs)
+        checkInvalidDirectories(dirs, run)
         if (mDirs.size > 50) {
             excludeSpamFolders()
         }
@@ -1640,13 +1649,16 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
     private fun setupAdapter(
         dirs: ArrayList<Directory>,
         textToSearch: String = binding.mainMenu.getCurrentQuery(),
-        forceRecreate: Boolean = false
+        forceRecreate: Boolean = false,
+        run: Int? = null,
     ) {
         // Azu 相簿：背景掃描也會呼叫這裡；清單還沒建好時，背景和畫面執行緒會各建一個清單、先後換上去（多重畫一次）。
         // 一律回到畫面執行緒做，第二次進來時就看得到第一次建好的清單，只更新內容
+        // [run]：重新整理那一輪的編號（見 gotDirectories）。輪到畫面執行緒時已經有新的一輪就不換（舊結果不能蓋掉新畫面）
+        if (run != null && run != mDirsRun.get()) return
         if (Looper.myLooper() != Looper.getMainLooper()) {
             val copy = dirs.clone() as ArrayList<Directory>
-            runOnUiThread { if (!isDestroyed) setupAdapter(copy, textToSearch, forceRecreate) }
+            runOnUiThread { if (!isDestroyed) setupAdapter(copy, textToSearch, forceRecreate, run) }
             return
         }
         val currAdapter = binding.directoriesGrid.adapter
@@ -1734,7 +1746,7 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
         binding.directoriesFastscroller.setScrollVertically(!scrollHorizontally)
     }
 
-    private fun checkInvalidDirectories(dirs: ArrayList<Directory>) {
+    private fun checkInvalidDirectories(dirs: ArrayList<Directory>, run: Int) {
         val invalidDirs = ArrayList<Directory>()
         val OTGPath = config.OTGPath
         dirs.filter { !it.areFavorites() && !it.isRecycleBin() && !it.isAzuVirtual() }.forEach {
@@ -1780,8 +1792,9 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
         }
 
         if (invalidDirs.isNotEmpty()) {
+            if (run != mDirsRun.get()) return
             dirs.removeAll(invalidDirs)
-            setupAdapter(dirs)
+            setupAdapter(dirs, run = run)
             invalidDirs.forEach {
                 try {
                     directoryDB.deleteDirPath(it.path)

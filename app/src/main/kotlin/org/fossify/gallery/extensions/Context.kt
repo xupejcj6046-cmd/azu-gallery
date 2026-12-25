@@ -1141,6 +1141,14 @@ fun Context.getUpdatedDeletedMedia(): ArrayList<Medium> {
 
 fun Context.deleteDBPath(path: String) {
     deleteMediumWithPath(path.replaceFirst(recycleBinPath, RECYCLE_BIN))
+    // Azu 相簿（12/25）：照片刪掉了，App 記的拍攝日期也清掉（不然之後放到同路徑的別張照片會拿到它）；
+    // 這裡也用來清快取（檔案可能還在，只是這次沒列出來），檔案真的不在了才清
+    if (!path.startsWith(recycleBinPath) && !java.io.File(path).exists()) {
+        try {
+            dateTakensDB.deletePath(path)
+        } catch (ignored: Exception) {
+        }
+    }
 }
 
 fun Context.deleteMediumWithPath(path: String) {
