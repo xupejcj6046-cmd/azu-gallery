@@ -160,6 +160,9 @@ class EditActivity : BaseCropActivity() {
     private var azuSourceLastModified = 0L
     // 這次存好的檔要用的修改時間：新檔照原圖的；蓋掉已經存在的檔是再加 1 秒（見 AzuMediaDates.afterContentChange）
     private var azuSavedTime = 0L
+    // Azu 相簿 12/25：存檔前的拍攝時間（媒體庫、App 表），重新掃描後寫回，見 AzuDateTakenKeep
+    @Volatile
+    private var azuTakenBefore: org.fossify.gallery.azu.AzuDateTakenKeep.Snapshot? = null
     private var oldExif: ExifInterface? = null
     private var filterInitialBitmap: Bitmap? = null
     private var originalUri: Uri? = null
@@ -1357,6 +1360,12 @@ class EditActivity : BaseCropActivity() {
                     return@ensureBackgroundThread
                 }
                 azuSavedTime = azuTimeAfterSave(file)
+                // 寫檔之前記下拍攝時間：蓋掉已經存在的檔記它自己的，另存新檔記原圖的
+                azuTakenBefore = if (file.exists()) {
+                    org.fossify.gallery.azu.AzuDateTakenKeep.snapshot(this, file.absolutePath, null)
+                } else {
+                    org.fossify.gallery.azu.AzuDateTakenKeep.snapshot(this, azuSourceFile()?.absolutePath, azuSourceUri)
+                }
                 if (showSavingToast) {
                     toast(org.fossify.commons.R.string.saving)
                 }
@@ -1535,8 +1544,16 @@ class EditActivity : BaseCropActivity() {
 
     private fun scanFinalPath(path: String) {
         val paths = arrayListOf(path)
+        val takenBefore = azuTakenBefore
         rescanPaths(paths) {
-            fixDateTaken(paths, false)
+            // Azu 相簿 12/25：編輯器存檔不跑 fixDateTaken（它照手機時區重算，EXIF 沒寫時區時 Android 9 會差 8 小時），
+            // 改成把存檔前的拍攝時間寫回去；裁切給別的 App（或沒記到）照舊
+            if (isCropIntent || takenBefore == null) {
+                fixDateTaken(paths, false)
+            } else {
+                val source = azuSourceFile()?.absolutePath
+                ensureBackgroundThread { org.fossify.gallery.azu.AzuDateTakenKeep.restore(this, path, source, takenBefore) }
+            }
             // Azu 相簿：掃描會照檔案時間重寫媒體庫日期；檔案時間改不了（SAF）時再改回原檔的
             if (!isCropIntent) AzuKeepDates.afterRescan(this, path, azuSavedTime)
             // Azu 相簿：記下存好之後的檔案大小和時間（之後改名、搬走才認得回來）
