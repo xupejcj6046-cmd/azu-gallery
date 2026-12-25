@@ -1068,6 +1068,25 @@ class SettingsActivity : SimpleActivity() {
     }
 
     private fun setupEmptyRecycleBin() {
+        azuRefreshRecycleBinSize()
+
+        binding.settingsEmptyRecycleBinHolder.setOnClickListener {
+            if (mRecycleBinContentSize == 0L) {
+                toast(org.fossify.commons.R.string.recycle_bin_empty)
+            } else {
+                showRecycleBinEmptyingDialog {
+                    // azu27 第五輪（Codex 第 16 項、Claude 第 10 項）：清完照實際剩下的重算大小（原本不等結果就顯示 0 B，
+                    // 有刪不掉的時候下一次按會直接說「回收桶是空的」）
+                    emptyTheRecycleBin {
+                        azuRefreshRecycleBinSize()
+                    }
+                }
+            }
+        }
+    }
+
+    /** 回收桶現在佔多少（背景算好再顯示） */
+    private fun azuRefreshRecycleBinSize() {
         ensureBackgroundThread {
             try {
                 // Azu 相簿（12/25）：沒紀錄的回收桶檔先補建，大小才算得到（見 AzuTrashAdopt）
@@ -1085,19 +1104,7 @@ class SettingsActivity : SimpleActivity() {
             }
 
             runOnUiThread {
-                binding.settingsEmptyRecycleBinSize.text = mRecycleBinContentSize.formatSize()
-            }
-        }
-
-        binding.settingsEmptyRecycleBinHolder.setOnClickListener {
-            if (mRecycleBinContentSize == 0L) {
-                toast(org.fossify.commons.R.string.recycle_bin_empty)
-            } else {
-                showRecycleBinEmptyingDialog {
-                    emptyTheRecycleBin()
-                    mRecycleBinContentSize = 0L
-                    binding.settingsEmptyRecycleBinSize.text = 0L.formatSize()
-                }
+                if (!isDestroyed) binding.settingsEmptyRecycleBinSize.text = mRecycleBinContentSize.formatSize()
             }
         }
     }

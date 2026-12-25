@@ -380,4 +380,18 @@
     <string name="azu_restore_partial">%1$d item(s) could not be put back and are still in the recycle bin</string>
     <string name="azu_empty_bin_partial">%1$d item(s) could not be deleted and are still in the recycle bin</string>
     <string name="azu_bin_keep_old_failed">An older copy with the same name is in the recycle bin and could not be kept aside, so %1$d item(s) were not moved</string>
+    <!-- azu27 第五輪：丟回收桶、還原、清空的結果（原因分開講、數字對得上） -->
+    <string name="azu_bin_partial">%1$d item(s) were not moved to the recycle bin and are still in place: %2$s</string>
+    <string name="azu_bin_reason_taken">%1$d could not read the original date taken (try again in a few seconds)</string>
+    <string name="azu_bin_reason_old">%1$d have an older file with the same name in the recycle bin that could not be kept aside</string>
+    <string name="azu_bin_reason_copy">%1$d could not be copied into the recycle bin</string>
+    <string name="azu_bin_reason_kept">%1$d originals were not deleted (cancelled or not allowed)</string>
+    <string name="azu_restore_need_permission">%1$d item(s) were not put back yet: storage access is needed. Allow it, then tap Restore again</string>
+    <string name="azu_restore_trash_left">%1$d item(s) were put back, but their copies in the recycle bin could not be deleted. You can remove them from the recycle bin later</string>
+    <string name="azu_empty_bin_partial_not_disabled">%1$d item(s) could not be deleted, so the recycle bin stays on (turning it off would hide them)</string>
+    <!-- azu27 第五輪：編輯器存檔被擋下時講清楚「這次沒存、編輯內容還在、可以再按一次」 -->
+    <string name="azu_edit_copy_date_failed">Couldn\'t read the original photo\'s date taken, so nothing was saved this time. Your edits are still here, tap Save again</string>
+    <string name="azu_edit_taken_unknown">The system couldn\'t read this photo\'s date taken right now, so nothing was saved this time. Your edits are still here, wait a few seconds and tap Save again</string>
+    <!-- azu27 第五輪：Android 11 以上手動修正拍攝日期只改阿梓相簿自己的日期表 -->
+    <string name="azu_dates_fixed_app_only">Fixed the dates shown in Azu Gallery. On Android 11 and later the system doesn\'t let apps change a photo\'s own date taken, so other apps still show the old date</string>
 </resources>

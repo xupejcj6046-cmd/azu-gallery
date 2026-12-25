@@ -162,6 +162,27 @@ abstract class BaseSimpleActivity : EdgeToEdgeActivity() {
         var funAfterTrash30File: ((success: Boolean) -> Unit)? = null
         var funRecoverableSecurity: ((success: Boolean) -> Unit)? = null
         var funAfterManageMediaPermission: (() -> Unit)? = null
+
+        /*
+         * azu27 第五輪（Codex 第 12 項）：授權框、系統確認框的回呼各只有一格（靜態欄位）。
+         * 新的要求進來時，前一個還在等的先回報「沒成」（false）：原本直接蓋掉，前一個操作永遠等不到結果
+         * （畫面卡住、剛抄進回收桶的照片一直卡在處理中）。結果回來就拿走（清掉），不留著舊的回呼和 Activity。
+         */
+        fun azuSetSafCallback(callback: (success: Boolean) -> Unit) {
+            val old = funAfterSAFPermission
+            funAfterSAFPermission = callback
+            org.fossify.commons.helpers.AzuCallbackSlot.abandon(old, callback)
+        }
+
+        fun azuSetSdk30Callback(callback: (success: Boolean) -> Unit) {
+            val old = funAfterSdk30Action
+            funAfterSdk30Action = callback
+            org.fossify.commons.helpers.AzuCallbackSlot.abandon(old, callback)
+        }
+
+        fun azuTakeSafCallback(): ((success: Boolean) -> Unit)? = funAfterSAFPermission.also { funAfterSAFPermission = null }
+
+        fun azuTakeSdk30Callback(): ((success: Boolean) -> Unit)? = funAfterSdk30Action.also { funAfterSdk30Action = null }
     }
 
     abstract fun getAppIconIDs(): ArrayList<Int>
@@ -403,6 +424,8 @@ abstract class BaseSimpleActivity : EdgeToEdgeActivity() {
 
                 if (treeUri != checkedUri) {
                     toast(getString(R.string.wrong_folder_selected, checkedDocumentPath))
+                    // azu27 第五輪（Codex 第 12 項）：選錯資料夾這次就算沒授權（原本直接結束，等結果的操作永遠等不到）
+                    azuTakeSdk30Callback()?.invoke(false)
                     return
                 }
 
@@ -413,7 +436,7 @@ abstract class BaseSimpleActivity : EdgeToEdgeActivity() {
                 funAfterSdk30Action = null
                 funAfter?.invoke(true)
             } else {
-                funAfterSdk30Action?.invoke(false)
+                azuTakeSdk30Callback()?.invoke(false)
             }
 
         } else if (requestCode == OPEN_DOCUMENT_TREE_FOR_SDK_30) {
@@ -425,6 +448,8 @@ abstract class BaseSimpleActivity : EdgeToEdgeActivity() {
                     val level = getFirstParentLevel(checkedDocumentPath)
                     val firstParentPath = checkedDocumentPath.getFirstParentPath(this, level)
                     toast(getString(R.string.wrong_folder_selected, humanizePath(firstParentPath)))
+                    // azu27 第五輪（Codex 第 12 項）：選錯資料夾這次就算沒授權（原本直接結束，等結果的操作永遠等不到）
+                    azuTakeSdk30Callback()?.invoke(false)
                     return
                 }
 
@@ -435,7 +460,7 @@ abstract class BaseSimpleActivity : EdgeToEdgeActivity() {
                 funAfterSdk30Action = null
                 funAfter?.invoke(true)
             } else {
-                funAfterSdk30Action?.invoke(false)
+                azuTakeSdk30Callback()?.invoke(false)
             }
 
         } else if (requestCode == OPEN_DOCUMENT_TREE_FOR_ANDROID_DATA_OR_OBB) {
@@ -444,6 +469,8 @@ abstract class BaseSimpleActivity : EdgeToEdgeActivity() {
                     if (resultData.dataString == baseConfig.OTGTreeUri || resultData.dataString == baseConfig.sdTreeUri) {
                         val pathToSelect = createAndroidDataOrObbPath(checkedDocumentPath)
                         toast(getString(R.string.wrong_folder_selected, pathToSelect))
+                        // azu27 第五輪（Codex 第 12 項）：選錯就算這次沒授權（原本直接結束，等結果的操作永遠等不到）
+                        azuTakeSafCallback()?.invoke(false)
                         return
                     }
 
@@ -456,8 +483,7 @@ abstract class BaseSimpleActivity : EdgeToEdgeActivity() {
                         treeUri!!,
                         takeFlags
                     )
-                    funAfterSAFPermission?.invoke(true)
-                    funAfterSAFPermission = null
+                    azuTakeSafCallback()?.invoke(true)
                 } else {
                     toast(
                         getString(
@@ -481,7 +507,7 @@ abstract class BaseSimpleActivity : EdgeToEdgeActivity() {
                     }
                 }
             } else {
-                funAfterSAFPermission?.invoke(false)
+                azuTakeSafCallback()?.invoke(false)
             }
         } else if (requestCode == OPEN_DOCUMENT_TREE_SD) {
             if (resultCode == RESULT_OK && resultData != null && resultData.data != null) {
@@ -491,12 +517,13 @@ abstract class BaseSimpleActivity : EdgeToEdgeActivity() {
                 if (isProperSDRootFolder(resultData.data!!) && isProperPartition) {
                     if (resultData.dataString == baseConfig.OTGTreeUri) {
                         toast(R.string.sd_card_usb_same)
+                        // azu27 第五輪（Codex 第 12 項）：選錯就算這次沒授權
+                        azuTakeSafCallback()?.invoke(false)
                         return
                     }
 
                     saveTreeUri(resultData)
-                    funAfterSAFPermission?.invoke(true)
-                    funAfterSAFPermission = null
+                    azuTakeSafCallback()?.invoke(true)
                 } else {
                     toast(R.string.wrong_root_selected)
                     val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
@@ -508,7 +535,7 @@ abstract class BaseSimpleActivity : EdgeToEdgeActivity() {
                     }
                 }
             } else {
-                funAfterSAFPermission?.invoke(false)
+                azuTakeSafCallback()?.invoke(false)
             }
         } else if (requestCode == OPEN_DOCUMENT_TREE_OTG) {
             if (resultCode == RESULT_OK && resultData != null && resultData.data != null) {
@@ -517,7 +544,7 @@ abstract class BaseSimpleActivity : EdgeToEdgeActivity() {
                     .matches() && resultData.dataString!!.contains(partition))
                 if (isProperOTGRootFolder(resultData.data!!) && isProperPartition) {
                     if (resultData.dataString == baseConfig.sdTreeUri) {
-                        funAfterSAFPermission?.invoke(false)
+                        azuTakeSafCallback()?.invoke(false)
                         toast(R.string.sd_card_usb_same)
                         return
                     }
@@ -534,8 +561,7 @@ abstract class BaseSimpleActivity : EdgeToEdgeActivity() {
                         takeFlags
                     )
 
-                    funAfterSAFPermission?.invoke(true)
-                    funAfterSAFPermission = null
+                    azuTakeSafCallback()?.invoke(true)
                 } else {
                     toast(R.string.wrong_root_selected_usb)
                     val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
@@ -547,7 +573,7 @@ abstract class BaseSimpleActivity : EdgeToEdgeActivity() {
                     }
                 }
             } else {
-                funAfterSAFPermission?.invoke(false)
+                azuTakeSafCallback()?.invoke(false)
             }
         } else if (requestCode == SELECT_EXPORT_SETTINGS_FILE_INTENT && resultCode == RESULT_OK && resultData != null && resultData.data != null) {
             val outputStream = contentResolver.openOutputStream(resultData.data!!)
@@ -558,14 +584,21 @@ abstract class BaseSimpleActivity : EdgeToEdgeActivity() {
             funAfterSdk30Action = null
             funAfter?.invoke(resultCode == RESULT_OK)
         } else if (requestCode == RECOVERABLE_SECURITY_HANDLER) {
-            funRecoverableSecurity?.invoke(resultCode == RESULT_OK)
+            // azu27 第五輪（Codex 第 12 項）：先拿走再叫（回呼裡又要一次授權時，新的那個不會被這裡清掉）
+            val funAfter = funRecoverableSecurity
             funRecoverableSecurity = null
+            funAfter?.invoke(resultCode == RESULT_OK)
         } else if (requestCode == UPDATE_FILE_SDK_30_HANDLER) {
-            funAfterUpdate30File?.invoke(resultCode == RESULT_OK)
+            // azu27 第五輪（Codex 第 12 項）：用過就清掉（原本一直留著，之後別的結果可能叫到這次的回呼）
+            val funAfter = funAfterUpdate30File
+            funAfterUpdate30File = null
+            funAfter?.invoke(resultCode == RESULT_OK)
         } else if (requestCode == MANAGE_MEDIA_RC) {
             funAfterManageMediaPermission?.invoke()
         } else if (requestCode == TRASH_FILE_SDK_30_HANDLER) {
-            funAfterTrash30File?.invoke(resultCode == RESULT_OK)
+            val funAfter = funAfterTrash30File
+            funAfterTrash30File = null
+            funAfter?.invoke(resultCode == RESULT_OK)
         }
     }
 
@@ -693,7 +726,7 @@ abstract class BaseSimpleActivity : EdgeToEdgeActivity() {
             callback(true)
             false
         } else if (isShowingSAFDialog(path) || isShowingOTGDialog(path)) {
-            funAfterSAFPermission = callback
+            azuSetSafCallback(callback)
             true
         } else {
             callback(true)
@@ -711,7 +744,7 @@ abstract class BaseSimpleActivity : EdgeToEdgeActivity() {
             callback(true)
             false
         } else if (isShowingSAFDialogSdk30(path, showRationale)) {
-            funAfterSdk30Action = callback
+            azuSetSdk30Callback(callback)
             true
         } else {
             callback(true)
@@ -741,7 +774,7 @@ abstract class BaseSimpleActivity : EdgeToEdgeActivity() {
             callback(true)
             false
         } else if (isShowingSAFCreateDocumentDialogSdk30(path)) {
-            funAfterSdk30Action = callback
+            azuSetSdk30Callback(callback)
             true
         } else {
             callback(true)
@@ -759,7 +792,7 @@ abstract class BaseSimpleActivity : EdgeToEdgeActivity() {
             callback(true)
             false
         } else if (isShowingAndroidSAFDialog(path, openInSystemAppAllowed)) {
-            funAfterSAFPermission = callback
+            azuSetSafCallback(callback)
             true
         } else {
             callback(true)
@@ -774,7 +807,7 @@ abstract class BaseSimpleActivity : EdgeToEdgeActivity() {
             return
         }
 
-        funAfterSAFPermission = callback
+        azuSetSafCallback(callback)
         WritePermissionDialog(this, WritePermissionDialogMode.Otg) {
             Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
                 try {
@@ -799,7 +832,7 @@ abstract class BaseSimpleActivity : EdgeToEdgeActivity() {
     fun deleteSDK30Uris(uris: List<Uri>, callback: (success: Boolean) -> Unit) {
         hideKeyboard()
         if (isRPlus()) {
-            funAfterSdk30Action = callback
+            azuSetSdk30Callback(callback)
             try {
                 val deleteRequest =
                     MediaStore.createDeleteRequest(contentResolver, uris).intentSender
@@ -830,6 +863,9 @@ abstract class BaseSimpleActivity : EdgeToEdgeActivity() {
                 startIntentSenderForResult(trashRequest, TRASH_FILE_SDK_30_HANDLER, null, 0, 0, 0)
             } catch (e: Exception) {
                 showErrorToast(e)
+                // azu27 第五輪（Codex 第 12 項）：確認框跳不出來也要回報（沒成），等結果的地方才不會一直等
+                funAfterTrash30File = null
+                callback(false)
             }
         } else {
             callback(false)
@@ -849,6 +885,9 @@ abstract class BaseSimpleActivity : EdgeToEdgeActivity() {
                 startIntentSenderForResult(writeRequest, UPDATE_FILE_SDK_30_HANDLER, null, 0, 0, 0)
             } catch (e: Exception) {
                 showErrorToast(e)
+                // azu27 第五輪（Codex 第 12 項）：確認框跳不出來也要回報（沒成），等結果的地方才不會一直等
+                funAfterUpdate30File = null
+                callback(false)
             }
         } else {
             callback(false)

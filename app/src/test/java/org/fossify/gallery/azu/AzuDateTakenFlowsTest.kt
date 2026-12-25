@@ -99,7 +99,14 @@ class AzuDateTakenFlowsTest {
         // 丟進去之前查（原檔那筆之後會被刪）、每條路（正常、OTG、出錯）都存；NULL 也記
         assertTrue(trash.indexOf("AzuTakenKeep.queryRows(") in 0 until trash.indexOf("for (source in paths)"))
         assertTrue(trash.contains("it == org.fossify.commons.helpers.AzuTakenKeep.Taken.Null"))
-        assertEquals(3, Regex("""AzuTrashTaken\.saveAll\(""").findAll(trash).count())
+        // azu27 第五輪（Codex 第 4 項）：每一張抄好、驗證過，就在回收桶的鎖裡馬上記（兩個分支各一次；原本整批最後在鎖外面一起寫）
+        assertFalse(trash.contains("AzuTrashTaken.saveAll("))
+        val puts = Regex("""AzuTrashTaken\.put\(this, """).findAll(trash).map { it.range.first }.toList()
+        val locks = Regex("""AzuTrashLock\.withLock""").findAll(trash).map { it.range.first }.toList()
+        assertEquals(2, puts.size)
+        assertEquals(2, locks.size)
+        assertTrue(puts[0] > locks[0] && puts[0] < locks[1])
+        assertTrue(puts[1] > locks[1])
         // azu27 審查（Claude 第 2 項）：App 日期表原路徑那筆不在丟入時刪（原檔還沒刪），原檔確定刪掉才清（見 AzuTrashSafetyTest）
         assertFalse(trash.contains("dateTakensDB.deletePath"))
         // 還原的本體在 azuRestoreRecycleBinPaths（restoreRecycleBinPaths 只是轉過去、沒放回去的跳提示）
@@ -116,7 +123,11 @@ class AzuDateTakenFlowsTest {
         assertTrue(incomplete in 0 until restore.indexOf("mediaDB.updateDeleted("))
         assertTrue(restore.contains("AzuTakenKeep.keepCommitted(destination, it)"))
         val after = restore.substringAfter("rescanPaths(newPaths) {")
-        assertTrue(after.indexOf("AzuTakenKeep.settled(this, destination, store)") in 0 until after.indexOf("AzuTrashTaken.remove(this, trashPath)"))
+        // azu27 第五輪（Codex 第 4 項）：掃描完在鎖裡、只刪「還是這一次記的」那筆（同一路徑後來又丟進來的另一張不碰）
+        val removeAt = after.indexOf("AzuTrashTaken.removeIf(this, trashPath, saved.op)")
+        assertTrue(after.indexOf("AzuTakenKeep.settled(this, destination, store)") in 0 until removeAt)
+        assertTrue(after.indexOf("AzuTrashLock.withLock") in 0 until removeAt)
+        assertFalse(after.contains("AzuTrashTaken.remove(this, trashPath)"))
         assertTrue(act.substringAfter("private fun BaseSimpleActivity.azuEmptyTheRecycleBin(").substringBefore("\nfun ").contains("AzuTrashTaken.clear("))
         assertTrue(act.substringAfter("private fun BaseSimpleActivity.azuKeepOlderRecycleBinCopy(").substringBefore("\nfun ").contains("AzuTrashTaken.move("))
     }

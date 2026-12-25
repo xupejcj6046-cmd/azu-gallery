@@ -813,11 +813,14 @@ fun BaseSimpleActivity.deleteFilesBg(files: List<FileDirItem>, allowDeleteFolder
     val firstFilePath = firstFile.path
     handleSAFDialog(firstFilePath) {
         if (!it) {
+            // azu27 第五輪（Codex 第 18 項）：授權框按取消也要回報（沒刪），等結果的地方才不會一直等
+            runOnUiThread { callback?.invoke(false) }
             return@handleSAFDialog
         }
 
         checkManageMediaOrHandleSAFDialogSdk30(firstFilePath) {
             if (!it) {
+                runOnUiThread { callback?.invoke(false) }
                 return@checkManageMediaOrHandleSAFDialogSdk30
             }
 
@@ -837,35 +840,33 @@ fun BaseSimpleActivity.deleteFilesBg(files: List<FileDirItem>, allowDeleteFolder
     }
 }
 
+/**
+ * azu27 第五輪（Codex 第 18 項）：每一張的結果只算一次（同一張回呼兩次不重算），全部回來了才結算；
+ * 原本看「最後一張」回來就結算（前面的可能還沒回來），而且只要有一張刪掉就回報成功。
+ * 現在回報 true 只代表每一張都刪掉了；呼叫的地方要知道哪幾張刪掉了，請逐張看檔案還在不在。
+ */
 private fun BaseSimpleActivity.deleteFilesCasual(
     files: List<FileDirItem>,
     allowDeleteFolder: Boolean = false,
     callback: ((wasSuccess: Boolean) -> Unit)? = null
 ) {
-    var wasSuccess = false
-    val failedFileDirItems = ArrayList<FileDirItem>()
-    files.forEachIndexed { index, file ->
-        deleteFileBg(file, allowDeleteFolder, true) {
-            if (it) {
-                wasSuccess = true
-            } else {
-                failedFileDirItems.add(file)
-            }
-
-            if (index == files.lastIndex) {
-                if (isRPlus() && failedFileDirItems.isNotEmpty()) {
-                    val fileUris = getFileUrisFromFileDirItems(failedFileDirItems)
-                    deleteSDK30Uris(fileUris) { success ->
-                        runOnUiThread {
-                            callback?.invoke(success)
-                        }
-                    }
-                } else {
-                    runOnUiThread {
-                        callback?.invoke(wasSuccess)
-                    }
+    val done = org.fossify.commons.helpers.AzuBatchDone(files) { failed ->
+        if (isRPlus() && failed.isNotEmpty()) {
+            val fileUris = getFileUrisFromFileDirItems(failed)
+            deleteSDK30Uris(fileUris) { success ->
+                runOnUiThread {
+                    callback?.invoke(success)
                 }
             }
+        } else {
+            runOnUiThread {
+                callback?.invoke(failed.isEmpty())
+            }
+        }
+    }
+    files.forEachIndexed { index, file ->
+        deleteFileBg(file, allowDeleteFolder, true) {
+            done.report(index, file, it)
         }
     }
 }
@@ -918,10 +919,13 @@ fun BaseSimpleActivity.deleteFileBg(
             }
 
             if (!fileDeleted) {
+                // azu27 第五輪（Codex 第 11、18 項）：每一條路都要回報結果（授權框按取消＝沒刪），等結果的地方才不會一直等
                 if (needsStupidWritePermissions(path)) {
                     handleSAFDialog(path) {
                         if (it) {
                             trySAFFileDelete(fileDirItem, allowDeleteFolder, callback)
+                        } else {
+                            callback?.invoke(false)
                         }
                     }
                 } else if (isAccessibleWithSAFSdk30(path)) {
@@ -931,6 +935,8 @@ fun BaseSimpleActivity.deleteFileBg(
                         handleSAFDialogSdk30(path) {
                             if (it) {
                                 deleteDocumentWithSAFSdk30(fileDirItem, allowDeleteFolder, callback)
+                            } else {
+                                callback?.invoke(false)
                             }
                         }
                     }

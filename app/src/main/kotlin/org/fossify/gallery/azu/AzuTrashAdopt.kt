@@ -128,20 +128,50 @@ object AzuTrashAdopt {
      * 安全寫入的紀錄都一起刪了）。
      * azu27 審查（Codex 第 11 項）：逐檔刪、逐檔確認，回傳刪不掉的檔（空的就是全部刪乾淨了）；
      * 呼叫的地方只清掉真的刪掉的那些的紀錄。[delete] 給單元測試模擬刪不掉。
+     * azu27 第五輪：
+     * - Codex 第 17 項：列不出內容的資料夾（權限、讀取錯誤）也算刪不掉（原本當成空的，呼叫的地方會以為全部刪乾淨、把紀錄全清掉）。
+     * - Codex 第 3 項：[skip] 的檔（剛抄進來、原檔還在等刪的）不碰、也不算刪不掉。
      */
-    fun emptyBin(bin: File, roots: Set<String>, delete: (File) -> Boolean = { it.delete() }): List<File> {
+    fun emptyBin(
+        bin: File,
+        roots: Set<String>,
+        skip: (File) -> Boolean = { false },
+        list: (File) -> Array<File>? = { it.listFiles() },
+        delete: (File) -> Boolean = { it.delete() },
+    ): List<File> {
         val left = ArrayList<File>()
-        roots.forEach { r ->
-            val dir = File(bin, r)
-            if (!dir.exists()) return@forEach
-            dir.walkBottomUp().forEach { f ->
+        fun clear(dir: File) {
+            // 列不出內容（權限、讀取錯誤）：裡面可能還有照片，算刪不掉，資料夾也不動
+            val children = list(dir)
+            if (children == null) {
+                left.add(dir)
+                return
+            }
+            children.forEach { f ->
                 if (f.isDirectory) {
-                    f.delete() // 裡面還有刪不掉的檔就留著
-                } else if (!delete(f) && f.exists()) {
+                    clear(f)
+                } else if (!skip(f) && !delete(f) && f.exists()) {
                     left.add(f)
                 }
+            }
+            dir.delete() // 空了才刪得掉；裡面還有刪不掉的、正在處理的就留著
+        }
+        roots.forEach { r ->
+            val dir = File(bin, r)
+            if (dir.isDirectory) {
+                clear(dir)
+            } else if (dir.exists() && !skip(dir) && !delete(dir) && dir.exists()) {
+                left.add(dir)
             }
         }
         return left
     }
+
+    /**
+     * 清空之後可不可以「全部紀錄一起清」（資料庫回收桶那些列、記的拍攝時間、主畫面的回收桶資料夾）：
+     * 沒有刪不掉的、沒有正在處理的，而且每一列對應的檔都確定不在了（Codex 第 17 項：清全部之前再確認一次）。
+     * 不行的話呼叫的地方逐列清（只清檔案不在的）。
+     */
+    fun canClearAll(left: List<File>, pending: Int, rowFiles: List<File>): Boolean =
+        left.isEmpty() && pending == 0 && rowFiles.none { it.exists() }
 }

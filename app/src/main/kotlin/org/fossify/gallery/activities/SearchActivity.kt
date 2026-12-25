@@ -292,12 +292,9 @@ class SearchActivity : SimpleActivity(), MediaOperationsListener {
             val movingItems = resources.getQuantityString(org.fossify.commons.R.plurals.moving_items_into_bin, filtered.size, filtered.size)
             toast(movingItems)
 
-            movePathsInRecycleBin(filtered.map { it.path } as ArrayList<String>) {
-                if (it) {
-                    deleteFilteredFiles(filtered)
-                } else {
-                    toast(org.fossify.commons.R.string.unknown_error_occurred)
-                }
+            // azu27 第五輪（Codex 第 5 項，Claude 第 1 項）：丟回收桶、刪原檔、結算一次做完；只拿掉原檔確定刪掉的，留在原處的放回畫面
+            azuTrashPaths(filtered.map { it.path }) { gone, kept ->
+                azuAfterDeleted(gone, kept)
             }
         } else {
             val deletingItems = resources.getQuantityString(org.fossify.commons.R.plurals.deleting_items, filtered.size, filtered.size)
@@ -308,24 +305,35 @@ class SearchActivity : SimpleActivity(), MediaOperationsListener {
 
     private fun deleteFilteredFiles(filtered: ArrayList<FileDirItem>) {
         deleteFiles(filtered) {
-            // azu27 審查（Claude 第 2 項）：丟進回收桶的照片，原檔確定刪掉了才清 App 日期表那筆（刪除失敗、按取消的不清）
-            ensureBackgroundThread { azuForgetAppDatesOfGone(filtered.map { item -> item.path }) }
-            if (!it) {
-                toast(org.fossify.commons.R.string.unknown_error_occurred)
-                return@deleteFiles
-            }
-
-            mAllMedia.removeAll { filtered.map { it.path }.contains((it as? Medium)?.path) }
-
+            // azu27 第五輪（Codex 第 18 項）：逐張看檔案還在不在，只拿掉真的刪掉的
             ensureBackgroundThread {
+                val gone = filtered.map { it.path }.filter { p -> !getDoesFilePathExist(p) }
                 val useRecycleBin = config.useRecycleBin
-                filtered.forEach {
-                    if (it.path.startsWith(recycleBinPath) || !useRecycleBin) {
-                        deleteDBPath(it.path)
+                gone.forEach { p ->
+                    if (p.startsWith(recycleBinPath) || !useRecycleBin) {
+                        deleteDBPath(p)
                     }
+                }
+                // 真的刪掉了的照片，App 日期表那筆一起清（刪不掉、按取消的不清）
+                azuForgetAppDatesOfGone(gone)
+                val goneSet = gone.toHashSet()
+                val kept = filtered.map { it.path }.filter { it !in goneSet }
+                runOnUiThread {
+                    if (kept.isNotEmpty()) toast(org.fossify.commons.R.string.unknown_error_occurred)
+                    azuAfterDeleted(gone, kept)
                 }
             }
         }
+    }
+
+    /** 刪除結算完（主執行緒）：真的不在了的從清單拿掉；有留在原處的重新整理放回畫面 */
+    private fun azuAfterDeleted(gone: List<String>, kept: List<String>) {
+        if (isDestroyed) return
+        if (gone.isNotEmpty()) {
+            val goneSet = gone.toHashSet()
+            mAllMedia.removeAll { (it as? Medium)?.path in goneSet }
+        }
+        if (kept.isNotEmpty() || gone.isEmpty()) refreshItems()
     }
 
     override fun selectedPaths(paths: ArrayList<String>) {}

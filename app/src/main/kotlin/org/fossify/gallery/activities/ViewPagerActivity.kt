@@ -117,8 +117,7 @@ import org.fossify.gallery.extensions.isDownloadsFolder
 import org.fossify.gallery.extensions.launchResizeImageDialog
 import org.fossify.gallery.extensions.launchSettings
 import org.fossify.gallery.extensions.mediaDB
-import org.fossify.gallery.extensions.azuForgetAppDatesOfGone
-import org.fossify.gallery.extensions.movePathsInRecycleBin
+import org.fossify.gallery.extensions.azuTrashPaths
 import org.fossify.gallery.extensions.openEditor
 import org.fossify.gallery.extensions.openPath
 import org.fossify.gallery.extensions.restoreRecycleBinPath
@@ -1477,6 +1476,8 @@ class ViewPagerActivity : BaseViewerActivity(), ViewPager.OnPageChangeListener, 
                     return@checkManageMediaOrHandleSAFDialogSdk30
                 }
 
+                // azu27 第五輪（Codex 第 14 項）：先記下刪之前的清單（同樣的順序），沒丟成的時候照原樣放回去
+                val before = ArrayList(mMediaFiles)
                 mIgnoredPaths.add(fileDirItem.path)
                 val media = mMediaFiles.filter { !mIgnoredPaths.contains(it.path) } as ArrayList<Medium>
                 if (media.isNotEmpty()) {
@@ -1489,29 +1490,22 @@ class ViewPagerActivity : BaseViewerActivity(), ViewPager.OnPageChangeListener, 
                     onPageSelected(0)
                 }
 
-                movePathsInRecycleBin(arrayListOf(path)) {
-                    if (it) {
-                        tryDeleteFileDirItem(fileDirItem, false, false) { deleted ->
-                            mIgnoredPaths.remove(fileDirItem.path)
-                            // azu27 審查（Claude 第 2 項）：原檔確定刪掉了才清 App 日期表那筆（刪除失敗、按取消的不清）
-                            ensureBackgroundThread { azuForgetAppDatesOfGone(listOf(fileDirItem.path)) }
-                            if (!deleted) {
-                                // azu27 審查（Codex 第 21 項）：沒刪掉（系統刪除確認按取消…）不能當成刪掉了：照片放回畫面、不提供「復原」
-                                runOnUiThread { refreshViewPager() }
-                                return@tryDeleteFileDirItem
-                            }
-                            if (media.isEmpty()) {
-                                deleteDirectoryIfEmpty()
-                                finish()
-                            } else {
-                                // 點子 12/25 B3：丟進回收桶後幾秒內可以按「復原」
-                                runOnUiThread {
-                                    org.fossify.gallery.azu.AzuUndoBin.offer(this, binding.root, listOf(path)) { refreshViewPager() }
-                                }
-                            }
-                        }
+                // azu27 第五輪（Codex 第 5、14 項）：丟回收桶、刪原檔、結算一次做完（azuTrashPaths 刪完逐張核對）
+                azuTrashPaths(listOf(path)) { gone, _ ->
+                    mIgnoredPaths.remove(fileDirItem.path)
+                    val deleted = path in gone
+                    if (!deleted) {
+                        // 沒丟成（查不到拍攝日期、同名舊檔移不開、系統刪除確認按取消…）不能當成刪掉了：
+                        // 照片放回畫面、停回那一張，不提供「復原」（原因 azuTrashPaths 已經提示）
+                        azuPutBack(path, before)
+                        return@azuTrashPaths
+                    }
+                    if (media.isEmpty()) {
+                        deleteDirectoryIfEmpty()
+                        finish()
                     } else {
-                        toast(org.fossify.commons.R.string.unknown_error_occurred)
+                        // 點子 12/25 B3：丟進回收桶後幾秒內可以按「復原」
+                        org.fossify.gallery.azu.AzuUndoBin.offer(this, binding.root, listOf(path)) { refreshViewPager() }
                     }
                 }
             }
@@ -1520,7 +1514,25 @@ class ViewPagerActivity : BaseViewerActivity(), ViewPager.OnPageChangeListener, 
         }
     }
 
+    /**
+     * azu27 第五輪（Codex 第 14 項）：丟回收桶沒成功：解除忽略，照刪之前的清單（同樣的順序，隨機排序也一樣）放回去、停回那一張。
+     * 原本只跳「發生未知錯誤」，照片一直被畫面藏著；隨機排序時 refreshViewPager 也不會重新抓清單。
+     */
+    private fun azuPutBack(path: String, before: List<Medium>) {
+        if (isDestroyed) return
+        mIgnoredPaths.remove(path)
+        val media = before.filter { !mIgnoredPaths.contains(it.path) } as ArrayList<Medium>
+        if (media.isEmpty()) return
+        refreshUI(media, false)
+        val index = media.indexOfFirst { it.path == path }
+        if (index >= 0 && index != binding.viewPager.currentItem) binding.viewPager.currentItem = index
+        val isRandomSorting = config.getFolderSorting(mDirectory) and SORT_BY_RANDOM != 0
+        if (!isRandomSorting) refreshViewPager()
+    }
+
     private fun handleDeletion(fileDirItem: FileDirItem) {
+        // azu27 第五輪（Codex 第 3 項）：回收桶裡剛抄進來、原檔還在等刪的那一份不能在這裡永久刪掉
+        if (org.fossify.gallery.azu.AzuTrashLock.isPending(fileDirItem.path)) return
         checkManageMediaOrHandleSAFDialogSdk30(fileDirItem.path) {
             if (!it) {
                 return@checkManageMediaOrHandleSAFDialogSdk30

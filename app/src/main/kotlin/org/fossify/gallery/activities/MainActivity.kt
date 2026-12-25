@@ -111,7 +111,7 @@ import org.fossify.gallery.extensions.launchCamera
 import org.fossify.gallery.extensions.launchSettings
 import org.fossify.gallery.extensions.mediaDB
 import org.fossify.gallery.extensions.azuForgetAppDatesOfGone
-import org.fossify.gallery.extensions.movePathsInRecycleBin
+import org.fossify.gallery.extensions.azuTrashPaths
 import org.fossify.gallery.extensions.movePinnedDirectoriesToFront
 import org.fossify.gallery.extensions.openRecycleBin
 import org.fossify.gallery.extensions.removeInvalidDBDirectories
@@ -905,12 +905,11 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
             val pathsToDelete = ArrayList<String>()
             itemsToDelete.mapTo(pathsToDelete) { it.path }
 
-            movePathsInRecycleBin(pathsToDelete) {
-                if (it) {
-                    deleteFilteredFileDirItems(itemsToDelete, folders)
-                } else {
-                    toast(org.fossify.commons.R.string.unknown_error_occurred)
-                }
+            // azu27 第五輪（Codex 第 5 項，Claude 第 1 項）：丟回收桶、刪原檔、結算一次做完；只刪真的抄好的那些的原檔，
+            // 被擋下的照片留在原處（不再整批算失敗、跳「發生未知錯誤」）
+            azuTrashPaths(pathsToDelete) { _, _ ->
+                refreshItems()
+                azuCleanUpFolders(folders)
             }
         } else {
             deleteFilteredFileDirItems(itemsToDelete, folders)
@@ -921,29 +920,33 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
         fileDirItems: ArrayList<FileDirItem>,
         folders: ArrayList<File>
     ) {
-        val OTGPath = config.OTGPath
         deleteFiles(fileDirItems) {
             runOnUiThread {
                 refreshItems()
             }
-            // azu27 審查（Claude 第 2 項）：丟進回收桶的照片，原檔確定刪掉了才清 App 日期表那筆（刪除失敗、按取消的不清）
+            // 真的刪掉了的照片，App 日期表那筆一起清（刪不掉、按取消的不清）
             ensureBackgroundThread { azuForgetAppDatesOfGone(fileDirItems.map { item -> item.path }) }
+            azuCleanUpFolders(folders)
+        }
+    }
 
-            ensureBackgroundThread {
-                folders.filter { !getDoesFilePathExist(it.absolutePath, OTGPath) }.forEach {
-                    directoryDB.deleteDirPath(it.absolutePath)
+    /** 刪完之後：資料夾不在了的拿掉紀錄；設定了「刪掉空資料夾」的把變空的資料夾刪掉（裡面還有照片的不動） */
+    private fun azuCleanUpFolders(folders: ArrayList<File>) {
+        val OTGPath = config.OTGPath
+        ensureBackgroundThread {
+            folders.filter { !getDoesFilePathExist(it.absolutePath, OTGPath) }.forEach {
+                directoryDB.deleteDirPath(it.absolutePath)
+            }
+
+            if (config.deleteEmptyFolders) {
+                folders.filter {
+                    !it.absolutePath.isDownloadsFolder()
+                            && it.isDirectory
+                            && it.toFileDirItem(this).getProperFileCount(this, true) == 0
                 }
-
-                if (config.deleteEmptyFolders) {
-                    folders.filter {
-                        !it.absolutePath.isDownloadsFolder()
-                                && it.isDirectory
-                                && it.toFileDirItem(this).getProperFileCount(this, true) == 0
+                    .forEach {
+                        tryDeleteFileDirItem(it.toFileDirItem(this), true, true)
                     }
-                        .forEach {
-                            tryDeleteFileDirItem(it.toFileDirItem(this), true, true)
-                        }
-                }
             }
         }
     }

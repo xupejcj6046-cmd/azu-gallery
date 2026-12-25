@@ -378,4 +378,18 @@
     <string name="azu_restore_partial">有 %1$d 個沒放回去，還在回收桶裡</string>
     <string name="azu_empty_bin_partial">有 %1$d 個刪不掉，還留在回收桶裡</string>
     <string name="azu_bin_keep_old_failed">回收桶裡有同名的舊檔，沒辦法先改名留著，所以有 %1$d 個沒丟進去</string>
+    <!-- azu27 第五輪：丟回收桶、還原、清空的結果（原因分開講、數字對得上） -->
+    <string name="azu_bin_partial">有 %1$d 張沒丟進回收桶，照片還在原處：%2$s</string>
+    <string name="azu_bin_reason_taken">%1$d 張讀不到原本的拍攝日期（等幾秒再刪一次）</string>
+    <string name="azu_bin_reason_old">%1$d 張在回收桶裡有同名的舊檔移不開</string>
+    <string name="azu_bin_reason_copy">%1$d 張抄不進回收桶</string>
+    <string name="azu_bin_reason_kept">%1$d 張原檔沒刪掉（按了取消或系統不讓刪）</string>
+    <string name="azu_restore_need_permission">有 %1$d 張還沒放回去：要先允許存取記憶卡或資料夾，允許後再按一次還原</string>
+    <string name="azu_restore_trash_left">有 %1$d 張已經放回原處，但回收桶裡那份刪不掉，之後可以在回收桶清掉</string>
+    <string name="azu_empty_bin_partial_not_disabled">有 %1$d 個刪不掉，回收桶先不關閉（關了這些就看不到了）</string>
+    <!-- azu27 第五輪：編輯器存檔被擋下時講清楚「這次沒存、編輯內容還在、可以再按一次」 -->
+    <string name="azu_edit_copy_date_failed">讀不到原圖的拍攝日期，這次沒存，編輯內容還在，可以再按一次儲存</string>
+    <string name="azu_edit_taken_unknown">系統暫時讀不到這張的拍攝日期，這次沒存，編輯內容還在，等幾秒再按一次儲存</string>
+    <!-- azu27 第五輪：Android 11 以上手動修正拍攝日期只改阿梓相簿自己的日期表 -->
+    <string name="azu_dates_fixed_app_only">已修正阿梓相簿裡顯示的日期。Android 11 以上系統不讓 App 改照片本身的拍攝日期，其他 App 看到的不變</string>
 </resources>

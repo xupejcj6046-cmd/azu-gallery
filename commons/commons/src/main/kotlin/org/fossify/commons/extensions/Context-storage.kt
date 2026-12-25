@@ -438,17 +438,19 @@ fun Context.azuDeleteStaleFromMediaStore(path: String) {
 fun Context.rescanAndDeletePath(path: String, callback: () -> Unit) {
     val SCAN_FILE_MAX_DURATION = 1000L
     val scanFileHandler = Handler(Looper.getMainLooper())
+    // azu27 第五輪（Codex 第 18 項）：逾時和掃描完成只算一次（掃描超過 1 秒時原本會回報兩次「刪好了」）
+    val done = java.util.concurrent.atomic.AtomicBoolean(false)
     scanFileHandler.postDelayed({
-        callback()
+        if (done.compareAndSet(false, true)) callback()
     }, SCAN_FILE_MAX_DURATION)
 
     MediaScannerConnection.scanFile(applicationContext, arrayOf(path), null) { path, uri ->
         scanFileHandler.removeCallbacksAndMessages(null)
         try {
-            applicationContext.contentResolver.delete(uri, null, null)
+            if (uri != null) applicationContext.contentResolver.delete(uri, null, null)
         } catch (e: Exception) {
         }
-        callback()
+        if (done.compareAndSet(false, true)) callback()
     }
 }
 
@@ -856,6 +858,9 @@ fun Context.trySAFFileDelete(fileDirItem: FileDirItem, allowDeleteFolder: Boolea
     if (fileDeleted) {
         deleteFromMediaStore(fileDirItem.path)
         callback?.invoke(true)
+    } else {
+        // azu27 第五輪（Codex 第 18 項）：沒刪掉也要回報，等結果的地方才不會一直等
+        callback?.invoke(false)
     }
 }
 

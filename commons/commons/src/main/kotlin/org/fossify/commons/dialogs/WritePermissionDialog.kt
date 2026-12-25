@@ -118,8 +118,14 @@ class WritePermissionDialog(activity: Activity, val writePermissionDialogMode: W
         activity.getAlertDialogBuilder()
             .setPositiveButton(R.string.ok) { _, _ -> dialogConfirmed() }
             .setOnCancelListener {
-                BaseSimpleActivity.funAfterSAFPermission?.invoke(false)
-                BaseSimpleActivity.funAfterSAFPermission = null
+                // azu27 第五輪（Codex 第 12 項）：Android 11 以上的資料夾授權說明框，回呼放在 funAfterSdk30Action；
+                // 原本按取消只回報另一格，等這個授權的操作永遠等不到結果
+                when (writePermissionDialogMode) {
+                    is WritePermissionDialogMode.OpenDocumentTreeSDK30, WritePermissionDialogMode.CreateDocumentSDK30 ->
+                        BaseSimpleActivity.azuTakeSdk30Callback()?.invoke(false)
+
+                    else -> BaseSimpleActivity.azuTakeSafCallback()?.invoke(false)
+                }
             }
             .apply {
                 activity.setupDialogStuff(

@@ -1144,8 +1144,11 @@ fun Context.getUpdatedDeletedMedia(): ArrayList<Medium> {
 fun Context.deleteDBPath(path: String) {
     deleteMediumWithPath(path.replaceFirst(recycleBinPath, RECYCLE_BIN))
     // azu27 實機測試：從回收桶單張永久刪除，原本留著記的拍攝時間（之後同名的舊檔改名到這個名字會拿到它）；檔案真的不在了才清
-    if (path.startsWith(recycleBinPath) && !java.io.File(path).exists()) {
-        org.fossify.gallery.azu.AzuTrashTaken.remove(this, path)
+    if (path.startsWith(recycleBinPath)) {
+        // azu27 第五輪（Codex 第 4 項）：在回收桶的鎖裡看、在鎖裡清，同一路徑剛好又丟進一張新的也不會清到它的
+        org.fossify.gallery.azu.AzuTrashLock.withLock {
+            if (!java.io.File(path).exists()) org.fossify.gallery.azu.AzuTrashTaken.remove(this, path)
+        }
     }
     // Azu 相簿（12/25）：照片刪掉了，App 記的拍攝日期也清掉（不然之後放到同路徑的別張照片會拿到它）；
     // 這裡也用來清快取（檔案可能還在，只是這次沒列出來），檔案真的不在了才清

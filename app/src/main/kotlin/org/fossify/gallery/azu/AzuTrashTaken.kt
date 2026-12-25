@@ -23,12 +23,18 @@ object AzuTrashTaken {
     private const val PREFS = "azu_trash_taken"
     private const val TRIM_OVER = 3000
 
-    /** 記下的值：[store] 媒體庫的（只會是 Value 或 Null），[app] App 日期表的（沒有是 null） */
-    data class Saved(val store: Taken?, val app: Long?)
+    /**
+     * 記下的值：[store] 媒體庫的（只會是 Value 或 Null），[app] App 日期表的（沒有是 null），
+     * [op] 這次丟的操作編號（azu27 第五輪 Codex 第 4 項：清紀錄時比對，只清自己那一次記的；舊版記的沒有編號）
+     */
+    data class Saved(val store: Taken?, val app: Long?, val op: String? = null)
 
     fun key(trashPath: String): String = File(trashPath).path
 
-    /** 存成字串：`v:<毫秒>`（有效值）或 `null`（原本 NULL），後面可接 `|a:<毫秒>`（App 表的值）；都沒有回傳 null（不記） */
+    /**
+     * 存成字串：`v:<毫秒>`（有效值）或 `null`（原本 NULL），後面可接 `|a:<毫秒>`（App 表的值）、`|o:<編號>`（操作編號）；
+     * 兩種值都沒有回傳 null（不記）。讀的時候不認得的部分略過（舊版讀新版的也不會壞）
+     */
     fun encode(saved: Saved): String? {
         val store = when (val s = saved.store) {
             is Taken.Value -> "v:${s.millis}"
@@ -37,7 +43,8 @@ object AzuTrashTaken {
         }
         val app = saved.app?.takeIf { it > 0L }?.let { "a:$it" }
         if (store == null && app == null) return null
-        return listOfNotNull(store ?: "-", app).joinToString("|")
+        val op = saved.op?.takeIf { it.isNotEmpty() && '|' !in it }?.let { "o:$it" }
+        return listOfNotNull(store ?: "-", app, op).joinToString("|")
     }
 
     fun decode(raw: Any?): Saved? {
@@ -45,32 +52,52 @@ object AzuTrashTaken {
         if (raw !is String) return null
         var store: Taken? = null
         var app: Long? = null
+        var op: String? = null
         raw.split('|').forEach { part ->
             when {
                 part == "null" -> store = Taken.Null
                 part.startsWith("v:") -> part.removePrefix("v:").toLongOrNull()?.takeIf { it > 0L }?.let { store = Taken.Value(it) }
                 part.startsWith("a:") -> app = part.removePrefix("a:").toLongOrNull()?.takeIf { it > 0L }
+                part.startsWith("o:") -> op = part.removePrefix("o:").takeIf { it.isNotEmpty() }
             }
         }
-        return if (store == null && app == null) null else Saved(store, app)
+        return if (store == null && app == null) null else Saved(store, app, op)
     }
 
     private fun prefs(context: Context) = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
-    /** 丟進回收桶時呼叫，一批一次寫（key 回收桶裡的路徑） */
-    fun saveAll(context: Context, entries: Map<String, Saved>) {
-        if (entries.isEmpty()) return
+    /**
+     * azu27 第五輪（Codex 第 4 項）：丟進回收桶時每一張在回收桶的鎖裡馬上記（原本整批最後才一起寫、已經在鎖外面，
+     * 前一批晚寫的會蓋掉後一批同一路徑剛記好的）。[saved] 兩種值都沒有就清掉這個路徑上的舊紀錄（以前別張的）
+     */
+    fun put(context: Context, trashPath: String, saved: Saved) {
         try {
             val p = prefs(context)
+            val v = encode(saved)
             val editor = p.edit()
-            entries.forEach { (trashPath, saved) ->
-                val v = encode(saved)
-                if (v != null) editor.putString(key(trashPath), v) else editor.remove(key(trashPath))
-            }
+            if (v != null) editor.putString(key(trashPath), v) else editor.remove(key(trashPath))
             editor.apply()
             if (p.all.size > TRIM_OVER) trimMissing(context)
         } catch (ignored: Exception) {
         }
+    }
+
+    /**
+     * 只在現在記的那一筆是 [op] 那一次的才刪（azu27 第五輪 Codex 第 4 項）：還原的掃描回呼晚到、撤回丟入的時候，
+     * 同一路徑可能已經是後來又丟進來的另一張的紀錄，不能刪到它。[op] 是 null 只刪也沒有編號的（舊版記的）。要在回收桶的鎖裡呼叫
+     */
+    fun removeIf(context: Context, trashPath: String, op: String?) {
+        try {
+            val p = prefs(context)
+            if (shouldRemove(p.all[key(trashPath)], op)) p.edit().remove(key(trashPath)).apply()
+        } catch (ignored: Exception) {
+        }
+    }
+
+    /** 現在記的 [raw] 是不是 [op] 那一次記的（沒記錄、壞掉的記錄不算） */
+    fun shouldRemove(raw: Any?, op: String?): Boolean {
+        val now = decode(raw) ?: return false
+        return now.op == op
     }
 
     /**

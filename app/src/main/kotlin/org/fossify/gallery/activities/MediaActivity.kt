@@ -82,10 +82,10 @@ import org.fossify.gallery.extensions.launchCamera
 import org.fossify.gallery.extensions.launchSettings
 import org.fossify.gallery.extensions.launchGesturePlayer
 import org.fossify.gallery.extensions.mediaDB
-import org.fossify.gallery.extensions.movePathsInRecycleBin
+import org.fossify.gallery.extensions.azuTrashPaths
+import org.fossify.gallery.extensions.azuForgetAppDatesOfGone
 import org.fossify.gallery.extensions.openPath
 import org.fossify.gallery.extensions.openRecycleBin
-import org.fossify.gallery.extensions.azuForgetAppDatesOfGone
 import org.fossify.gallery.extensions.azuRestoreRecycleBinPaths
 import org.fossify.gallery.extensions.showRecycleBinEmptyingDialog
 import org.fossify.gallery.extensions.showRestoreConfirmationDialog
@@ -642,18 +642,20 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
         }
     }
 
+    // azu27 第五輪（Codex 第 16 項、Claude 第 10 項）：有刪不掉的就留在回收桶畫面、重新載入（看得到剩下哪些、可以再試），
+    // 全部清掉才關掉
     private fun emptyRecycleBin() {
         showRecycleBinEmptyingDialog {
-            emptyTheRecycleBin {
-                finish()
+            emptyTheRecycleBin { left ->
+                runOnUiThread { if (left == 0) finish() else refreshItems() }
             }
         }
     }
 
     private fun emptyAndDisableRecycleBin() {
         showRecycleBinEmptyingDialog {
-            emptyAndDisableTheRecycleBin {
-                finish()
+            emptyAndDisableTheRecycleBin { left ->
+                runOnUiThread { if (left == 0) finish() else refreshItems() }
             }
         }
     }
@@ -665,12 +667,14 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
             azuRestoreRecycleBinPaths(paths) { failed ->
                 if (failed > 0) {
                     toast(getString(R.string.azu_restore_partial, failed))
+                    // azu27 第五輪：留在回收桶畫面，看得到哪些沒放回去
+                    refreshItems()
                 } else {
                     ensureBackgroundThread {
                         directoryDB.deleteDirPath(RECYCLE_BIN)
                     }
+                    finish()
                 }
-                finish()
             }
         }
     }
@@ -1288,16 +1292,12 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
             )
             toast(movingItems)
 
-            movePathsInRecycleBin(filtered.map { it.path } as ArrayList<String>) {
-                if (it) {
-                    deleteFilteredFiles(filtered) {
-                        // 點子 12/25 B3：丟進回收桶後幾秒內可以按「復原」
-                        runOnUiThread {
-                            org.fossify.gallery.azu.AzuUndoBin.offer(this, binding.root, filtered.map { item -> item.path }) { refreshItems() }
-                        }
-                    }
-                } else {
-                    toast(org.fossify.commons.R.string.unknown_error_occurred)
+            // azu27 第五輪（Codex 第 5、14 項，Claude 第 1 項）：丟回收桶、刪原檔、結算一次做完（azuTrashPaths）；
+            // 只有原檔確定刪掉的才從畫面拿掉、給「復原」，留在原處的（被擋下、按取消）放回畫面
+            azuTrashPaths(filtered.map { it.path }) { gone, kept ->
+                azuAfterDeleted(gone, kept) {
+                    // 點子 12/25 B3：丟進回收桶後幾秒內可以按「復原」
+                    org.fossify.gallery.azu.AzuUndoBin.offer(this, binding.root, gone) { refreshItems() }
                 }
             }
         } else {
@@ -1307,7 +1307,8 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
                 filtered.size
             )
             toast(deletingItems)
-            deleteFilteredFiles(filtered)
+            // azu27 第五輪（Codex 第 3 項）：回收桶裡剛抄進來、原檔還在等刪的那幾份不能在這裡永久刪掉
+            deleteFilteredFiles(filtered.filter { !org.fossify.gallery.azu.AzuTrashLock.isPending(it.path) } as ArrayList<FileDirItem>)
         }
     }
 
@@ -1315,34 +1316,52 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
         return intent.getBooleanExtra(SKIP_AUTHENTICATION, false)
     }
 
-    private fun deleteFilteredFiles(filtered: ArrayList<FileDirItem>, onDeleted: (() -> Unit)? = null) {
+    private fun deleteFilteredFiles(filtered: ArrayList<FileDirItem>) {
+        if (filtered.isEmpty()) {
+            refreshItems()
+            return
+        }
         deleteFiles(filtered) {
-            // azu27 審查（Claude 第 2 項）：丟進回收桶的照片，原檔確定刪掉了才清 App 日期表那筆（刪除失敗、按取消的不清）
-            ensureBackgroundThread { azuForgetAppDatesOfGone(filtered.map { item -> item.path }) }
-            if (!it) {
-                toast(org.fossify.commons.R.string.unknown_error_occurred)
-                return@deleteFiles
-            }
-
-            mMedia.removeAll { filtered.map { it.path }.contains((it as? Medium)?.path) }
-
+            // azu27 第五輪（Codex 第 18 項）：不看整批一個成功與否，逐張看檔案還在不在（只拿掉真的刪掉的，刪不掉的放回畫面）
             ensureBackgroundThread {
+                val OTGPath = config.OTGPath
+                val gone = filtered.map { it.path }.filter { p -> !getDoesFilePathExist(p, OTGPath) }
                 val useRecycleBin = config.useRecycleBin
-                filtered.forEach {
-                    if (it.path.startsWith(recycleBinPath) || !useRecycleBin) {
-                        deleteDBPath(it.path)
+                gone.forEach { p ->
+                    if (p.startsWith(recycleBinPath) || !useRecycleBin) {
+                        deleteDBPath(p)
                     }
                 }
-            }
-
-            if (mMedia.isEmpty()) {
-                deleteDirectoryIfEmpty()
-                deleteDBDirectory()
-                finish()
-            } else {
-                onDeleted?.invoke()
+                // 真的刪掉了的照片，App 日期表那筆一起清（刪不掉、按取消的不清）
+                azuForgetAppDatesOfGone(gone)
+                val goneSet = gone.toHashSet()
+                val kept = filtered.map { it.path }.filter { it !in goneSet }
+                runOnUiThread {
+                    if (kept.isNotEmpty()) toast(org.fossify.commons.R.string.unknown_error_occurred)
+                    azuAfterDeleted(gone, kept, null)
+                }
             }
         }
+    }
+
+    /**
+     * 刪除（丟回收桶或永久刪除）結算完之後（主執行緒）：真的不在了的從清單拿掉，全部拿光了就關掉這個資料夾；
+     * 留在原處的重新整理放回畫面（選取刪除時畫面已經先拿掉了）。[onDeleted] 有刪掉、畫面還開著的時候叫。
+     */
+    private fun azuAfterDeleted(gone: List<String>, kept: List<String>, onDeleted: (() -> Unit)?) {
+        if (isDestroyed) return
+        if (gone.isNotEmpty()) {
+            val goneSet = gone.toHashSet()
+            mMedia.removeAll { (it as? Medium)?.path in goneSet }
+        }
+        if (gone.isNotEmpty() && kept.isEmpty() && mMedia.isEmpty()) {
+            deleteDirectoryIfEmpty()
+            deleteDBDirectory()
+            finish()
+            return
+        }
+        if (kept.isNotEmpty() || gone.isEmpty()) refreshItems()
+        if (gone.isNotEmpty()) onDeleted?.invoke()
     }
 
     override fun refreshItems() {

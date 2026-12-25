@@ -213,6 +213,9 @@ fun Context.deleteDocumentWithSAFSdk30(fileDirItem: FileDirItem, allowDeleteFold
         if (fileDeleted) {
             deleteFromMediaStore(fileDirItem.path)
             callback?.invoke(true)
+        } else {
+            // azu27 第五輪（Codex 第 18 項）：沒刪掉也要回報，等結果的地方才不會一直等
+            callback?.invoke(false)
         }
 
     } catch (e: Exception) {

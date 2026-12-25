@@ -18,6 +18,39 @@ object AzuTrashLock {
     fun <T> withLock(block: () -> T): T = lock.withLock(block)
 
     /**
+     * azu27 第五輪（Codex 第 3 項）：「抄進回收桶了、原檔還沒刪完」的那幾份（回收桶裡的路徑 → 標記的時間）。
+     * 刪原檔可能要等系統刪除確認框，這段時間鎖已經放開；清空、還原、從回收桶永久刪除都要跳過這幾份，
+     * 免得回收桶那份先被清掉、原檔接著又被刪，兩份都沒了。結算完（[clearPending]）就拿掉。
+     * 只記在記憶體：App 中途被關掉的話原檔沒刪、回收桶多一份，照片不會少。
+     * 保險：超過 [PENDING_MAX_MS] 還沒結算（等的回呼丟了）就不再擋，免得那幾張永遠救不回來。
+     */
+    private val pending = HashMap<String, Long>()
+    const val PENDING_MAX_MS = 30 * 60 * 1000L
+
+    private fun keyOf(path: String) = File(path).path
+
+    fun markPending(trashPath: String, now: Long = System.currentTimeMillis()) {
+        synchronized(pending) { pending[keyOf(trashPath)] = now }
+    }
+
+    fun clearPending(trashPath: String) {
+        synchronized(pending) { pending.remove(keyOf(trashPath)) }
+    }
+
+    fun isPending(trashPath: String, now: Long = System.currentTimeMillis()): Boolean = synchronized(pending) {
+        val at = pending[keyOf(trashPath)] ?: return false
+        if (now - at > PENDING_MAX_MS) {
+            pending.remove(keyOf(trashPath))
+            false
+        } else true
+    }
+
+    fun pendingCount(now: Long = System.currentTimeMillis()): Int = synchronized(pending) {
+        pending.entries.removeAll { now - it.value > PENDING_MAX_MS }
+        pending.size
+    }
+
+    /**
      * 自動清理刪檔前（鎖裡面）重新核對：這個回收桶路徑「現在」那一筆的刪除時間還是過期的嗎？
      * [currentDeletedTs] 是現在資料庫裡的值（沒有那一筆給 null）。被換成同名的新照片、已經還原、已經刪掉的，都不刪。
      */

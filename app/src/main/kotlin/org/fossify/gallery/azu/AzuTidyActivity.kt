@@ -21,27 +21,22 @@ import com.bumptech.glide.Glide
 import com.bumptech.glide.load.engine.DiskCacheStrategy
 import com.bumptech.glide.request.RequestOptions
 import org.fossify.commons.dialogs.ConfirmationDialog
-import org.fossify.commons.extensions.deleteFiles
-import org.fossify.commons.extensions.getFilenameFromPath
 import org.fossify.commons.extensions.getParentPath
 import org.fossify.commons.extensions.isGif
 import org.fossify.commons.extensions.isRawFast
 import org.fossify.commons.extensions.isSvg
-import org.fossify.commons.extensions.recycleBinPath
 import org.fossify.commons.extensions.getProperBackgroundColor
 import org.fossify.commons.extensions.getProperPrimaryColor
 import org.fossify.commons.extensions.getProperTextColor
 import org.fossify.commons.extensions.toast
 import org.fossify.commons.helpers.ensureBackgroundThread
-import org.fossify.commons.models.FileDirItem
 import org.fossify.gallery.R
 import org.fossify.gallery.activities.SimpleActivity
 import org.fossify.gallery.activities.ViewPagerActivity
 import org.fossify.gallery.extensions.config
 import org.fossify.gallery.extensions.getFavoritePaths
 import org.fossify.gallery.extensions.mediaDB
-import org.fossify.gallery.extensions.azuForgetAppDatesOfGone
-import org.fossify.gallery.extensions.movePathsInRecycleBin
+import org.fossify.gallery.extensions.azuTrashPaths
 import org.fossify.gallery.helpers.PATH
 import org.fossify.gallery.helpers.TYPE_GIFS
 import org.fossify.gallery.helpers.TYPE_IMAGES
@@ -592,31 +587,22 @@ class AzuTidyActivity : SimpleActivity() {
             val known = HashMap<String, Set<String>>()
             paths.forEach { ensureMediaRecord(it, photos[it], known) }
             if (paths.isEmpty()) {
-                runOnUiThread { finishMove(emptyList(), missing, false) }
+                runOnUiThread { finishMove(emptyList(), missing) }
                 return@ensureBackgroundThread
             }
-            movePathsInRecycleBin(paths) { allCopied ->
-                // 只刪「回收桶裡已經有完整一份」的原檔；複製失敗的原檔不動，不會變成半刪
-                val copied = paths.filter { inRecycleBin(it) }
-                if (copied.isEmpty()) {
-                    runOnUiThread { finishMove(emptyList(), missing, true) }
-                    return@movePathsInRecycleBin
-                }
-                deleteFiles(copied.map { FileDirItem(it, it.getFilenameFromPath()) }) { ok ->
-                    val moved = copied.filter { !File(it).exists() }
-                    // azu27 審查（Claude 第 2 項）：原檔確定刪掉了才清 App 日期表那筆（刪除失敗、按取消的不清）
-                    ensureBackgroundThread { azuForgetAppDatesOfGone(moved) }
-                    runOnUiThread { finishMove(moved, missing, !allCopied || !ok || moved.size < copied.size) }
-                }
+            // azu27 第五輪（Codex 第 1 項，最嚴重）：原本自己用「回收桶裡有一份一樣大的」猜哪些抄好了，
+            // 回收桶裡剛好有同名、同大小的舊檔時，這次被擋下、根本沒抄的新照片也會被刪掉。
+            // 改成跟其他入口一樣交給 azuTrashPaths：只刪這次真的抄好、驗證過的那幾張，刪完逐張核對（沒丟成的原因它會提示）
+            azuTrashPaths(paths) { gone, _ ->
+                finishMove(gone, missing)
             }
         }
     }
 
-    private fun finishMove(moved: List<String>, missing: Set<String>, failed: Boolean) {
+    private fun finishMove(moved: List<String>, missing: Set<String>) {
         if (isDestroyed) return
         deleting = false
         if (missing.isNotEmpty()) toast(getString(R.string.azu_tidy_missing, missing.size))
-        if (failed) toast(org.fossify.commons.R.string.unknown_error_occurred)
         removeFromList(moved.toHashSet() + missing)
         // 點子 12/25 B3：丟完幾秒內可以按「復原」把這一批放回去（原本只跳「已移到回收桶」）
         if (moved.isNotEmpty()) {
@@ -631,12 +617,6 @@ class AzuTidyActivity : SimpleActivity() {
     private fun removeFromList(gone: Set<String>) {
         val left = groups.map { g -> g.filter { it.path !in gone } }
         showGroups(if (mode == MODE_SIMILAR) left.filter { it.size >= 2 } else left, selected - gone)
-    }
-
-    /** 回收桶裡已經有一份大小一樣的 */
-    private fun inRecycleBin(path: String): Boolean {
-        val copy = File(recycleBinPath, path)
-        return copy.isFile && copy.length() == File(path).length()
     }
 
     /** 相簿資料庫沒有這張照片的紀錄就補一筆（known：每個資料夾已經有紀錄的路徑，查過就記著） */

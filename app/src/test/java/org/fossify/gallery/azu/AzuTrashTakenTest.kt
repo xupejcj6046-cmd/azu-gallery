@@ -39,7 +39,11 @@ class AzuTrashTakenTest {
     @Test
     fun deletingFromTheBinClearsTheRecord() {
         val body = source("extensions/Context.kt").substringAfter("fun Context.deleteDBPath(").substringBefore("\nfun ")
-        assertTrue(body.contains("if (path.startsWith(recycleBinPath) && !java.io.File(path).exists()) {"))
-        assertTrue(body.contains("org.fossify.gallery.azu.AzuTrashTaken.remove(this, path)"))
+        // azu27 第五輪（Codex 第 4 項）：在回收桶的鎖裡看、在鎖裡清（同一路徑剛好又丟進一張新的也不會清到它的）
+        val inBin = body.indexOf("if (path.startsWith(recycleBinPath)) {")
+        val lock = body.indexOf("org.fossify.gallery.azu.AzuTrashLock.withLock {")
+        val remove = body.indexOf("if (!java.io.File(path).exists()) org.fossify.gallery.azu.AzuTrashTaken.remove(this, path)")
+        assertTrue(inBin in 0 until lock)
+        assertTrue(lock in 0 until remove)
     }
 }

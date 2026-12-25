@@ -158,15 +158,29 @@ class AzuTrashSafetyTest {
     fun emptyOnlyForgetsWhatWasDeleted() {
         val act = code("extensions/Activity.kt")
         val empty = act.substringAfter("private fun BaseSimpleActivity.azuEmptyTheRecycleBin(").substringBefore("\n}\n")
-        val ifAll = empty.indexOf("if (left.isEmpty()) {")
+        // azu27 第五輪（Codex 第 3、17 項）：全部刪乾淨、沒有正在處理的、每一列的檔都確定不在了，才全部清（規則見 canClearAll 的行為測試）
+        val ifAll = empty.indexOf("if (org.fossify.gallery.azu.AzuTrashAdopt.canClearAll(left, org.fossify.gallery.azu.AzuTrashLock.pendingCount(), rowFiles)) {")
         assertTrue(ifAll >= 0)
+        assertTrue("正在處理的不碰", empty.contains("skip = { org.fossify.gallery.azu.AzuTrashLock.isPending(it.path) }"))
+        // 逐列清只清檔案不在的
+        assertTrue(empty.indexOf("if (!rowFiles[i].exists()) mediaDB.deleteMediumPath(row.path)") > ifAll)
+        // 出錯也要回報（-1），畫面才不會一直等
+        assertTrue(empty.contains("callback(left)"))
+        assertTrue(empty.contains("-1"))
         // 全部清掉紀錄只在全部刪乾淨的時候
         assertTrue(empty.indexOf("mediaDB.clearRecycleBin()") > ifAll)
         assertTrue(empty.indexOf("AzuTrashTaken.clear(this)") > ifAll)
         assertTrue(empty.indexOf("} else {", ifAll) in ifAll until empty.indexOf("AzuTrashTaken.removeMissing(this)"))
         assertTrue(empty.contains("R.string.azu_empty_bin_partial"))
+        assertTrue("清空並停用有刪不掉的要講清楚回收桶沒關", empty.contains("R.string.azu_empty_bin_partial_not_disabled"))
         val disable = act.substringAfter("fun BaseSimpleActivity.emptyAndDisableTheRecycleBin(").substringBefore("\n}\n")
         assertTrue("有刪不掉的就先不關回收桶", disable.contains("if (left == 0) config.useRecycleBin = false"))
+        // Codex 第 16 項、Claude 第 10 項：清完照實際結果處理畫面（不是不管結果就關掉、顯示 0 B）
+        val media = code("activities/MediaActivity.kt")
+        assertEquals(2, Regex("""if \(left == 0\) finish\(\) else refreshItems\(\)""").findAll(media).count())
+        val settings = code("activities/SettingsActivity.kt").substringAfter("private fun setupEmptyRecycleBin() {").substringBefore("\n    private fun ")
+        assertFalse("不等結果就顯示 0 B", settings.contains("mRecycleBinContentSize = 0L"))
+        assertTrue(settings.contains("emptyTheRecycleBin {\n                        azuRefreshRecycleBinSize()"))
     }
 
     // ---------------- 第 21 項：還原結果 ----------------
@@ -194,10 +208,38 @@ class AzuTrashSafetyTest {
         assertFalse("丟進回收桶時原檔還在，不能先刪 App 日期表那筆", move.contains("dateTakensDB.deletePath"))
         val forget = act.substringAfter("fun android.content.Context.azuForgetAppDatesOfGone(").substringBefore("\n}\n")
         assertTrue(forget.contains("AzuTrashLock.shouldForgetAppDate(p, bin)"))
-        // 每個「丟進回收桶再刪原檔」的畫面，刪完都要叫
+        // azu27 第五輪：「丟進回收桶再刪原檔」收成一個共用的 azuTrashPaths，刪完逐張核對、只對原檔確定不在的叫
+        val share = act.substringAfter("fun BaseSimpleActivity.azuTrashPaths(").substringBefore("\n}\n")
+        assertTrue(share.indexOf("azuForgetAppDatesOfGone(gone)") > share.indexOf("AzuTrashBatch.settle("))
+        // 每個入口都走它（不能自己抄、自己猜哪些抄好了）
         for (rel in listOf("activities/MediaActivity.kt", "activities/SearchActivity.kt", "activities/MainActivity.kt", "activities/ViewPagerActivity.kt", "azu/AzuTidyActivity.kt")) {
+            val c = code(rel)
+            assertTrue(rel, c.contains("azuTrashPaths("))
+            assertFalse(rel, c.contains("movePathsInRecycleBin("))
+        }
+        assertFalse("抄那一步只給 azuTrashPaths 用", act.contains("\nfun BaseSimpleActivity.movePathsInRecycleBin("))
+        // 永久刪除的入口：真的刪掉了才清
+        for (rel in listOf("activities/MediaActivity.kt", "activities/SearchActivity.kt", "activities/MainActivity.kt")) {
             assertTrue(rel, code(rel).contains("azuForgetAppDatesOfGone("))
         }
+    }
+
+    // ---------------- 第五輪 Codex 第 14 項：看圖頁沒丟成要放回去 ----------------
+
+    @Test
+    fun pagerPutsBackWhatWasNotTrashed() {
+        val pager = code("activities/ViewPagerActivity.kt")
+        val del = pager.substringAfter("private fun deleteConfirmed(").substringBefore("\n    private fun ")
+        assertTrue("刪之前先記下原本的清單", del.indexOf("val before = ArrayList(mMediaFiles)") in 0 until del.indexOf("mIgnoredPaths.add(fileDirItem.path)"))
+        assertTrue(del.substringAfter("if (!deleted) {").substringBefore("}").contains("azuPutBack(path, before)"))
+        assertFalse("沒丟成不能只跳「發生未知錯誤」、照片一直藏著", del.contains("unknown_error_occurred"))
+        val back = pager.substringAfter("private fun azuPutBack(").substringBefore("\n    private fun ")
+        assertTrue(back.contains("mIgnoredPaths.remove(path)"))
+        assertTrue(back.contains("refreshUI(media, false)"))
+        assertTrue("停回那一張", back.contains("binding.viewPager.currentItem = index"))
+        // Codex 第 3 項：回收桶裡剛抄進來、原檔還在等刪的那一份不能在這裡永久刪掉
+        val handle = pager.substringAfter("private fun handleDeletion(").substringBefore("checkManageMediaOrHandleSAFDialogSdk30")
+        assertTrue(handle.contains("AzuTrashLock.isPending(fileDirItem.path)) return"))
     }
 
     @Test

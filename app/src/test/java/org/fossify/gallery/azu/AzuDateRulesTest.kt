@@ -159,7 +159,10 @@ class AzuDateRulesTest {
         val trash = act.substringAfter("fun BaseSimpleActivity.movePathsInRecycleBin(").substringBefore("\nfun ")
         val loop = trash.substringAfter("for (source in paths) {")
         assertTrue(loop.indexOf("AzuTakenKeep.mustStop(takenBefore.taken(source))") in 0 until loop.indexOf("AzuTrashLock.withLock"))
-        assertTrue(trash.contains("azu_taken_unknown_skipped, unknownTaken"))
+        assertTrue(loop.indexOf("unknownTaken++") in 0 until loop.indexOf("AzuTrashLock.withLock"))
+        // azu27 第五輪：跟其他沒丟成的原因合成一句提示（數字見 AzuTrashBatchTest）
+        val msg = act.substringAfter("private fun android.content.Context.azuTrashKeptMessage(").substringBefore("\n}\n")
+        assertTrue(msg.contains("R.string.azu_bin_reason_taken, s.unknownTaken"))
         // 編輯器：先查、查不到就不存（也不先備份）
         val edit = code("activities/EditActivity.kt")
         val save = edit.substringAfter("private fun saveBitmapToPath(").substringBefore("\n    private fun ")
