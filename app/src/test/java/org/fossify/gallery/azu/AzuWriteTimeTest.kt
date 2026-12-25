@@ -1,0 +1,257 @@
+package org.fossify.gallery.azu
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+import java.io.FileOutputStream
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+
+/**
+ * azu27 第五輪（Codex 第 10 項）：內容換過的寫入，修改時間 = 寫入前這個目標檔的時間 + 1 秒（新檔沿用來源的時間）。
+ * 由 AzuSafeWrite 在同一個目標檔的寫入鎖裡讀寫入前的時間、算、改、讀回確認；上層之後補時間（掃描完、記憶卡改媒體庫的）
+ * 只在那之後這個檔沒再被寫過時才補（AzuSafeWrite.restamp）。
+ * 原本上層在拿到鎖之前先算好、寫完再改一次：連按兩次旋轉，兩次都讀到同一個舊時間，第二次又把第一次的時間寫回去。
+ */
+class AzuWriteTimeTest {
+    @get:Rule
+    val tmp = TemporaryFolder()
+
+    private val t0 = 1684030830000L // 2023-05-14 10:20:30
+
+    /** 跟 App 一樣先指定紀錄資料夾（見 AzuSafeWriteTest）：沒有紀錄資料夾就不會寫進原檔，改用改名換上（Windows 不能改名蓋過現有檔） */
+    @org.junit.Before
+    fun initJournal() {
+        AzuSafeWrite.init(tmp.newFolder("app_files"))
+    }
+
+    private fun photo(name: String = "IMG_T.jpg"): File = File(tmp.root, name).apply {
+        writeBytes(byteArrayOf(1, 2, 3))
+        setLastModified(t0)
+    }
+
+    /** 測試的內容不是真的圖：verify 換掉 */
+    private fun save(target: File, bytes: ByteArray, stamp: AzuSafeWrite.Stamp?, newFileTime: Long = 0L, copy: Boolean = true, pause: Long = 0L) =
+        AzuSafeWrite.replace(target, verify = { true }, allowCopyFallback = copy, newFileTime = newFileTime, stamp = stamp) {
+            if (pause > 0L) Thread.sleep(pause)
+            it.write(bytes)
+            true
+        }
+
+    @Test
+    fun twoSavesInARow_eachAddsOneSecond() {
+        val f = photo()
+        val s1 = AzuSafeWrite.Stamp()
+        val s2 = AzuSafeWrite.Stamp()
+        assertEquals(AzuSafeWrite.Result.OK, save(f, byteArrayOf(9), s1))
+        assertEquals(t0 + 1000L, s1.time)
+        assertTrue(s1.applied)
+        assertEquals(t0 + 1000L, f.lastModified())
+        assertEquals(AzuSafeWrite.Result.OK, save(f, byteArrayOf(8), s2))
+        assertEquals("第二次是第一次寫好的時間 + 1 秒", t0 + 2000L, s2.time)
+        assertEquals(t0 + 2000L, f.lastModified())
+    }
+
+    @Test
+    fun lateFixUpOfAnOlderSave_isSkipped() {
+        val f = photo()
+        val s1 = AzuSafeWrite.Stamp()
+        val s2 = AzuSafeWrite.Stamp()
+        save(f, byteArrayOf(9), s1)
+        save(f, byteArrayOf(8), s2)
+        var used = -1L
+        assertFalse("第一次存檔的掃描晚到：不能把 +1 秒寫回去", AzuSafeWrite.restamp(f.path, s1) { used = it })
+        assertEquals(-1L, used)
+        assertTrue(AzuSafeWrite.restamp(f.path, s2) { used = it })
+        assertEquals(t0 + 2000L, used)
+        // 同一張的另一種寫法（像 /sdcard 跟 /storage/emulated/0）也認得
+        assertTrue(AzuSafeWrite.restamp(File(f.parentFile, "./" + f.name).path, s2) { })
+        // 別張的路徑不能用這張的紀錄
+        assertFalse(AzuSafeWrite.restamp(photo("OTHER.jpg").path, s2) { })
+        assertFalse("沒有改過時間的不補", AzuSafeWrite.restamp(f.path, AzuSafeWrite.Stamp()) { })
+        assertFalse(AzuSafeWrite.restamp(f.path, null) { })
+    }
+
+    @Test
+    fun overlappingSaves_endTwoSecondsLater() {
+        // 兩個存檔幾乎同時開始：寫入前的時間在鎖裡讀，後拿到鎖的讀到先寫好的
+        val f = photo()
+        val start = CountDownLatch(1)
+        val stamps = List(2) { AzuSafeWrite.Stamp() }
+        val results = arrayOfNulls<AzuSafeWrite.Result>(2)
+        val threads = stamps.mapIndexed { i, s ->
+            Thread {
+                start.await()
+                results[i] = save(f, byteArrayOf(i.toByte(), 7), s, pause = 80L)
+            }.apply { start() }
+        }
+        start.countDown()
+        threads.forEach { it.join(TimeUnit.SECONDS.toMillis(10)) }
+        assertEquals(listOf(AzuSafeWrite.Result.OK, AzuSafeWrite.Result.OK), results.toList())
+        assertEquals(setOf(t0 + 1000L, t0 + 2000L), stamps.map { it.time }.toSet())
+        assertEquals(t0 + 2000L, f.lastModified())
+        // 只有後寫的那個可以補時間
+        assertEquals(1, stamps.count { s -> AzuSafeWrite.restamp(f.path, s) { } })
+    }
+
+    @Test
+    fun newFile_takesTheSourceTime() {
+        val f = File(tmp.root, "NEW.jpg")
+        val s = AzuSafeWrite.Stamp()
+        assertEquals(AzuSafeWrite.Result.OK, save(f, byteArrayOf(7), s, newFileTime = t0 - 5000L))
+        assertEquals("另存成新檔沿用原圖的時間（不加 1 秒）", t0 - 5000L, f.lastModified())
+        assertEquals(t0 - 5000L, s.time)
+        // 不知道來源的時間（0）：不動，也沒有要補的
+        val g = File(tmp.root, "NEW2.jpg")
+        val s2 = AzuSafeWrite.Stamp()
+        save(g, byteArrayOf(7), s2)
+        assertEquals(0L, s2.time)
+        assertFalse(s2.applied)
+        assertFalse(AzuSafeWrite.restamp(g.path, s2) { })
+    }
+
+    @Test
+    fun failedSave_leavesTimeAndStampAlone() {
+        val f = photo()
+        val ok = AzuSafeWrite.Stamp()
+        save(f, byteArrayOf(9), ok)
+        val s = AzuSafeWrite.Stamp()
+        assertEquals(AzuSafeWrite.Result.FAILED, AzuSafeWrite.replace(f, verify = { true }, stamp = s) { false })
+        assertEquals(t0 + 1000L, f.lastModified())
+        assertEquals(0L, s.time)
+        // 失敗的不算一次寫入：前一次的補時間照樣可以做
+        assertTrue(AzuSafeWrite.restamp(f.path, ok) { })
+    }
+
+    @Test
+    fun timeThatDidNotStick_isNotApplied() {
+        // 檔案系統沒接受（setLastModified 回 true，讀回來還是舊的）：不能當成改好了
+        val f = photo()
+        val stuck = object : File(f.path) {
+            override fun setLastModified(time: Long): Boolean = true
+            override fun lastModified(): Long = t0
+        }
+        assertFalse(AzuSafeWrite.setTimeChecked(stuck, t0 + 1000L))
+        assertFalse("還原檔案時間也一樣", AzuKeepDates.restoreFileTime(stuck, t0 + 1000L))
+        assertTrue(AzuSafeWrite.setTimeChecked(f, t0 + 1000L))
+        assertFalse(AzuSafeWrite.setTimeChecked(f, 0L))
+        // 讀回差不到 1 秒才算一樣（原本差不到 2 秒就算，連完全沒加上 1 秒也會過）
+        assertTrue(AzuMediaDates.sameTime(t0 + 999L, t0))
+        assertFalse(AzuMediaDates.sameTime(t0 + 1000L, t0))
+        assertFalse(AzuMediaDates.sameTime(t0 - 1000L, t0))
+    }
+
+    @Test
+    fun directWrite_usesTheTimeReadBeforeOpening() {
+        val f = photo()
+        val s = AzuSafeWrite.Stamp()
+        // 呼叫端在打開（清空）之前讀到 t0；直接寫完檔案是今天的時間，在鎖裡改成 t0 + 1 秒
+        f.writeBytes(byteArrayOf(5))
+        AzuSafeWrite.stampDirect(f, existed = true, beforeTime = t0, newFileTime = 0L, stamp = s)
+        assertEquals(t0 + 1000L, f.lastModified())
+        assertEquals(t0 + 1000L, s.time)
+        // 原本沒有的檔：照來源的時間
+        val g = File(tmp.root, "D.jpg").apply { writeBytes(byteArrayOf(1)) }
+        val s2 = AzuSafeWrite.Stamp()
+        AzuSafeWrite.stampDirect(g, existed = false, beforeTime = 0L, newFileTime = t0 - 1000L, stamp = s2)
+        assertEquals(t0 - 1000L, g.lastModified())
+        // 之後又被一般存檔寫過：直接寫那次的補時間不做
+        save(f, byteArrayOf(4), AzuSafeWrite.Stamp())
+        assertFalse(AzuSafeWrite.restamp(f.path, s) { })
+    }
+
+    @Test
+    fun writeDirectWithTarget_stampsInsideTheLock() {
+        val f = photo()
+        val s = AzuSafeWrite.Stamp()
+        val stage = File(tmp.root, "stage").apply { mkdirs() }
+        val rescue = File(tmp.root, "rescue").apply { mkdirs() }
+        val r = AzuSafeWrite.writeDirect(
+            stage, rescue, f.name, targetExists = true,
+            open = { FileOutputStream(f) },
+            read = { f.inputStream() },
+            verify = { true },
+            target = f, stamp = s,
+        ) { it.write(byteArrayOf(4, 4, 4)); true }
+        assertEquals(AzuSafeWrite.Direct.OK, r)
+        assertEquals(listOf<Byte>(4, 4, 4), f.readBytes().toList())
+        assertEquals(t0 + 1000L, f.lastModified())
+        assertEquals(t0 + 1000L, s.time)
+        // 沒寫成的不改時間
+        val s2 = AzuSafeWrite.Stamp()
+        val before = f.lastModified()
+        val r2 = AzuSafeWrite.writeDirect(
+            stage, rescue, f.name, targetExists = true,
+            open = { null }, read = { f.inputStream() }, verify = { true }, target = f, stamp = s2,
+        ) { it.write(byteArrayOf(1)); true }
+        assertEquals(AzuSafeWrite.Direct.FAILED, r2)
+        assertEquals(before, f.lastModified())
+        assertEquals(0L, s2.time)
+    }
+
+    private val root = listOf(File("src/main/kotlin/org/fossify/gallery"), File("app/src/main/kotlin/org/fossify/gallery")).first { it.isDirectory }
+
+    private fun code(rel: String) = File(root, rel).readText().replace("\r\n", "\n").replace(Regex("""//.*"""), "")
+
+    @Test
+    fun upperLayersUseTheStampNotTheirOwnTime() {
+        // 旋轉、縮小、編輯器、復原：不再自己先算時間、寫完再改一次；補時間一律經過 restamp
+        val act = code("extensions/Activity.kt")
+        val rotate = act.substringAfter("fun BaseSimpleActivity.saveRotatedImageToFile(").substringBefore("\nfun ")
+        assertFalse(rotate.contains("savedTime"))
+        assertEquals(2, Regex("newFileTime = oldLastModified, stamp = stamp\\) \\{ write\\(it\\) \\}").findAll(rotate).count())
+        assertTrue(rotate.contains("target = File(newPath), newFileTime = oldLastModified, stamp = stamp,"))
+        assertTrue(rotate.contains("AzuSafeWrite.restamp(newPath, stamp) { t -> AzuKeepDates.afterRescan(this, newPath, t) }"))
+        val byExif = act.substringAfter("fun Activity.tryRotateByExif(").substringBefore("\nfun ")
+        assertFalse(byExif.contains("savedTime"))
+        assertTrue(byExif.contains("allowCopyFallback = false, stamp = stamp)"))
+        assertTrue(byExif.contains("AzuSafeWrite.restamp(path, stamp) { t -> AzuKeepDates.afterRescan(this, path, t) }"))
+        val turned = act.substringAfter("fun Activity.fileRotatedSuccessfully(").substringBefore("\nfun ")
+        assertFalse(turned.contains("setLastModified("))
+        assertTrue(turned.contains("AzuSafeWrite.restamp(path, stamp) { t -> updateLastModified(path, t) }"))
+        val resize = act.substringAfter("fun BaseSimpleActivity.resizeImage(").substringBefore("\nfun ")
+        assertEquals(2, Regex("newFileTime = sourceTime, stamp = stamp\\)").findAll(resize).count())
+        assertTrue(resize.indexOf("val beforeTime = newFile.lastModified()") in 0 until resize.indexOf("getFileOutputStream(newFileDirItem"))
+        assertTrue(resize.contains("AzuSafeWrite.stampDirect(newFile, existedBefore, beforeTime, sourceTime, stamp)"))
+        val rescan = act.substringAfter("fun BaseSimpleActivity.rescanPathsAndUpdateLastModified(").substringBefore("\nfun ")
+        assertFalse(rescan.contains("setLastModified("))
+        assertTrue(rescan.contains("AzuSafeWrite.restamp(path, stamps[path]) { t -> AzuKeepDates.afterRescan(this, path, t) }"))
+        assertFalse(code("dialogs/ResizeMultipleImagesDialog.kt").contains("afterContentChange("))
+        // 編輯器：每次存檔自己一份狀態（原本是共用欄位）
+        val edit = code("activities/EditActivity.kt")
+        assertFalse(edit.contains("azuSavedTime"))
+        assertFalse(edit.contains("private var azuTakenOp"))
+        assertFalse(edit.contains("private var azuTakenBefore"))
+        assertEquals(2, Regex("newFileTime = job\\.newFileTime, stamp = job\\.stamp\\)").findAll(edit).count())
+        assertTrue(edit.contains("AzuSafeWrite.stampDirect(file, existedBefore, beforeTime, job.newFileTime, job.stamp)"))
+        assertTrue(edit.contains("AzuSafeWrite.restamp(path, job.stamp) { t -> AzuKeepDates.afterRescan(this, path, t) }"))
+        // 復原成原始照片
+        assertFalse(code("azu/AzuOriginals.kt").substringAfter("fun writeBack(").substringBefore("\n    fun ").contains("setLastModified("))
+        val pager = code("activities/ViewPagerActivity.kt")
+        assertFalse(pager.contains("revertTime"))
+        assertFalse(pager.contains("setLastModified("))
+        assertTrue(pager.contains("AzuOriginals.writeBack(backup, File(path), stamp)"))
+        assertTrue(pager.contains("org.fossify.gallery.azu.AzuSafeWrite.stampDirect(File(path), true, beforeTime, 0L, stamp)"))
+    }
+
+    @Test
+    fun editorKeepsItsStateWhenASaveIsStopped() {
+        // azu27 第五輪（Codex 第 13 項）：存濾鏡的圖之前不再清掉預覽和濾鏡清單（存檔被擋下回到編輯畫面時改動還在、按返回會問）
+        val edit = code("activities/EditActivity.kt")
+        val filtered = edit.substringAfter("private fun withFilteredImage(").substringBefore("\n    private fun ")
+        assertFalse(filtered.contains("freeMemory()"))
+        assertFalse(edit.contains("bottomActionsFilterList.adapter = null\n        binding.bottomEditorFilterActions.bottomActionsFilterList.beGone()"))
+        assertFalse(edit.contains("binding.defaultImageView.setImageResource(0)"))
+        assertTrue(filtered.contains("azuFreeHiddenCrop()"))
+        assertTrue(edit.substringAfter("private fun azuFreeHiddenCrop()").substringBefore("\n    }").contains("if (binding.cropImageView.isGone())"))
+        // 副本存好才標成「編輯過」（原本按下去就標，被擋下的也標）
+        val saveAs = edit.substringAfter("private fun saveFilteredImage(").substringBefore("\n    private fun ")
+        assertFalse(saveAs.contains("markEdited"))
+        assertFalse(edit.substringAfter("private fun saveBitmap(overwrite: Boolean").substringBefore("\n    private fun ").contains("markEdited"))
+        assertTrue(edit.substringAfter("private fun azuAfterBitmapSaved(").substringBefore("\n    private fun ").contains("if (job.markCopy) AzuOriginals.markEdited(this, file.absolutePath)"))
+    }
+}

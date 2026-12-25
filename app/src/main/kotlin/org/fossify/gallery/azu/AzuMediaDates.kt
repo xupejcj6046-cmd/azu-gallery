@@ -28,9 +28,15 @@ object AzuMediaDates {
      * 還原時由 AzuTakenKeep 放回丟進回收桶時記下的值，原本 NULL 就維持 NULL）。
      */
     fun afterRestore(wanted: Long, fileModified: Long): Long? {
-        if (wanted <= 0L || Math.abs(fileModified - wanted) < 2000L) return null
+        if (wanted <= 0L || sameTime(fileModified, wanted)) return null
         return wanted
     }
+
+    /**
+     * 讀回來的修改時間 [a] 跟要的 [b] 算不算一樣：差不到 1 秒。
+     * azu27 第五輪（Codex 第 10 項）：原本差不到 2 秒都算，「再加 1 秒」完全沒加上去也會當成改好了
+     */
+    fun sameTime(a: Long, b: Long): Boolean = Math.abs(a - b) < 1000L
 
     /**
      * 照片內容換過（覆蓋、旋轉、調整尺寸、復原）之後，檔案要用的修改時間（毫秒）：比換之前晚 1 秒。

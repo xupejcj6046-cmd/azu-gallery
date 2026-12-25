@@ -51,14 +51,87 @@ object AzuSafeWrite {
      * 同一張可能寫成 /sdcard/… 或 /storage/emulated/0/…，用實際路徑當鍵，兩種寫法拿到同一把鎖。
      */
     private val locks = HashMap<String, Any>()
+    private fun keyOf(path: String): String = try {
+        File(path).canonicalPath
+    } catch (_: Exception) {
+        path
+    }
+
     private fun lockFor(path: String): Any {
-        val key = try {
-            File(path).canonicalPath
-        } catch (_: Exception) {
-            path
-        }
+        val key = keyOf(path)
         return synchronized(locks) { locks.getOrPut(key) { Any() } }
     }
+
+    /**
+     * azu27 第五輪（Codex 第 10 項）：這次寫入實際用的修改時間。內容換過的寫入，修改時間 = 寫入前這個目標檔的時間 + 1 秒
+     * （新檔沿用來源的時間，見 [AzuMediaDates.afterSave]），一律在同一個目標檔的寫入鎖裡讀寫入前的時間、算、改、讀回確認。
+     * 原本上層在拿到鎖之前就先算好、寫完再改一次：連按兩次旋轉，兩次都讀到同一個舊時間，第二次又把第一次的時間寫回去。
+     * 上層之後要補時間（記憶卡上檔案時間改不了，要改媒體庫的；掃描完再補一次）一律透過 [restamp]：那之後這個檔又被寫過就不補。
+     */
+    class Stamp {
+        /** 這次用的修改時間（毫秒，0 = 沒有要改） */
+        @Volatile
+        var time = 0L
+            internal set
+
+        /** 檔案本身的時間有改上去，而且讀回來對得上 */
+        @Volatile
+        var applied = false
+            internal set
+
+        @Volatile
+        internal var gen = 0L
+
+        @Volatile
+        internal var key: String? = null
+    }
+
+    private val writeGens = HashMap<String, Long>()
+    private var writeGenCounter = 0L
+
+    /** 在目標檔的寫入鎖裡、新內容換上之後呼叫：記一次寫入，把修改時間改成 [time] 並讀回確認，記到 [stamp] */
+    private fun stampWritten(target: File, time: Long, stamp: Stamp?) {
+        val key = keyOf(target.absolutePath)
+        val gen = synchronized(writeGens) { (++writeGenCounter).also { writeGens[key] = it } }
+        val applied = setTimeChecked(target, time)
+        stamp?.let {
+            it.time = if (time > 0L) time else 0L
+            it.applied = applied
+            it.gen = gen
+            it.key = key
+        }
+    }
+
+    /** 改檔案的修改時間並讀回確認（差不到 1 秒才算，見 [AzuMediaDates.sameTime]）；[time] 不知道（0）不動、回傳 false */
+    internal fun setTimeChecked(target: File, time: Long): Boolean {
+        if (time <= 0L) return false
+        return try {
+            target.setLastModified(time) && AzuMediaDates.sameTime(target.lastModified(), time)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /**
+     * 上層補時間：[stamp] 記的那次寫入之後，這個檔沒有再被寫過，才在同一把寫入鎖裡做 [action]（拿到那次用的時間）。
+     * 回傳有沒有做。[stamp] 沒有記到時間（新檔不知道來源時間、寫入沒成功）不做
+     */
+    fun restamp(path: String, stamp: Stamp?, action: (Long) -> Unit): Boolean {
+        if (stamp == null || stamp.time <= 0L) return false
+        val key = stamp.key ?: return false
+        return synchronized(lockFor(path)) {
+            val latest = keyOf(path) == key && synchronized(writeGens) { writeGens[key] == stamp.gen }
+            if (latest) action(stamp.time)
+            latest
+        }
+    }
+
+    /**
+     * 直接寫（[writeDirect] 以外的呼叫端自己打開目標寫的，見 [commitDirect]）成功之後呼叫：寫入前的時間是打開目標之前讀的
+     * [beforeTime]（[existed] 那時候在不在），在寫入鎖裡記一次寫入、改時間（見 [stampWritten]）
+     */
+    fun stampDirect(target: File, existed: Boolean, beforeTime: Long, newFileTime: Long, stamp: Stamp?) =
+        synchronized(lockFor(target.absolutePath)) { stampWritten(target, AzuMediaDates.afterSave(existed, beforeTime, newFileTime), stamp) }
 
     /**
      * 這次開 App 的代號，寫進「抄進原檔」的紀錄。下次開 App（換了代號）看到別的代號，就知道那筆是上次閃退留下的，
@@ -382,16 +455,26 @@ object AzuSafeWrite {
      * [allowCopyFallback] 可不可以「把暫存檔內容寫進原檔」。true：原檔已存在就直接寫進去（見 [writeIntoExisting]），
      * 改名換不上的新檔也改用複製。複製不是一瞬間的事，中途失敗原檔會壞，所以只有「原檔已經先備份」的呼叫端才可以開；
      * 沒備份的傳 false，一律用改名換上，換不上就回傳 FAILED。
+     * 換上之後的修改時間（azu27 第五輪 Codex 第 10 項）：[target] 原本就在是寫入前的時間 + 1 秒，新檔是 [newFileTime]（0 = 不動），
+     * 在寫入鎖裡讀、算、改、讀回確認，實際用的記到 [stamp]（上層之後補時間用 [restamp]）。
      */
     fun replace(
         target: File,
         verify: (File) -> Boolean = ::decodes,
         prepare: (File) -> Boolean = { true },
         allowCopyFallback: Boolean = true,
+        newFileTime: Long = 0L,
+        stamp: Stamp? = null,
         write: (OutputStream) -> Boolean,
     ): Result = synchronized(lockFor(target.absolutePath)) {
         val existed = target.exists()
-        replaceLocked(target, verify, prepare, allowCopyFallback, write).also { if (it == Result.OK && existed) AzuThumbKeys.contentChanged(target.absolutePath) }
+        val time = AzuMediaDates.afterSave(existed, if (existed) target.lastModified() else 0L, newFileTime)
+        replaceLocked(target, verify, prepare, allowCopyFallback, write).also {
+            if (it == Result.OK) {
+                stampWritten(target, time, stamp)
+                if (existed) AzuThumbKeys.contentChanged(target.absolutePath)
+            }
+        }
     }
 
     private fun replaceLocked(
@@ -679,6 +762,32 @@ object AzuSafeWrite {
         discard: () -> Unit = {},
         verify: (File) -> Boolean = ::decodes,
         prepare: (File) -> Boolean = { true },
+        target: File? = null,
+        newFileTime: Long = 0L,
+        stamp: Stamp? = null,
+        write: (OutputStream) -> Boolean,
+    ): Direct {
+        // azu27 第五輪（Codex 第 10 項）：給了 [target] 就整段在它的寫入鎖裡做（不跟別的寫入交錯），
+        // 寫好之後修改時間 = 打開之前讀的時間 + 1 秒（新檔是 [newFileTime]），記到 [stamp]
+        if (target == null) return writeDirectLocked(stageDir, rescueDir, targetName, targetExists, open, read, discard, verify, prepare, null, 0L, null, write)
+        return synchronized(lockFor(target.absolutePath)) {
+            writeDirectLocked(stageDir, rescueDir, targetName, targetExists, open, read, discard, verify, prepare, target, newFileTime, stamp, write)
+        }
+    }
+
+    private fun writeDirectLocked(
+        stageDir: File,
+        rescueDir: File,
+        targetName: String,
+        targetExists: Boolean,
+        open: () -> OutputStream?,
+        read: () -> java.io.InputStream?,
+        discard: () -> Unit,
+        verify: (File) -> Boolean,
+        prepare: (File) -> Boolean,
+        target: File?,
+        newFileTime: Long,
+        stamp: Stamp?,
         write: (OutputStream) -> Boolean,
     ): Direct {
         val stage = stageDirect(stageDir, targetName, verify, prepare, write) ?: return Direct.FAILED
@@ -687,18 +796,21 @@ object AzuSafeWrite {
             stage.delete()
             return Direct.FAILED
         }
+        val beforeTime = if (targetExists) target?.lastModified() ?: 0L else 0L
         val out = try {
             open()
         } catch (_: Exception) {
             null
         }
-        return commitDirect(stage, out, before, rescueDir, read, reopen = {
+        val r = commitDirect(stage, out, before, rescueDir, read, reopen = {
             try {
                 open()
             } catch (_: Exception) {
                 null
             }
         }, discard = discard)
+        if (r == Direct.OK && target != null) stampWritten(target, AzuMediaDates.afterSave(targetExists, beforeTime, newFileTime), stamp)
+        return r
     }
 
     /** 開 App 時：上次直接寫到一半被砍掉留下的暫存檔（超過 1 小時的）清掉 */
@@ -719,10 +831,16 @@ object AzuSafeWrite {
         context: android.content.Context,
         target: File,
         prepare: (String) -> Boolean = { true },
+        newFileTime: Long = 0L,
+        stamp: Stamp? = null,
         write: (OutputStream) -> Boolean,
     ): Result = synchronized(lockFor(target.absolutePath)) {
         val parentPath = target.parent ?: return Result.NO_DIRECT_ACCESS
         val docs = SafDocs.of(context, parentPath) ?: return Result.NO_DIRECT_ACCESS
+        // azu27 第五輪（Codex 第 10 項）：寫入前的時間在鎖裡讀、算（見 [replace]）；記憶卡上檔案時間通常改不了（applied = false），
+        // 上層用 [restamp] 改媒體庫的
+        val existed = target.exists()
+        val time = AzuMediaDates.afterSave(existed, if (existed) target.lastModified() else 0L, newFileTime)
         val names = AzuDocSwap.Names.forTarget(target.name, java.lang.Long.toHexString(tmpCounter.incrementAndGet()))
         val journal = safJournalDir()?.let { File(it, Integer.toHexString((parentPath + names.tmp).hashCode()) + ".txt") }
         try {
@@ -736,7 +854,12 @@ object AzuSafeWrite {
                 verify = { d, n -> d.open(n)?.use { decodes(it) } == true },
                 prepare = { n -> prepare("$parentPath/$n") },
                 write = write,
-            ).also { if (it == Result.OK) AzuThumbKeys.contentChanged(target.absolutePath) }
+            ).also {
+                if (it == Result.OK) {
+                    stampWritten(target, time, stamp)
+                    AzuThumbKeys.contentChanged(target.absolutePath)
+                }
+            }
         } finally {
             if (!docs.exists(names.tmp) && !docs.exists(names.old)) journal?.delete()
         }

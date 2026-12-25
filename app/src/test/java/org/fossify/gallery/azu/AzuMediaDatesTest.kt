@@ -73,7 +73,10 @@ class AzuMediaDatesTest {
 
     @Test
     fun restore_fileTimeOk_nothingToFix() {
-        assertEquals(null, AzuMediaDates.afterRestore(wanted = fileTime2023, fileModified = fileTime2023 + 1000))
+        assertEquals(null, AzuMediaDates.afterRestore(wanted = fileTime2023, fileModified = fileTime2023 + 999))
+        // azu27 第五輪（Codex 第 10 項）：差 1 秒以上就不算對（原本差不到 2 秒都算對）
+        assertEquals(fileTime2023, AzuMediaDates.afterRestore(wanted = fileTime2023, fileModified = fileTime2023 + 1000))
+        assertEquals(fileTime2023, AzuMediaDates.afterRestore(wanted = fileTime2023, fileModified = fileTime2023 - 1000))
     }
 
     @Test
@@ -120,16 +123,21 @@ class AzuMediaDatesTest {
         assertEquals(a2020, AzuMediaDates.afterSave(targetExisted = false, targetBefore = 0L, sourceTime = a2020))
         // 復原：目標（編輯過的）時間 + 1 秒，不再跟原圖備份的時間比
         assertEquals(may2023 + 1000L, AzuMediaDates.afterContentChange(may2023))
-        // 上層（編輯器、旋轉、縮小、復原）都走同一個算法
+        // 上層（編輯器、旋轉、縮小、復原）都走同一個算法。azu27 第五輪（Codex 第 10 項）起由 AzuSafeWrite 在寫入鎖裡算
+        // （寫入前的時間在鎖裡讀），上層不再自己先算（行為見 AzuWriteTimeTest）
+        val safe = java.io.File(root, "azu/AzuSafeWrite.kt").readText().replace("\r\n", "\n")
+        val replace = safe.substringAfter("    fun replace(\n").substringBefore("\n    private fun replaceLocked(")
+        assertTrue(replace.indexOf("synchronized(lockFor(target.absolutePath))") in 0 until replace.indexOf("AzuMediaDates.afterSave(existed, if (existed) target.lastModified() else 0L, newFileTime)"))
         val edit = java.io.File(root, "activities/EditActivity.kt").readText().replace("\r\n", "\n")
-        assertTrue(edit.substringAfter("private fun azuTimeAfterSave(").substringBefore("\n    private fun ").contains("AzuMediaDates.afterSave(file.exists(), file.lastModified(), azuSourceLastModified)"))
+        assertFalse(edit.contains("azuTimeAfterSave"))
+        assertFalse(edit.contains("AzuMediaDates.afterSave("))
+        // 存回別的 App 給的網址（不經過 AzuSafeWrite）：照舊在打開之前讀寫入前的時間
         assertTrue(edit.contains("AzuMediaDates.afterContentChange(azuTargetBefore)"))
         assertTrue(edit.indexOf("val azuTargetBefore =") < edit.indexOf("contentResolver.openOutputStream(uri, \"wt\")"))
         val act = java.io.File(root, "extensions/Activity.kt").readText().replace("\r\n", "\n")
-        assertEquals(2, Regex("AzuMediaDates\\.afterSave\\(").findAll(act).count())
-        assertFalse(act.contains("AzuMediaDates.afterContentChange(sourceTime)"))
+        assertEquals(0, Regex("AzuMediaDates\\.afterSave\\(|AzuMediaDates\\.afterContentChange\\(").findAll(act).count())
         val orig = java.io.File(root, "azu/AzuOriginals.kt").readText().replace("\r\n", "\n")
-        assertTrue(orig.contains("fun revertTime(backup: File, target: File): Long = AzuMediaDates.afterContentChange(target.lastModified())"))
+        assertFalse(orig.contains("fun revertTime("))
     }
 
     @Test

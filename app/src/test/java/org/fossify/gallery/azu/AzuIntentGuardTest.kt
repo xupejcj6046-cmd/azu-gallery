@@ -89,7 +89,7 @@ class AzuIntentGuardTest {
         assertFalse(save.contains("mayWrite(file.exists()"))
         assertFalse(save.contains("mustKeepDates = file.exists()"))
         // 主要的寫法（暫存檔再換上）抄 EXIF 失敗就整個不寫（prepare 回傳 false）
-        assertTrue(save.contains("AzuSafeWrite.replace(file, prepare = { tmp -> AzuKeepDates.writeExif(this, oldExif, tmp.path) })"))
+        assertTrue(save.contains("AzuSafeWrite.replace(file, prepare = { tmp -> AzuKeepDates.writeExif(this, oldExif, tmp.path) }, newFileTime = job.newFileTime, stamp = job.stamp)"))
     }
 
     @Test

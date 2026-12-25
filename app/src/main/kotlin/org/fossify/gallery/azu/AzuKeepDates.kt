@@ -148,7 +148,7 @@ object AzuKeepDates {
     fun restoreFileTime(file: File, time: Long): Boolean {
         if (time <= 0L) return true
         return try {
-            file.setLastModified(time) && Math.abs(file.lastModified() - time) < 2000
+            file.setLastModified(time) && AzuMediaDates.sameTime(file.lastModified(), time)
         } catch (e: Exception) {
             false
         }
@@ -179,7 +179,7 @@ object AzuKeepDates {
     /** 重新掃描完之後呼叫：檔案本身的時間不對（SAF 改不了）就再把媒體庫的日期改回去 */
     fun afterRescan(context: Context, path: String, time: Long) {
         if (time <= 0L) return
-        if (Math.abs(File(path).lastModified() - time) >= 2000) context.updateLastModified(path, time)
+        if (!AzuMediaDates.sameTime(File(path).lastModified(), time)) context.updateLastModified(path, time)
     }
 
     /**

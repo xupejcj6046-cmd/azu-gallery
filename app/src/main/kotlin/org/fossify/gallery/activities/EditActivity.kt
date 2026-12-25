@@ -162,12 +162,6 @@ class EditActivity : BaseCropActivity() {
     private var azuDraggingWidth = false
 
     private var azuSourceLastModified = 0L
-    // 這次存好的檔要用的修改時間：新檔照原圖的；蓋掉已經存在的檔是再加 1 秒（見 AzuMediaDates.afterContentChange）
-    private var azuSavedTime = 0L
-    // Azu 相簿 12/25：存檔前的拍攝時間（媒體庫、App 表），重新掃描後寫回，見 AzuDateTakenKeep
-    @Volatile
-    private var azuTakenBefore: org.fossify.gallery.azu.AzuDateTakenKeep.Snapshot? = null
-    private var azuTakenOp = 0L
     private var oldExif: ExifInterface? = null
     private var filterInitialBitmap: Bitmap? = null
     private var originalUri: Uri? = null
@@ -652,7 +646,9 @@ class EditActivity : BaseCropActivity() {
         // Azu 相簿：沒開過濾鏡也能存（只有「調整」的情況），濾鏡之後再套用調整
         val currentFilter = getFiltersAdapter()?.getCurrentFilter()?.filter
         val adjust = azuAdjust.copy()
-        freeMemory()
+        // azu27 第五輪（Codex 第 13 項）：只放掉現在看不到的裁切畫面。預覽、濾鏡清單（選了哪個濾鏡）留到存好才跟著畫面關掉：
+        // 原本先全部清掉，存檔被擋下（EXIF 讀不到、媒體庫查不到）回到編輯畫面時濾鏡不見了，只套濾鏡的按返回也不會問要不要放棄
+        azuFreeHiddenCrop()
         ensureBackgroundThread {
             try {
                 val original = getOriginalBitmap()
@@ -674,10 +670,9 @@ class EditActivity : BaseCropActivity() {
             }
         } else {
             resolveSaveAsPath { path ->
-                // Azu 相簿：跟其他模式的副本一樣，在相簿縮圖上標成「編輯過」
-                if (!isCropIntent) AzuOriginals.markEdited(this, path)
+                // Azu 相簿：跟其他模式的副本一樣，在相簿縮圖上標成「編輯過」（azu27 第五輪：存好才標，見 azuAfterBitmapSaved）
                 withFilteredImage {
-                    saveBitmapToPath(it, path, showSavingToast = true)
+                    saveBitmapToPath(it, path, showSavingToast = true, markCopy = !isCropIntent)
                 }
             }
         }
@@ -1333,9 +1328,8 @@ class EditActivity : BaseCropActivity() {
             )
         } else {
             resolveSaveAsPath { path ->
-                // Azu 相簿：副本在相簿縮圖上也標成「編輯過」
-                if (!isCropIntent) AzuOriginals.markEdited(this, path)
-                saveBitmapToPath(bitmap, path, showSavingToast)
+                // Azu 相簿：副本在相簿縮圖上也標成「編輯過」（azu27 第五輪：存好才標，被擋下的不標，見 azuAfterBitmapSaved）
+                saveBitmapToPath(bitmap, path, showSavingToast, markCopy = !isCropIntent)
             }
         }
     }
@@ -1349,15 +1343,29 @@ class EditActivity : BaseCropActivity() {
         finish()
     }
 
-    private fun freeMemory() {
-        // clean up everything to free as much memory as possible
-        binding.defaultImageView.setImageResource(0)
-        binding.cropImageView.setImageBitmap(null)
-        binding.bottomEditorFilterActions.bottomActionsFilterList.adapter = null
-        binding.bottomEditorFilterActions.bottomActionsFilterList.beGone()
+    /**
+     * 存濾鏡、調整的圖之前放掉看不到的裁切畫面（這兩個模式用不到它；回到裁切時 updatePrimaryActionButtons 會重新載入）。
+     * azu27 第五輪（Codex 第 13 項）：原本的 freeMemory 連預覽、濾鏡清單都清掉，存檔沒成功回到編輯畫面時改動就不見了
+     */
+    private fun azuFreeHiddenCrop() {
+        if (binding.cropImageView.isGone()) binding.cropImageView.setImageBitmap(null)
     }
 
-    private fun saveBitmapToPath(bitmap: Bitmap, path: String, showSavingToast: Boolean) {
+    /**
+     * azu27 第五輪（Codex 第 10 項）：一次存檔自己的狀態（原本是 Activity 共用欄位，重疊的存檔會互相蓋掉）。
+     * [newFileTime] 存成新檔時的修改時間（原圖的）；蓋掉已經存在的檔是那個檔寫入前的 + 1 秒，由 AzuSafeWrite 在寫入鎖裡算、改，記到 [stamp]
+     */
+    private class AzuSaveJob(
+        val takenBefore: org.fossify.gallery.azu.AzuDateTakenKeep.Snapshot?,
+        val takenOp: Long,
+        val newFileTime: Long,
+        val markCopy: Boolean,
+    ) {
+        val stamp = AzuSafeWrite.Stamp()
+    }
+
+    /** [markCopy]：存成副本，存好之後在相簿縮圖上標成「編輯過」（被擋下、沒存成的不標） */
+    private fun saveBitmapToPath(bitmap: Bitmap, path: String, showSavingToast: Boolean, markCopy: Boolean = false) {
         ensureBackgroundThread {
             try {
                 val file = File(path)
@@ -1392,44 +1400,50 @@ class EditActivity : BaseCropActivity() {
                         }
                     }
                 }
-                azuSavedTime = azuTimeAfterSave(file)
-                azuTakenBefore = snap
-                // 裁切給別的 App 只照系統掃描，不登記
-                azuTakenOp = if (isCropIntent) 0L else org.fossify.commons.helpers.AzuTakenKeep.newOp().also {
-                    org.fossify.commons.helpers.AzuTakenKeep.keep(file.absolutePath, snap.store, it, source = snap.from)
-                }
+                val job = AzuSaveJob(
+                    takenBefore = snap,
+                    // 裁切給別的 App 只照系統掃描，不登記
+                    takenOp = if (isCropIntent) 0L else org.fossify.commons.helpers.AzuTakenKeep.newOp().also {
+                        org.fossify.commons.helpers.AzuTakenKeep.keep(file.absolutePath, snap.store, it, source = snap.from)
+                    },
+                    newFileTime = if (isCropIntent) 0L else azuSourceLastModified,
+                    markCopy = markCopy,
+                )
                 if (showSavingToast) {
                     toast(org.fossify.commons.R.string.saving)
                 }
                 // Azu 相簿：先寫到同資料夾的暫存檔、確認打得開，才一次換上；中途閃退或沒電，原檔還是完整的
                 // 原本的 EXIF（拍攝日期、時區）也在暫存檔上抄好才換上：換上之後再寫 EXIF 會整個檔重寫一次，那時閃退就壞了
-                when (AzuSafeWrite.replace(file, prepare = { tmp -> AzuKeepDates.writeExif(this, oldExif, tmp.path) }) { out ->
+                when (AzuSafeWrite.replace(file, prepare = { tmp -> AzuKeepDates.writeExif(this, oldExif, tmp.path) }, newFileTime = job.newFileTime, stamp = job.stamp) { out ->
                     azuCompressTo(bitmap, file, out)
                 }) {
-                    AzuSafeWrite.Result.OK -> azuAfterBitmapSaved(file, exifWritten = true)
+                    AzuSafeWrite.Result.OK -> azuAfterBitmapSaved(file, job)
                     AzuSafeWrite.Result.FAILED -> toast(R.string.image_editing_failed)
                     AzuSafeWrite.Result.NO_DIRECT_ACCESS -> when (
                         // 記憶卡這類只能走系統文件介面的位置：一樣先寫暫存檔再用 renameDocument 換上
-                        AzuSafeWrite.replaceViaSaf(this, file, prepare = { tmp -> AzuKeepDates.writeExif(this, oldExif, tmp) }) { out ->
+                        AzuSafeWrite.replaceViaSaf(this, file, prepare = { tmp -> AzuKeepDates.writeExif(this, oldExif, tmp) }, newFileTime = job.newFileTime, stamp = job.stamp) { out ->
                             azuCompressTo(bitmap, file, out)
                         }
                     ) {
-                        AzuSafeWrite.Result.OK -> azuAfterBitmapSaved(file, exifWritten = true)
+                        AzuSafeWrite.Result.OK -> azuAfterBitmapSaved(file, job)
                         AzuSafeWrite.Result.FAILED -> toast(R.string.image_editing_failed)
                         AzuSafeWrite.Result.NO_DIRECT_ACCESS -> {
                         // 換不上（檔案系統不支援改名）：照原本的方式直接寫（要蓋掉的檔上面已經備份）。
                         // 先在暫存區壓好、抄好 EXIF 並確認，才打開目標檔（打開就會清空），抄不進去就不碰目標檔
                         val encoded = azuEncodeWithExif(mustKeepDates = !isCropIntent, overwritingSource = overwritingSource) { azuCompressTo(bitmap, file, it) }
-                        // azu27 第五輪（Codex 第 2 項，Claude 第 7 項）：打開目標（會清空）之前先存一份寫入前的版本，存不下來就不寫
+                        // azu27 第五輪（Codex 第 2 項，Claude 第 7 項）：打開目標（會清空）之前先存一份寫入前的版本，存不下來就不寫；
+                        // 寫入前的時間也在打開之前讀（Codex 第 10 項）
+                        val existedBefore = getDoesFilePathExist(path)
+                        val beforeTime = file.lastModified()
                         val before = if (encoded == null) null else
-                            AzuSafeWrite.keepBefore(azuRescueDir(), file.name, getDoesFilePathExist(path)) { getFileInputStreamSync(path) }
+                            AzuSafeWrite.keepBefore(azuRescueDir(), file.name, existedBefore) { getFileInputStreamSync(path) }
                         if (encoded != null && before == null) {
                             encoded.delete()
                             toast(R.string.image_editing_failed)
                         } else if (encoded != null && before != null) {
                             val fileDirItem = FileDirItem(path, path.getFilenameFromPath())
                             getFileOutputStream(fileDirItem, true) {
-                                saveEncodedToFile(file, encoded, it, before)
+                                saveEncodedToFile(file, encoded, it, before, job, existedBefore, beforeTime)
                             }
                         }
                         }
@@ -1462,7 +1476,9 @@ class EditActivity : BaseCropActivity() {
      * azu27 第五輪（Codex 第 2 項，Claude 第 7 項）：抄完重新讀目標逐位元組比對（讀不回來也算失敗，原本讀不到長度就當成功）；
      * 失敗用寫入前的版本 [before] 寫回去，寫不回去兩份都留在 App 裡、提示使用者。編輯畫面不關，內容還在
      */
-    private fun saveEncodedToFile(file: File, encoded: File, out: OutputStream?, before: AzuSafeWrite.Before) {
+    private fun saveEncodedToFile(
+        file: File, encoded: File, out: OutputStream?, before: AzuSafeWrite.Before, job: AzuSaveJob, existedBefore: Boolean, beforeTime: Long
+    ) {
         val path = file.absolutePath
         val r = AzuSafeWrite.commitDirect(
             encoded, out, before, azuRescueDir(),
@@ -1474,17 +1490,19 @@ class EditActivity : BaseCropActivity() {
             if (r == AzuSafeWrite.Direct.RESCUED) toast(R.string.azu_direct_rescued, android.widget.Toast.LENGTH_LONG) else toast(R.string.image_editing_failed)
             return
         }
+        // 修改時間：打開之前讀的時間 + 1 秒（新檔是原圖的），在寫入鎖裡改（azu27 第五輪 Codex 第 10 項）
+        AzuSafeWrite.stampDirect(file, existedBefore, beforeTime, job.newFileTime, job.stamp)
         // Azu 相簿：直接寫進原檔（換不上暫存檔時）一樣要換縮圖鍵，不然回到相簿看到的還是舊圖（走 AzuSafeWrite 的已經換過）
         org.fossify.gallery.azu.AzuThumbKeys.contentChanged(file.absolutePath)
-        azuAfterBitmapSaved(file, exifWritten = true)
+        azuAfterBitmapSaved(file, job)
     }
 
-    private fun azuAfterBitmapSaved(file: File, exifWritten: Boolean = false) {
-        // Azu 相簿：記憶卡這類要走 SAF 的資料夾，用路徑寫 EXIF 會失敗，改用 SAF 的文件網址寫
-        if (!exifWritten) AzuKeepDates.writeExif(this, oldExif, file.absolutePath)
-        azuRestoreSourceDate(file)
+    /** 存好之後（EXIF 都在暫存檔上抄好才換上，這裡不用再寫） */
+    private fun azuAfterBitmapSaved(file: File, job: AzuSaveJob) {
+        azuRestoreSourceDate(file, job)
+        if (job.markCopy) AzuOriginals.markEdited(this, file.absolutePath)
         setResult(RESULT_OK, intent)
-        scanFinalPath(file.absolutePath)
+        scanFinalPath(file.absolutePath, job)
     }
 
     private fun saveBitmapToContentUri(
@@ -1599,43 +1617,35 @@ class EditActivity : BaseCropActivity() {
     }
 
     /**
-     * Azu 相簿：硬規則「絕對不能破壞照片原日期」。EXIF 的拍攝日期（含時區）上面 writeExif 已經照抄，
-     * 這裡把檔案修改時間改成 [azuSavedTime]（另存新檔是原檔的；蓋掉已經存在的檔是再加 1 秒）。
-     * 要在寫完 EXIF 之後做（寫 EXIF 會再改一次檔案），也要在重新掃描之前做。
+     * Azu 相簿：硬規則「絕對不能破壞照片原日期」。EXIF 的拍攝日期（含時區）在暫存檔上已經照抄，
+     * 檔案修改時間（另存新檔是原檔的；蓋掉已經存在的檔是那個檔寫入前的 + 1 秒）AzuSafeWrite 在寫入鎖裡已經改好、記在 [job] 裡；
+     * 這裡把媒體庫的也改成一樣（走 SAF 的記憶卡檔案時間改不了時靠這個），要在重新掃描之前做。
+     * azu27 第五輪（Codex 第 10 項）：用 AzuSafeWrite 實際用的時間；這張之後又被寫過就不改（原本用存檔前先算好的時間再改一次）
      */
-    private fun azuRestoreSourceDate(file: File) {
-        val time = azuSavedTime
-        if (time <= 0L || isCropIntent) return
-        // 檔案本身改不了（走 SAF 的記憶卡）時，至少把媒體庫的日期改回去；重新掃描後還會再補一次（scanFinalPath）
-        AzuKeepDates.restore(this, file.absolutePath, time)
+    private fun azuRestoreSourceDate(file: File, job: AzuSaveJob) {
+        if (isCropIntent) return
+        // 重新掃描後還會再補一次（scanFinalPath）
+        AzuSafeWrite.restamp(file.absolutePath, job.stamp) { t -> AzuKeepDates.restore(this, file.absolutePath, t) }
     }
-
-    /**
-     * 存檔前呼叫（[file] 還沒被蓋掉）：存好的檔要用的修改時間。
-     * 新檔照原圖的時間。蓋掉已經存在的檔：那個檔寫入前的時間再加 1 秒（12/22 使用者同意的例外，Google 相簿才會換新圖）。
-     * azu27 審查（Codex 第 16 項）：另存蓋掉別張時不再拿原圖的時間（原本會讓那張的時間跳回原圖的年份），跟 AzuSafeWrite 同一個算法。
-     */
-    private fun azuTimeAfterSave(file: File): Long =
-        org.fossify.gallery.azu.AzuMediaDates.afterSave(file.exists(), file.lastModified(), azuSourceLastModified)
 
     private fun editWith() {
         openEditor(uri.toString(), true)
         isEditingWithThirdParty = true
     }
 
-    private fun scanFinalPath(path: String) {
+    private fun scanFinalPath(path: String, job: AzuSaveJob) {
         val paths = arrayListOf(path)
-        val takenBefore = azuTakenBefore
+        val takenBefore = job.takenBefore
         // Azu 相簿：檔案寫好了才 commit（綁這次存檔和新檔的身分）；rescanPaths 掃完把存檔前的拍攝時間寫回並讀回確認
-        if (!isCropIntent && azuTakenOp != 0L) org.fossify.commons.helpers.AzuTakenKeep.commit(path, azuTakenOp)
+        if (!isCropIntent && job.takenOp != 0L) org.fossify.commons.helpers.AzuTakenKeep.commit(path, job.takenOp)
         rescanPaths(paths) {
             // Azu 相簿 12/25：編輯器存檔不跑 fixDateTaken（它照手機時區重算，EXIF 沒寫時區時 Android 9 會差 8 小時）；
             // App 自己的日期表跟著原圖（另存到別的路徑：原圖有紀錄就抄，沒有就刪掉那個路徑的舊紀錄）
             if (!isCropIntent && takenBefore != null) {
                 ensureBackgroundThread { org.fossify.gallery.azu.AzuDateTakenKeep.restore(this, path, takenBefore) }
             }
-            // Azu 相簿：掃描會照檔案時間重寫媒體庫日期；檔案時間改不了（SAF）時再改回原檔的
-            if (!isCropIntent) AzuKeepDates.afterRescan(this, path, azuSavedTime)
+            // Azu 相簿：掃描會照檔案時間重寫媒體庫日期；檔案時間改不了（SAF）時再改回原檔的（這張之後又被寫過就不改）
+            if (!isCropIntent) AzuSafeWrite.restamp(path, job.stamp) { t -> AzuKeepDates.afterRescan(this, path, t) }
             // Azu 相簿：記下存好之後的檔案大小和時間（之後改名、搬走才認得回來）
             AzuOriginals.cleanupInBackground(this)
             // Azu 相簿：「最近編輯」只在 App 裡另外記編輯時間，照片本身的日期不動

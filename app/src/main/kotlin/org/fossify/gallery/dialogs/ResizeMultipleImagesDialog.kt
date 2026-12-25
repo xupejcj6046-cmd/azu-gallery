@@ -75,21 +75,22 @@ class ResizeMultipleImagesDialog(
 
             val parentPath = imagePaths.first().getParentPath()
             val pathsToRescan = arrayListOf<String>()
-            val pathLastModifiedMap = mutableMapOf<String, Long>()
+            val stamps = mutableMapOf<String, org.fossify.gallery.azu.AzuSafeWrite.Stamp>()
 
             ensureWriteAccess(parentPath) {
                 ensureBackgroundThread {
                     for (i in imagePaths.indices) {
                         val path = imagePaths[i]
                         val size = newSizes[i]
-                        val lastModified = File(path).lastModified()
+                        // 原地縮小：內容換過，修改時間是寫入前的再加 1 秒（Google 相簿才會換新圖，見 AzuMediaDates.afterContentChange）。
+                        // azu27 第五輪（Codex 第 10 項）：由 AzuSafeWrite 在寫入鎖裡讀、算、改，[stamp] 記下實際用的（原本在這裡先讀時間）
+                        val stamp = org.fossify.gallery.azu.AzuSafeWrite.Stamp()
 
                         try {
-                            resizeImage(path, path, size, quiet = true) {
+                            resizeImage(path, path, size, quiet = true, stamp = stamp) {
                                 if (it) {
                                     pathsToRescan.add(path)
-                                    // 原地縮小：內容換過，修改時間是原本的再加 1 秒（Google 相簿才會換新圖，見 AzuMediaDates.afterContentChange）
-                                    pathLastModifiedMap[path] = org.fossify.gallery.azu.AzuMediaDates.afterContentChange(lastModified)
+                                    stamps[path] = stamp
                                     runOnUiThread {
                                         progressView.progress = i + 1
                                     }
@@ -109,7 +110,7 @@ class ResizeMultipleImagesDialog(
                         toast(R.string.images_resized_successfully)
                     }
 
-                    rescanPathsAndUpdateLastModified(pathsToRescan, pathLastModifiedMap) {
+                    rescanPathsAndUpdateLastModified(pathsToRescan, stamps) {
                         activity.runOnUiThread {
                             dialog?.dismiss()
                             callback.invoke()

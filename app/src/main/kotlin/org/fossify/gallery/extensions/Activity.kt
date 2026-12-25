@@ -1089,9 +1089,10 @@ fun BaseSimpleActivity.saveRotatedImageToFile(
     // JPG 存成 JPG 才直接複製位元組、只改方向標記；JPG 另存成 .png／.webp 要重新存圖，不然會變成 JPG 內容配 .png 檔名
     val copyJpg = oldPath.isJpg() && newPath.isJpg()
     val oldLastModified = File(oldPath).lastModified()
-    // 存好的檔要用的修改時間：新檔照原圖的；蓋掉已經存在的檔（原地旋轉）是再加 1 秒，Google 相簿才會換新圖
-    // azu27 審查（Codex 第 16 項）：蓋掉的是別張已經存在的檔時，用那個檔自己的時間 + 1 秒（不是原圖的），跟 AzuSafeWrite 同一個算法
-    val savedTime = AzuMediaDates.afterSave(File(newPath).exists(), File(newPath).lastModified(), oldLastModified)
+    // 存好的檔要用的修改時間：新檔照原圖的（oldLastModified）；蓋掉已經存在的檔（原地旋轉、另存蓋掉別張）是那個檔寫入前的時間再加 1 秒，
+    // Google 相簿才會換新圖。azu27 第五輪（Codex 第 10 項）：由 AzuSafeWrite 在寫入鎖裡讀、算、改，[stamp] 記下實際用的
+    // （原本在這裡先算，連按兩次旋轉時兩次都讀到同一個舊時間，第二次又把第一次的時間寫回去）
+    val stamp = AzuSafeWrite.Stamp()
     // 要重新存圖的，原本的 EXIF（拍攝日期、時區）先讀起來，存完再寫回去。
     // azu27 審查（Codex 第 5 項）：讀的時候出錯不能當成「本來就沒有 EXIF」（存回去拍攝日期就不見了），停手、原檔不動
     val oldExif: ExifInterface? = if (copyJpg) null else when (val read = AzuKeepDates.readExif(this, oldPath)) {
@@ -1146,7 +1147,7 @@ fun BaseSimpleActivity.saveRotatedImageToFile(
         // 方向標記、原本的 EXIF 都在暫存檔上改好，才換上去（不在原檔上原地改）
         var result = AzuSafeWrite.replace(File(newPath), prepare = { tmp ->
             if (copyJpg) rotateTmp(tmp.path) else AzuKeepDates.writeExif(this, oldExif, tmp.path)
-        }) { write(it) }
+        }, newFileTime = oldLastModified, stamp = stamp) { write(it) }
         if (result == AzuSafeWrite.Result.NO_DIRECT_ACCESS) {
             // 記憶卡這類只能走系統文件介面的位置：一樣先寫暫存檔再用 renameDocument 換上
             result = AzuSafeWrite.replaceViaSaf(this, File(newPath), prepare = { tmp ->
@@ -1155,7 +1156,7 @@ fun BaseSimpleActivity.saveRotatedImageToFile(
                 } else {
                     AzuKeepDates.writeExif(this, oldExif, tmp)
                 }
-            }) { write(it) }
+            }, newFileTime = oldLastModified, stamp = stamp) { write(it) }
         }
         var rescued = false
         if (result == AzuSafeWrite.Result.NO_DIRECT_ACCESS) {
@@ -1171,6 +1172,7 @@ fun BaseSimpleActivity.saveRotatedImageToFile(
                 read = { getFileInputStreamSync(newPath) },
                 discard = { azuDeletePartialRestore(newPath) },
                 prepare = { tmp -> if (copyJpg) rotateTmp(tmp.path) else AzuKeepDates.writeExif(this, oldExif, tmp.path) },
+                target = File(newPath), newFileTime = oldLastModified, stamp = stamp,
             ) { write(it) }
             rescued = direct == AzuSafeWrite.Direct.RESCUED
             result = if (direct == AzuSafeWrite.Direct.OK) AzuSafeWrite.Result.OK else AzuSafeWrite.Result.FAILED
@@ -1186,9 +1188,9 @@ fun BaseSimpleActivity.saveRotatedImageToFile(
         org.fossify.commons.helpers.AzuTakenKeep.commit(newPath, takenOp)
         // 另存的：目的路徑以前那張的 App 日期紀錄換成原圖的（原圖沒有就刪掉），在重新整理之前做
         if (newPath != oldPath) AzuDateTakenKeep.afterSaveAs(this, oldPath, newPath, sourceApp)
-        fileRotatedSuccessfully(newPath, savedTime, oldLastModified)
-        // 掃描會照檔案時間重寫媒體庫日期；記憶卡上檔案時間改不了時，掃完再改媒體庫的
-        rescanPaths(arrayListOf(newPath)) { AzuKeepDates.afterRescan(this, newPath, savedTime) }
+        fileRotatedSuccessfully(newPath, stamp, oldLastModified)
+        // 掃描會照檔案時間重寫媒體庫日期；記憶卡上檔案時間改不了時，掃完再改媒體庫的（這張之後又被寫過就不改，見 AzuSafeWrite.restamp）
+        rescanPaths(arrayListOf(newPath)) { AzuSafeWrite.restamp(newPath, stamp) { t -> AzuKeepDates.afterRescan(this, newPath, t) } }
         callback.invoke()
     } catch (e: OutOfMemoryError) {
         if (showToasts) {
@@ -1214,14 +1216,16 @@ fun Activity.tryRotateByExif(path: String, degrees: Int, showToasts: Boolean, ca
         // 改成複製一份到同資料夾的暫存檔、在暫存檔上改、確認打得開再換上；記憶卡這類不能直接寫的才照原本的方式
         // 這裡沒有先備份原檔，所以換不上去時不准用「複製蓋過去」：回傳 false，改走下面會先備份的重新寫檔路徑
         // 改方向標記會整份 EXIF 重寫：改完確認拍攝日期沒被動到（azu27 審查 Codex 第 5 項）
+        // azu27 第五輪（Codex 第 10 項）：修改時間（寫入前的 + 1 秒）由 AzuSafeWrite 在寫入鎖裡算、改，記到 [stamp]
+        val stamp = AzuSafeWrite.Stamp()
         var safe = AzuSafeWrite.replace(file, prepare = { tmp ->
             AzuKeepDates.rotateKeepingDates(tmp.path) { saveExifRotation(ExifInterface(it), degrees); true }
-        }, allowCopyFallback = false) { out -> file.inputStream().use { it.copyTo(out) }; true }
+        }, allowCopyFallback = false, stamp = stamp) { out -> file.inputStream().use { it.copyTo(out) }; true }
         if (safe == AzuSafeWrite.Result.NO_DIRECT_ACCESS) {
             // 記憶卡（Android 8～10 走 SAF）：一樣複製一份到暫存檔、改好方向標記，再用 renameDocument 換上
             safe = AzuSafeWrite.replaceViaSaf(this, file, prepare = { tmp ->
                 AzuKeepDates.rotateKeepingDates(tmp) { saveImageRotation(it, degrees) }
-            }) { out ->
+            }, stamp = stamp) { out ->
                 getFileInputStreamSync(path)?.use { it.copyTo(out); true } ?: false
             }
         }
@@ -1229,12 +1233,11 @@ fun Activity.tryRotateByExif(path: String, degrees: Int, showToasts: Boolean, ca
         // 改成回傳 false，交給 saveRotatedImageToFile 的一般流程：先備份原圖，在 App 的暫存區改好、確認，才整份抄回去
         if (safe != AzuSafeWrite.Result.OK) return false
         org.fossify.commons.helpers.AzuTakenKeep.commit(path, takenOp)
-        // 原地改方向：內容換過，修改時間是原本的再加 1 秒（見 AzuMediaDates.afterContentChange）
-        val savedTime = AzuMediaDates.afterContentChange(oldLastModified)
-        fileRotatedSuccessfully(path, savedTime, oldLastModified)
+        // 原地改方向：內容換過，修改時間是寫入前的再加 1 秒，AzuSafeWrite 在寫入鎖裡已經改好（見 AzuMediaDates.afterContentChange）
+        fileRotatedSuccessfully(path, stamp, oldLastModified)
         // 暫存檔改名蓋過原檔時，Android 11 以上的媒體庫會把原檔那一筆刪掉，不重新掃描的話
         // Google 相簿這類別的 App 就看不到這張照片了（2026-12-22 realme 實測）；跟其他存檔路徑一樣掃一次
-        rescanPaths(arrayListOf(path)) { AzuKeepDates.afterRescan(this, path, savedTime) }
+        rescanPaths(arrayListOf(path)) { AzuSafeWrite.restamp(path, stamp) { t -> AzuKeepDates.afterRescan(this, path, t) } }
         callback.invoke()
         if (showToasts) {
             toast(org.fossify.commons.R.string.file_saved)
@@ -1250,11 +1253,12 @@ fun Activity.tryRotateByExif(path: String, degrees: Int, showToasts: Boolean, ca
 }
 
 /** [lastModified]：存好的檔要用的修改時間；[oldLastModified]：旋轉前的（清 Picasso 舊快取用） */
-fun Activity.fileRotatedSuccessfully(path: String, lastModified: Long, oldLastModified: Long = lastModified) {
-    if (config.keepLastModified && lastModified != 0L) {
-        File(path).setLastModified(lastModified)
-        updateLastModified(path, lastModified)
-    }
+/**
+ * 旋轉存好之後。修改時間 AzuSafeWrite 在寫入鎖裡已經改好（[stamp] 記下實際用的，azu27 第五輪 Codex 第 10 項），
+ * 這裡把媒體庫的也改成一樣（記憶卡上檔案時間改不了時靠這個）；這張之後又被寫過就不改，不會把舊的時間蓋回去
+ */
+fun Activity.fileRotatedSuccessfully(path: String, stamp: AzuSafeWrite.Stamp, oldLastModified: Long) {
+    if (config.keepLastModified) AzuSafeWrite.restamp(path, stamp) { t -> updateLastModified(path, t) }
 
     // Azu 相簿：修改時間只差 1 秒，縮圖鍵「路徑-修改時間-大小」可能幾乎沒變，清快取擋不住同一格重用舊圖，要換鍵
     org.fossify.gallery.azu.AzuThumbKeys.contentChanged(path)
@@ -1342,19 +1346,17 @@ fun BaseSimpleActivity.launchResizeImageDialog(path: String, callback: (() -> Un
     ResizeWithPathDialog(this, originalSize, path) { newSize, newPath ->
         ensureBackgroundThread {
             val file = File(newPath)
-            // Azu 相簿：記原檔的時間。另存新檔名時新檔還不存在，讀新路徑會拿到 0，修改時間就變今天
-            // 蓋掉已經存在的檔（同檔名縮小）是原本的再加 1 秒，Google 相簿才會換新圖（見 AzuMediaDates.afterContentChange）
-            val sourceTime = File(path).lastModified()
-            // azu27 審查（Codex 第 16 項）：蓋掉已經存在的檔用那個檔寫入前的時間 + 1 秒，新檔沿用原圖的時間
-            val savedTime = AzuMediaDates.afterSave(file.exists(), file.lastModified(), sourceTime)
-            val pathLastModifiedMap = mapOf(file.absolutePath to savedTime)
+            // Azu 相簿：新檔沿用原圖的時間；蓋掉已經存在的檔（同檔名縮小）是那個檔寫入前的時間再加 1 秒，Google 相簿才會換新圖。
+            // azu27 第五輪（Codex 第 10 項）：由 AzuSafeWrite 在寫入鎖裡讀、算、改，[stamp] 記下實際用的（原本在這裡先算）
+            val stamp = AzuSafeWrite.Stamp()
+            val stamps = mapOf(file.absolutePath to stamp)
             try {
-                resizeImage(path, newPath, newSize) { success ->
+                resizeImage(path, newPath, newSize, stamp = stamp) { success ->
                     if (success) {
                         toast(org.fossify.commons.R.string.file_saved)
 
                         val paths = arrayListOf(file.absolutePath)
-                        rescanPathsAndUpdateLastModified(paths, pathLastModifiedMap) {
+                        rescanPathsAndUpdateLastModified(paths, stamps) {
                             runOnUiThread {
                                 callback?.invoke()
                             }
@@ -1372,8 +1374,13 @@ fun BaseSimpleActivity.launchResizeImageDialog(path: String, callback: (() -> Un
     }
 }
 
-/** [quiet]：批次縮圖時不要每張不支援的都跳提示（最後會統一說幾張失敗） */
-fun BaseSimpleActivity.resizeImage(oldPath: String, newPath: String, size: Point, quiet: Boolean = false, callback: (success: Boolean) -> Unit) {
+/**
+ * [quiet]：批次縮圖時不要每張不支援的都跳提示（最後會統一說幾張失敗）。
+ * [stamp]：存好之後實際用的修改時間（azu27 第五輪 Codex 第 10 項，見 AzuSafeWrite.Stamp），之後補時間用 AzuSafeWrite.restamp
+ */
+fun BaseSimpleActivity.resizeImage(
+    oldPath: String, newPath: String, size: Point, quiet: Boolean = false, stamp: AzuSafeWrite.Stamp? = null, callback: (success: Boolean) -> Unit
+) {
     // Azu 相簿：要寫的檔存不回它的格式（HEIC、AVIF、GIF、會動的圖…）不縮：寫回去會變成 JPG 內容配錯的副檔名、動畫只剩一格
     // （縮成另一個新的 .jpg／.png 檔不受影響，原檔不動）
     if (!AzuSafeWrite.canRewriteInPlace(newPath)) {
@@ -1424,13 +1431,19 @@ fun BaseSimpleActivity.resizeImage(oldPath: String, newPath: String, size: Point
         return
     }
     val (format, quality) = AzuSafeWrite.formatFor(newPath, File(oldPath))
+    // 新檔沿用原圖的時間；蓋掉已經存在的檔是那個檔寫入前的 + 1 秒，由 AzuSafeWrite 在寫入鎖裡算、改，記到 [stamp]
+    val sourceTime = File(oldPath).lastModified()
     // 先寫暫存檔、抄好 EXIF、確認打得開才換上；中途閃退或沒電原檔還是完整的
-    when (AzuSafeWrite.replace(newFile, prepare = { tmp -> AzuKeepDates.writeExif(this, oldExif, tmp.path) }) { newBitmap.compress(format, quality, it) }) {
+    when (AzuSafeWrite.replace(newFile, prepare = { tmp -> AzuKeepDates.writeExif(this, oldExif, tmp.path) }, newFileTime = sourceTime, stamp = stamp) {
+        newBitmap.compress(format, quality, it)
+    }) {
         AzuSafeWrite.Result.OK -> done(true)
         AzuSafeWrite.Result.FAILED -> done(false)
         AzuSafeWrite.Result.NO_DIRECT_ACCESS -> when (
             // 記憶卡：一樣先寫暫存檔再用 renameDocument 換上；換不上才照原本的方式寫（已先備份）
-            AzuSafeWrite.replaceViaSaf(this, newFile, prepare = { tmp -> AzuKeepDates.writeExif(this, oldExif, tmp) }) { newBitmap.compress(format, quality, it) }
+            AzuSafeWrite.replaceViaSaf(this, newFile, prepare = { tmp -> AzuKeepDates.writeExif(this, oldExif, tmp) }, newFileTime = sourceTime, stamp = stamp) {
+                newBitmap.compress(format, quality, it)
+            }
         ) {
             AzuSafeWrite.Result.OK -> done(true)
             AzuSafeWrite.Result.FAILED -> done(false)
@@ -1443,8 +1456,11 @@ fun BaseSimpleActivity.resizeImage(oldPath: String, newPath: String, size: Point
                 ) { newBitmap.compress(format, quality, it) }
                 // azu27 第五輪（Codex 第 2 項，Claude 第 7 項）：打開目標（會清空）之前先存一份寫入前的版本，存不下來就不寫
                 val rescueDir = File(filesDir, AzuSafeWrite.RESCUE_DIR)
+                // 寫入前的時間在打開（清空）目標之前讀（azu27 第五輪 Codex 第 10 項）
+                val existedBefore = getDoesFilePathExist(newPath)
+                val beforeTime = newFile.lastModified()
                 val before = if (stage == null) null else
-                    AzuSafeWrite.keepBefore(rescueDir, newPath.getFilenameFromPath(), getDoesFilePathExist(newPath)) { getFileInputStreamSync(newPath) }
+                    AzuSafeWrite.keepBefore(rescueDir, newPath.getFilenameFromPath(), existedBefore) { getFileInputStreamSync(newPath) }
                 if (stage == null || before == null) {
                     stage?.delete()
                     done(false)
@@ -1458,7 +1474,10 @@ fun BaseSimpleActivity.resizeImage(oldPath: String, newPath: String, size: Point
                             reopen = { getFileOutputStreamSync(newPath, newPath.getMimeType()) },
                             discard = { azuDeletePartialRestore(newPath) },
                         )
-                        if (r == AzuSafeWrite.Direct.OK) org.fossify.gallery.azu.AzuThumbKeys.contentChanged(newFile.absolutePath)
+                        if (r == AzuSafeWrite.Direct.OK) {
+                            AzuSafeWrite.stampDirect(newFile, existedBefore, beforeTime, sourceTime, stamp)
+                            org.fossify.gallery.azu.AzuThumbKeys.contentChanged(newFile.absolutePath)
+                        }
                         if (r == AzuSafeWrite.Direct.RESCUED && !quiet) toast(R.string.azu_direct_rescued, android.widget.Toast.LENGTH_LONG)
                         done(r == AzuSafeWrite.Direct.OK)
                     }
@@ -1468,17 +1487,19 @@ fun BaseSimpleActivity.resizeImage(oldPath: String, newPath: String, size: Point
     }
 }
 
-fun BaseSimpleActivity.rescanPathsAndUpdateLastModified(paths: ArrayList<String>, pathLastModifiedMap: Map<String, Long>, callback: () -> Unit) {
+/**
+ * 縮小存好之後：修改時間 AzuSafeWrite 在寫入鎖裡已經改好（[stamps] 記下每張實際用的），這裡把媒體庫的也改成一樣，
+ * 掃完再補一次（記憶卡上檔案時間改不了時，掃描會照檔案時間把媒體庫寫成今天）。
+ * azu27 第五輪（Codex 第 10 項）：那張之後又被寫過就不改（見 AzuSafeWrite.restamp），不會把舊的時間蓋回去
+ */
+fun BaseSimpleActivity.rescanPathsAndUpdateLastModified(paths: ArrayList<String>, stamps: Map<String, AzuSafeWrite.Stamp>, callback: () -> Unit) {
     // Azu 相簿（12/25）：不再跑 fixDateTaken；拍攝時間在 resizeImage 寫檔前記好，rescanPaths 掃完放回去
-    for (path in paths) {
-        val file = File(path)
-        val lastModified = pathLastModifiedMap[path]
-        if (config.keepLastModified && lastModified != null && lastModified != 0L) {
-            File(file.absolutePath).setLastModified(lastModified)
-            updateLastModified(file.absolutePath, lastModified)
-        }
+    val keep = config.keepLastModified
+    if (keep) paths.forEach { path -> AzuSafeWrite.restamp(path, stamps[path]) { t -> updateLastModified(path, t) } }
+    rescanPaths(paths) {
+        if (keep) paths.forEach { path -> AzuSafeWrite.restamp(path, stamps[path]) { t -> AzuKeepDates.afterRescan(this, path, t) } }
+        callback()
     }
-    rescanPaths(paths, callback)
 }
 
 fun saveFile(path: String, bitmap: Bitmap, out: FileOutputStream, degrees: Int) {

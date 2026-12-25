@@ -312,31 +312,21 @@ object AzuOriginals {
     }
 
     /**
-     * 看圖頁「復原成原始照片」：把留著的原圖寫回 [target]。先寫暫存檔、大小對得上才一次換上（中途閃退照片不會壞），
-     * 換上後修改時間是 [revertTime]（比復原前晚 1 秒、不早於原圖的）。回傳 NO_DIRECT_ACCESS 表示這個位置要走 SAF（呼叫的地方另外處理）。
+     * 看圖頁「復原成原始照片」：把留著的原圖寫回 [target]。先寫暫存檔、大小對得上才一次換上（中途閃退照片不會壞）。
+     * 回傳 NO_DIRECT_ACCESS 表示這個位置要走 SAF（呼叫的地方另外處理）。
+     * 換上後的修改時間：不是原封不動改回原圖的，而是復原前這個檔的時間再加 1 秒。時間只往後走：改回原圖的時間的話，
+     * 之後再編輯一次又會是「原圖 + 1 秒」，跟第一次編輯撞時間，Google 相簿會拿出第一次編輯時快取的圖（見 AzuMediaDates.afterContentChange）。
+     * azu27 第五輪（Codex 第 10 項）：這個時間由 AzuSafeWrite 在寫入鎖裡讀、算、改，實際用的記到 [stamp]
+     * （原本在鎖外先算、換上之後再改一次，跟別的寫入撞在一起會把舊的時間寫回去）。
      */
-    fun writeBack(backup: File, target: File): AzuSafeWrite.Result {
-        val time = revertTime(backup, target)
-        val r = try {
-            AzuSafeWrite.replace(target, verify = { it.length() == backup.length() }) { o ->
-                backup.inputStream().use { it.copyTo(o) }
-                true
-            }
-        } catch (e: Exception) {
-            AzuSafeWrite.Result.FAILED
+    fun writeBack(backup: File, target: File, stamp: AzuSafeWrite.Stamp? = null): AzuSafeWrite.Result = try {
+        AzuSafeWrite.replace(target, verify = { it.length() == backup.length() }, stamp = stamp) { o ->
+            backup.inputStream().use { it.copyTo(o) }
+            true
         }
-        if (r == AzuSafeWrite.Result.OK && time > 0L) target.setLastModified(time)
-        return r
+    } catch (e: Exception) {
+        AzuSafeWrite.Result.FAILED
     }
-
-    /**
-     * 復原成原始照片後檔案要用的修改時間（復原前呼叫）：不是原封不動改回原圖的，而是復原前這個檔的時間再加 1 秒。
-     * 時間只往後走：改回原圖的時間的話，之後再編輯一次又會是「原圖 + 1 秒」，跟第一次編輯撞時間，
-     * Google 相簿會拿出第一次編輯時快取的圖（見 AzuMediaDates.afterContentChange）。
-     * azu27 審查（Codex 第 16 項）：不再跟原圖備份的時間比大小（可能跳回另一個年份），一律「寫入前目標檔的時間 + 1 秒」。
-     */
-    @Suppress("UNUSED_PARAMETER")
-    fun revertTime(backup: File, target: File): Long = AzuMediaDates.afterContentChange(target.lastModified())
 
     /** 復原完成後呼叫：刪掉留著的原圖 */
     fun forget(context: Context, path: String) = lock.withLock {

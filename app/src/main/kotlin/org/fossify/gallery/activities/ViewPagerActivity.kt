@@ -474,13 +474,16 @@ class ViewPagerActivity : BaseViewerActivity(), ViewPager.OnPageChangeListener, 
                 return@ConfirmationDialog
             }
             // Azu 相簿：先寫到暫存檔再一次換上（中途閃退，目前的照片不會變成壞檔）；記憶卡這類不能直接寫的才照原本的方式
-            // 復原後的修改時間：復原前這個檔的時間 + 1 秒（見 AzuOriginals.revertTime），寫之前先算好
-            val revertTime = AzuOriginals.revertTime(backup, File(path))
+            // 復原後的修改時間：復原前這個檔的時間 + 1 秒（見 AzuOriginals.writeBack）。azu27 第五輪（Codex 第 10 項）：
+            // 由 AzuSafeWrite 在寫入鎖裡讀、算、改，[stamp] 記下實際用的（原本在這裡先算好、寫完再改一次，跟別的寫入撞在一起會寫回舊的時間）
+            val stamp = org.fossify.gallery.azu.AzuSafeWrite.Stamp()
             fun afterWritten() {
-                // writeBack 已經改過一次；走 SAF（replaceViaSaf）換上的也要改
-                if (revertTime > 0L) File(path).setLastModified(revertTime)
+                // 記憶卡（replaceViaSaf）換上的檔案時間改不了：媒體庫的改成一樣（這張之後又被寫過就不改）
+                org.fossify.gallery.azu.AzuSafeWrite.restamp(path, stamp) { t -> org.fossify.gallery.azu.AzuKeepDates.restore(this, path, t) }
                 AzuOriginals.forget(this, path)
                 rescanPaths(arrayListOf(path)) {
+                    // 掃描會照檔案時間重寫媒體庫的修改時間：檔案時間改不了時掃完再改一次
+                    org.fossify.gallery.azu.AzuSafeWrite.restamp(path, stamp) { t -> org.fossify.gallery.azu.AzuKeepDates.afterRescan(this, path, t) }
                     runOnUiThread {
                         toast(R.string.azu_reverted)
                         mPath = getCurrentPath().ifEmpty { mPath } // Azu 相簿：回到正在看的那張（滑過之後 mPath 還是一開始點的那張）
@@ -500,10 +503,10 @@ class ViewPagerActivity : BaseViewerActivity(), ViewPager.OnPageChangeListener, 
                     toast(getString(org.fossify.commons.R.string.azu_taken_unknown_skipped, 1))
                     return@ensureBackgroundThread
                 }
-                val safe = AzuOriginals.writeBack(backup, File(path)).let { r ->
+                val safe = AzuOriginals.writeBack(backup, File(path), stamp).let { r ->
                     // 記憶卡（Android 8～10 走 SAF）：一樣先寫暫存檔再用 renameDocument 換上，換不上才直接寫
                     if (r != org.fossify.gallery.azu.AzuSafeWrite.Result.NO_DIRECT_ACCESS) r else try {
-                        org.fossify.gallery.azu.AzuSafeWrite.replaceViaSaf(this, File(path)) { o ->
+                        org.fossify.gallery.azu.AzuSafeWrite.replaceViaSaf(this, File(path), stamp = stamp) { o ->
                             backup.inputStream().use { it.copyTo(o) }
                             true
                         }
@@ -521,13 +524,13 @@ class ViewPagerActivity : BaseViewerActivity(), ViewPager.OnPageChangeListener, 
                         org.fossify.commons.helpers.AzuTakenKeep.forget(listOf(path))
                         toast(R.string.image_editing_failed)
                     }
-                    org.fossify.gallery.azu.AzuSafeWrite.Result.NO_DIRECT_ACCESS -> runOnUiThread { azuRevertBySaf(path, backup, revertTime, takenOp, dates) }
+                    org.fossify.gallery.azu.AzuSafeWrite.Result.NO_DIRECT_ACCESS -> runOnUiThread { azuRevertBySaf(path, backup, stamp, takenOp, dates) }
                 }
             }
         }
     }
 
-    private fun azuRevertBySaf(path: String, backup: File, revertTime: Long, takenOp: Long, dates: AzuOriginals.Dates?) {
+    private fun azuRevertBySaf(path: String, backup: File, stamp: org.fossify.gallery.azu.AzuSafeWrite.Stamp, takenOp: Long, dates: AzuOriginals.Dates?) {
         ensureBackgroundThread {
             // azu27 審查（Codex 第 4 項同類）：直接寫會先清空目前的照片，所以打開之前先確認留著的原圖是完整、解得開的
             if (!backup.isFile || backup.length() <= 0L || !org.fossify.gallery.azu.AzuSafeWrite.decodes(backup)) {
@@ -536,20 +539,23 @@ class ViewPagerActivity : BaseViewerActivity(), ViewPager.OnPageChangeListener, 
                 return@ensureBackgroundThread
             }
             // azu27 第五輪（Codex 第 2 項）：打開之前先存一份現在的（編輯後的）版本，寫壞了可以放回去；存不下來就不寫
+            // 寫入前的時間也在打開（清空）之前讀（Codex 第 10 項）
+            val beforeTime = File(path).lastModified()
             val before = org.fossify.gallery.azu.AzuSafeWrite.keepBefore(azuRescueDir(), path.getFilenameFromPath(), true) { getFileInputStreamSync(path) }
             if (before == null) {
                 org.fossify.commons.helpers.AzuTakenKeep.forget(listOf(path))
                 toast(R.string.image_editing_failed)
                 return@ensureBackgroundThread
             }
-            runOnUiThread { azuRevertBySafWrite(path, backup, before, revertTime, takenOp, dates) }
+            runOnUiThread { azuRevertBySafWrite(path, backup, before, beforeTime, stamp, takenOp, dates) }
         }
     }
 
     private fun azuRescueDir() = File(filesDir, org.fossify.gallery.azu.AzuSafeWrite.RESCUE_DIR)
 
     private fun azuRevertBySafWrite(
-        path: String, backup: File, before: org.fossify.gallery.azu.AzuSafeWrite.Before, revertTime: Long, takenOp: Long, dates: AzuOriginals.Dates?
+        path: String, backup: File, before: org.fossify.gallery.azu.AzuSafeWrite.Before, beforeTime: Long,
+        stamp: org.fossify.gallery.azu.AzuSafeWrite.Stamp, takenOp: Long, dates: AzuOriginals.Dates?
     ) {
         run {
             getFileOutputStream(FileDirItem(path, path.getFilenameFromPath()), true) { out ->
@@ -574,11 +580,14 @@ class ViewPagerActivity : BaseViewerActivity(), ViewPager.OnPageChangeListener, 
                         }
                         org.fossify.commons.helpers.AzuTakenKeep.commit(path, takenOp)
                         AzuOriginals.restoreAppDate(this, path, dates)
-                        if (revertTime > 0L) File(path).setLastModified(revertTime)
+                        // 修改時間：打開之前讀的時間 + 1 秒，在寫入鎖裡改；檔案時間改不了就改媒體庫的（azu27 第五輪 Codex 第 10 項）
+                        org.fossify.gallery.azu.AzuSafeWrite.stampDirect(File(path), true, beforeTime, 0L, stamp)
+                        org.fossify.gallery.azu.AzuSafeWrite.restamp(path, stamp) { t -> org.fossify.gallery.azu.AzuKeepDates.restore(this, path, t) }
                         // 直接寫回的也要換縮圖鍵（走 AzuSafeWrite 的已經換過），不然看到的還是編輯後的舊快取
                         org.fossify.gallery.azu.AzuThumbKeys.contentChanged(path)
                         AzuOriginals.forget(this, path)
                         rescanPaths(arrayListOf(path)) {
+                            org.fossify.gallery.azu.AzuSafeWrite.restamp(path, stamp) { t -> org.fossify.gallery.azu.AzuKeepDates.afterRescan(this, path, t) }
                             runOnUiThread {
                                 toast(R.string.azu_reverted)
                                 mPath = getCurrentPath().ifEmpty { mPath }

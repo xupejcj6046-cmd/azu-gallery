@@ -134,7 +134,7 @@ class AzuDateTakenKeepTest {
         // 不再用「目的檔存不存在」決定記誰的（另存蓋掉別張時會記錯）
         assertFalse(save.contains("azuTakenBefore = if (file.exists())"))
         val scan = code.substringAfter("private fun scanFinalPath(").substringBefore("// ===== Azu 相簿")
-        assertTrue(scan.indexOf("AzuTakenKeep.commit(path, azuTakenOp)") in 0 until scan.indexOf("rescanPaths(paths)"))
+        assertTrue(scan.indexOf("AzuTakenKeep.commit(path, job.takenOp)") in 0 until scan.indexOf("rescanPaths(paths)"))
         assertTrue(scan.contains("AzuDateTakenKeep.restore(this, path, takenBefore)"))
         assertTrue(scan.contains("if (!isCropIntent && takenBefore != null)"))
         assertFalse(code.contains("fixDateTaken("))

@@ -168,7 +168,8 @@ class AzuDateTakenFlowsTest {
         assertTrue(exif.indexOf("AzuTakenKeep.startOrNull(this, path) ?: return false") in 0 until exif.indexOf("AzuSafeWrite.replace("))
         assertTrue(exif.indexOf("AzuTakenKeep.commit(path, takenOp)") in 0 until exif.indexOf("rescanPaths("))
         val rescanUpdate = act.substringAfter("fun BaseSimpleActivity.rescanPathsAndUpdateLastModified(").substringBefore("\nfun ")
-        assertTrue(rescanUpdate.contains("rescanPaths(paths, callback)"))
+        // 掃完才回呼（azu27 第五輪：掃完先補媒體庫的修改時間再回呼）
+        assertTrue(rescanUpdate.indexOf("rescanPaths(paths) {") in 0 until rescanUpdate.indexOf("callback()"))
         // 復原成原始照片（azu27 審查 Codex 第 3 項：登記的是備份原圖當下記的值，見 AzuDateRulesTest）
         val pager = code("activities/ViewPagerActivity.kt")
         val revert = pager.substringAfter("ensureBackgroundThread {\n                // Azu 相簿（12/25）：寫回原圖前").substringBefore("private fun azuRevertBySaf(")

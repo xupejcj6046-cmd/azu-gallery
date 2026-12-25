@@ -26,7 +26,7 @@ import javax.imageio.ImageIO
  * 再從備份復原，證明三件事：
  * 1. 覆蓋後 EXIF 拍攝日期（DateTimeOriginal、時區）不變。
  * 2. 覆蓋後檔案修改時間只多 1 秒（12/22 使用者同意的例外：Google 相簿看修改時間判斷照片有沒有變）。
- * 3. 原圖真的有備份，而且可以復原成一模一樣的內容（md5 一樣；修改時間再往後 1 秒，見 AzuOriginals.revertTime）。
+ * 3. 原圖真的有備份，而且可以復原成一模一樣的內容（md5 一樣；修改時間再往後 1 秒，見 AzuOriginals.writeBack）。
  * 測試圖在這裡用程式產生（色塊＋假的 EXIF）。
  */
 class AzuOverwriteTest {
@@ -128,7 +128,7 @@ class AzuOverwriteTest {
         val oldExif = ExifInterface(target.path)           // oldExif：打開編輯器時讀的
         val backup = AzuOriginals.copyOriginal(target, originals)
         assertNotNull("覆蓋前一定要先備份成功", backup)
-        // azuTimeAfterSave：存檔前算，蓋掉原圖本身 → 寫入前目標檔的時間再加 1 秒（這裡目標就是原圖，= sourceTime + 1 秒）
+        // 存檔用的時間（AzuSafeWrite 在寫入鎖裡算）：蓋掉原圖本身 → 寫入前目標檔的時間再加 1 秒（這裡目標就是原圖，= sourceTime + 1 秒）
         val savedTime = AzuMediaDates.afterSave(target.exists(), target.lastModified(), sourceTime)
         assertEquals(sourceTime + 1000L, savedTime)
         val edited = jpeg(image(64, 48, Color(20, 20, 20), Color(240, 240, 40)))
