@@ -73,16 +73,24 @@ object AzuTrashTaken {
         }
     }
 
-    /** 回收桶裡舊的那份改了名字（同一路徑又丟了一張進來）：記的值跟著搬 */
+    /**
+     * 回收桶裡舊的那份改了名字（同一路徑又丟了一張進來）：記的值跟著搬。
+     * azu27 實機測試發現：新名字上可能還留著一張已經永久刪掉的照片的記錄；舊的那份自己沒記錄時，
+     * 原本直接 return，那筆舊記錄就會被當成這張的，還原時套上別張照片的拍攝日期。改成新名字一律換成這份的（沒有就清掉）
+     */
     fun move(context: Context, oldTrashPath: String, newTrashPath: String) {
         try {
             val p = prefs(context)
-            val saved = decode(p.all[key(oldTrashPath)]) ?: return
-            val v = encode(saved) ?: return
-            p.edit().remove(key(oldTrashPath)).putString(key(newTrashPath), v).apply()
+            val v = movedValue(p.all[key(oldTrashPath)])
+            val editor = p.edit().remove(key(oldTrashPath))
+            if (v != null) editor.putString(key(newTrashPath), v) else editor.remove(key(newTrashPath))
+            editor.apply()
         } catch (ignored: Exception) {
         }
     }
+
+    /** 搬到新名字時新名字該放的值；null = 新名字上原有的記錄要清掉 */
+    fun movedValue(oldRaw: Any?): String? = decode(oldRaw)?.let { encode(it) }
 
     /** 還原時呼叫：只讀不刪（沒記過回傳 null） */
     fun peek(context: Context, trashPath: String): Saved? = try {
