@@ -408,8 +408,10 @@ fun BaseSimpleActivity.movePathsInRecycleBin(paths: ArrayList<String>, callback:
                     if (sourceTime > 0L) File(destination).setLastModified(sourceTime)
 
                     if (fileDocument.getItemSize(true) == copiedSize && getDoesFilePathExist(destination)) {
-                        mediaDB.updateDeleted("$RECYCLE_BIN$source", System.currentTimeMillis(), source)
+                        val deletedTs = System.currentTimeMillis()
+                        mediaDB.updateDeleted("$RECYCLE_BIN$source", deletedTs, source)
                         takenToSave[destination] = saved(source)
+                        azuEnsureTrashRow(File(destination), source, deletedTs, takenToSave[destination])
                         forgetAppEntry(source)
                         pathsCnt--
                     }
@@ -430,7 +432,8 @@ fun BaseSimpleActivity.movePathsInRecycleBin(paths: ArrayList<String>, callback:
                 val lastModified = file.lastModified()
                 try {
                     if (file.copyRecursively(internalFile, true)) {
-                        mediaDB.updateDeleted("$RECYCLE_BIN$source", System.currentTimeMillis(), source)
+                        val deletedTs = System.currentTimeMillis()
+                        mediaDB.updateDeleted("$RECYCLE_BIN$source", deletedTs, source)
                         takenToSave[internalFile.path] = saved(source)
                         forgetAppEntry(source)
                         pathsCnt--
@@ -438,6 +441,8 @@ fun BaseSimpleActivity.movePathsInRecycleBin(paths: ArrayList<String>, callback:
                         if (config.keepLastModified && lastModified != 0L) {
                             internalFile.setLastModified(lastModified)
                         }
+                        // 修改時間設好之後再補建（補建的紀錄從檔案讀修改時間、大小）
+                        if (internalFile.isFile) azuEnsureTrashRow(internalFile, source, deletedTs, takenToSave[internalFile.path])
                     }
                 } catch (e: Exception) {
                     showErrorToast(e)
@@ -450,6 +455,12 @@ fun BaseSimpleActivity.movePathsInRecycleBin(paths: ArrayList<String>, callback:
         org.fossify.gallery.azu.AzuTrashTaken.saveAll(this, takenToSave)
         callback?.invoke(pathsCnt == 0)
     }
+}
+
+/** Azu 相簿（12/25）：丟進回收桶後資料庫沒有那一筆（資料夾沒在相簿打開過）就補建，回收桶畫面才看得到 */
+private fun BaseSimpleActivity.azuEnsureTrashRow(trashFile: File, source: String, deletedTs: Long, saved: org.fossify.gallery.azu.AzuTrashTaken.Saved?) {
+    val taken = (saved?.store as? org.fossify.commons.helpers.AzuTakenKeep.Taken.Value)?.millis ?: saved?.app
+    org.fossify.gallery.azu.AzuTrashAdopt.ensureRow(this, trashFile, source, deletedTs, taken)
 }
 
 /**
@@ -588,7 +599,10 @@ fun BaseSimpleActivity.restoreRecycleBinPaths(paths: ArrayList<String>, callback
 fun BaseSimpleActivity.emptyTheRecycleBin(callback: (() -> Unit)? = null) {
     ensureBackgroundThread {
         try {
-            recycleBin.deleteRecursively()
+            // Azu 相簿（12/25）：回收桶資料夾就是 filesDir，原本整個刪掉會連原圖備份（復原成原始照片用的）一起刪；只刪回收桶根
+            org.fossify.gallery.azu.AzuTrashAdopt.emptyBin(
+                recycleBin, org.fossify.gallery.azu.AzuTrashAdopt.roots(mediaDB.getDeletedMedia().map { it.path })
+            )
             mediaDB.clearRecycleBin()
             directoryDB.deleteRecycleBin()
             org.fossify.gallery.azu.AzuTrashTaken.clear(this)

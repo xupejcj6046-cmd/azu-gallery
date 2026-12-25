@@ -1127,6 +1127,8 @@ fun Context.updateFavorite(path: String, isFavorite: Boolean) {
 
 // remove the "recycle_bin" from the file path prefix, replace it with real bin path /data/user...
 fun Context.getUpdatedDeletedMedia(): ArrayList<Medium> {
+    // Azu 相簿（12/25）：回收桶資料夾裡有檔、資料庫沒紀錄的先補建，畫面才看得到（見 AzuTrashAdopt）
+    org.fossify.gallery.azu.AzuTrashAdopt.adopt(this)
     val media = try {
         mediaDB.getDeletedMedia() as ArrayList<Medium>
     } catch (ignored: Exception) {

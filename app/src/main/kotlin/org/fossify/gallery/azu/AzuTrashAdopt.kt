@@ -1,0 +1,133 @@
+package org.fossify.gallery.azu
+
+import android.content.Context
+import org.fossify.commons.extensions.getFilenameFromPath
+import org.fossify.commons.extensions.getParentPath
+import org.fossify.commons.extensions.isGif
+import org.fossify.commons.extensions.isMediaFile
+import org.fossify.commons.extensions.isPortrait
+import org.fossify.commons.extensions.isRawFast
+import org.fossify.commons.extensions.isSvg
+import org.fossify.commons.extensions.isVideoFast
+import org.fossify.commons.extensions.recycleBinPath
+import org.fossify.gallery.extensions.mediaDB
+import org.fossify.gallery.helpers.RECYCLE_BIN
+import org.fossify.gallery.helpers.TYPE_GIFS
+import org.fossify.gallery.helpers.TYPE_IMAGES
+import org.fossify.gallery.helpers.TYPE_PORTRAITS
+import org.fossify.gallery.helpers.TYPE_RAWS
+import org.fossify.gallery.helpers.TYPE_SVGS
+import org.fossify.gallery.helpers.TYPE_VIDEOS
+import org.fossify.gallery.models.Medium
+import java.io.File
+
+/**
+ * Azu 相簿（12/25，司令塔決定修）：回收桶畫面原本只列 App 資料庫裡有紀錄的檔。
+ * 照片放進資料夾後，那個資料夾還沒在相簿裡打開過就丟進回收桶，資料庫沒有那一筆，
+ * 檔案在回收桶資料夾裡、畫面卻看不到，使用者會以為照片不見了（也不會被自動清、清空時才一起刪）。
+ *
+ * 做法：
+ * - 丟進回收桶時資料庫沒有那一筆就補建（[ensureRow]），從源頭擋住。
+ * - 打開回收桶、主畫面判斷要不要顯示回收桶、設定頁算大小之前，先把回收桶資料夾裡實際存在、
+ *   資料庫卻沒有的媒體檔補建紀錄（[adopt]）。大小、修改時間從檔案本身讀；
+ *   原本的位置就是回收桶裡的相對路徑（回收桶照原本的完整路徑存放），所以一定查得到，還原時放回原資料夾（資料夾不在了會重建）。
+ * - 補建的「丟進回收桶的時間」用發現的當下，不用檔案的修改時間（那是照片原本的時間，可能好幾年前，
+ *   拿來算保留天數會讓自動清理馬上把它刪掉）。
+ *
+ * 回收桶資料夾就是 App 的 filesDir，裡面還有原圖備份（azu_originals）等 App 自己的檔，
+ * 所以只看「回收桶根」：放原本完整路徑第一層的資料夾（storage、mnt、sdcard，加上資料庫紀錄裡出現過的）。
+ */
+object AzuTrashAdopt {
+    /** 原本路徑的第一層（回收桶裡照完整路徑放）；資料庫紀錄出現的第一層也算 */
+    private val DEFAULT_ROOTS = listOf("storage", "mnt", "sdcard")
+
+    /** 回收桶裡的檔原本的位置：回收桶資料夾之後的那一段就是原本的完整路徑 */
+    fun originalPathOf(trashPath: String, binPath: String): String? {
+        val bin = binPath.trimEnd('/')
+        if (!trashPath.startsWith("$bin/")) return null
+        val rest = trashPath.removePrefix(bin)
+        return rest.takeIf { it.length > 1 }
+    }
+
+    /** 資料庫裡回收桶紀錄（recycle_bin/storage/...）的第一層資料夾名稱，加上預設的幾個 */
+    fun roots(deletedRowPaths: Collection<String>): Set<String> {
+        val out = LinkedHashSet(DEFAULT_ROOTS)
+        deletedRowPaths.forEach { p ->
+            val first = p.removePrefix(RECYCLE_BIN).trimStart('/').substringBefore('/')
+            if (first.isNotEmpty() && first != "." && first != "..") out.add(first)
+        }
+        return out
+    }
+
+    /** 回收桶根底下所有的媒體檔（不看 App 自己的其他資料夾） */
+    fun trashFiles(bin: File, roots: Set<String>): List<File> =
+        roots.map { File(bin, it) }.filter { it.isDirectory }
+            .flatMap { root -> root.walkTopDown().filter { it.isFile && it.path.isMediaFile() }.toList() }
+
+    /** 回收桶裡有檔、資料庫沒紀錄的（比對不分大小寫，跟資料庫查詢一樣） */
+    fun missing(files: List<File>, bin: File, rowPaths: Collection<String>): List<File> {
+        val known = rowPaths.mapTo(HashSet()) { it.lowercase() }
+        return files.filter { f ->
+            val original = originalPathOf(f.invariantSeparatorsPath, bin.invariantSeparatorsPath) ?: return@filter false
+            "$RECYCLE_BIN$original".lowercase() !in known
+        }
+    }
+
+    fun typeOf(path: String): Int = when {
+        path.isVideoFast() -> TYPE_VIDEOS
+        path.isGif() -> TYPE_GIFS
+        path.isRawFast() -> TYPE_RAWS
+        path.isSvg() -> TYPE_SVGS
+        path.isPortrait() -> TYPE_PORTRAITS
+        else -> TYPE_IMAGES
+    }
+
+    /** 補建一筆回收桶紀錄：路徑是 recycle_bin/原本完整路徑，資料夾是原本的資料夾（還原時放回那裡） */
+    fun rowFor(trashFile: File, original: String, deletedTs: Long, taken: Long?): Medium {
+        val modified = trashFile.lastModified()
+        return Medium(
+            null, original.getFilenameFromPath(), "$RECYCLE_BIN$original", original.getParentPath(), modified,
+            taken?.takeIf { it > 0L } ?: modified, trashFile.length(), typeOf(original), 0, false, deletedTs, 0L
+        )
+    }
+
+    /** 丟進回收桶後呼叫：資料庫沒有那一筆（資料夾沒打開過）就補建 */
+    fun ensureRow(context: Context, trashFile: File, original: String, deletedTs: Long, taken: Long?) {
+        try {
+            if (context.mediaDB.azuCountPath("$RECYCLE_BIN$original") == 0) {
+                context.mediaDB.insert(rowFor(trashFile, original, deletedTs, taken))
+            }
+        } catch (ignored: Exception) {
+        }
+    }
+
+    /** 把回收桶裡有檔、資料庫沒紀錄的補建起來（背景執行緒）；回傳補了幾筆 */
+    fun adopt(context: Context, now: Long = System.currentTimeMillis()): Int = try {
+        val bin = File(context.recycleBinPath)
+        val rowPaths = context.mediaDB.getDeletedMedia().map { it.path }
+        val lost = missing(trashFiles(bin, roots(rowPaths)), bin, rowPaths)
+        if (lost.isNotEmpty()) {
+            val saved = AzuTrashTaken
+            context.mediaDB.insertAll(lost.mapNotNull { f ->
+                val original = originalPathOf(f.invariantSeparatorsPath, bin.invariantSeparatorsPath) ?: return@mapNotNull null
+                rowFor(f, original, now, saved.peek(context, f.path)?.let { (it.store as? org.fossify.commons.helpers.AzuTakenKeep.Taken.Value)?.millis ?: it.app })
+            })
+        }
+        lost.size
+    } catch (e: Exception) {
+        0
+    }
+
+    /**
+     * 清空回收桶：只刪回收桶根（原本 Fossify 整個 filesDir 刪掉，連「復原成原始照片」的原圖備份、
+     * 安全寫入的紀錄都一起刪了）。回傳有沒有全部刪乾淨。
+     */
+    fun emptyBin(bin: File, roots: Set<String>): Boolean {
+        var ok = true
+        roots.forEach { r ->
+            val dir = File(bin, r)
+            if (dir.exists() && !dir.deleteRecursively()) ok = false
+        }
+        return ok
+    }
+}

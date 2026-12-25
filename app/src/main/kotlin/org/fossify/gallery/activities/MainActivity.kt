@@ -1296,6 +1296,9 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
         val lastModifieds = fetcher.getLastModifieds()
         val dateTakens = fetcher.getDateTakens()
 
+        // Azu 相簿（12/25）：回收桶資料夾裡有檔、資料庫沒紀錄的先補建（資料夾沒打開過就丟進去的），回收桶才會出現、看得到
+        if (config.useRecycleBin) org.fossify.gallery.azu.AzuTrashAdopt.adopt(applicationContext)
+
         if (
             config.showRecycleBinAtFolders
             && !config.showRecycleBinLast

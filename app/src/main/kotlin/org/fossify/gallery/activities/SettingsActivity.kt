@@ -1070,6 +1070,8 @@ class SettingsActivity : SimpleActivity() {
     private fun setupEmptyRecycleBin() {
         ensureBackgroundThread {
             try {
+                // Azu 相簿（12/25）：沒紀錄的回收桶檔先補建，大小才算得到（見 AzuTrashAdopt）
+                org.fossify.gallery.azu.AzuTrashAdopt.adopt(applicationContext)
                 mRecycleBinContentSize = mediaDB.getDeletedMedia().sumByLong { medium ->
                     val size = medium.size
                     if (size == 0L) {

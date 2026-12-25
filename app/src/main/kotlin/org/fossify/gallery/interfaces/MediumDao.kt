@@ -56,4 +56,8 @@ interface MediumDao {
 
     @Query("DELETE FROM media WHERE deleted_ts != 0")
     fun clearRecycleBin()
+
+    // Azu 相簿（12/25）：丟進回收桶後檢查那一筆在不在（資料夾沒打開過就沒有，要補建，見 AzuTrashAdopt）
+    @Query("SELECT COUNT(*) FROM media WHERE full_path = :path COLLATE NOCASE")
+    fun azuCountPath(path: String): Int
 }
