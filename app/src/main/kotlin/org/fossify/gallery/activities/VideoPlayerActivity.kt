@@ -222,7 +222,8 @@ open class VideoPlayerActivity : BaseViewerActivity(), SeekBar.OnSeekBarChangeLi
                 R.id.menu_force_landscape_reverse -> toggleOrientation(SCREEN_ORIENTATION_REVERSE_LANDSCAPE)
                 R.id.menu_default_orientation -> toggleOrientation(SCREEN_ORIENTATION_UNSPECIFIED)
                 R.id.menu_open_with -> openPath(mUri!!.toString(), true)
-                R.id.menu_share -> shareMediumPath(mUri!!.toString())
+                // 審查 12/25 G4：跟看圖頁一樣照設定去掉影片裡的位置
+                R.id.menu_share -> org.fossify.gallery.azu.AzuShareClean.prepareOwnUri(this, mUri!!, "${org.fossify.gallery.BuildConfig.APPLICATION_ID}.provider") { shareMediumPath(it) }
                 else -> return@setOnMenuItemClickListener false
             }
             return@setOnMenuItemClickListener true

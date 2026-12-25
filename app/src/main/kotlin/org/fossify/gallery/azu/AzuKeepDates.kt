@@ -73,7 +73,11 @@ object AzuKeepDates {
         ExifInterface.TAG_DATETIME,
         ExifInterface.TAG_OFFSET_TIME_ORIGINAL,
         ExifInterface.TAG_OFFSET_TIME_DIGITIZED,
-        ExifInterface.TAG_OFFSET_TIME
+        ExifInterface.TAG_OFFSET_TIME,
+        // Codex 審查 12/25 第 5 項：次秒（同一秒連拍的先後）也要一樣
+        ExifInterface.TAG_SUBSEC_TIME_ORIGINAL,
+        ExifInterface.TAG_SUBSEC_TIME_DIGITIZED,
+        ExifInterface.TAG_SUBSEC_TIME
     )
 
     private fun sameDates(exif: ExifInterface, path: String): Boolean = try {

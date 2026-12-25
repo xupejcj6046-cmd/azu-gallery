@@ -208,11 +208,16 @@ class ComicReaderActivity : SimpleActivity() {
             return
         }
         if (fromOutside && uri != null) {
-            // 別的 App 給的網址指到上鎖資料夾裡的壓縮檔（file://、相簿自己的分享網址、媒體庫網址），先問密碼
-            val candidates = listOfNotNull(AzuBookArchive.localPath(this, uri)) +
-                AzuIntentGuard.ownProviderPaths(uri.authority, uri.path, "${org.fossify.gallery.BuildConfig.APPLICATION_ID}.provider")
-            AzuIntentGuard.checkLocked(this, candidates) { ok ->
-                if (ok) openArchive(null, uri, true) else finish()
+            // 別的 App 給的網址指到上鎖資料夾裡的壓縮檔（file://、相簿自己的分享網址、媒體庫網址），先問密碼。
+            // Codex 審查 12/25 第 3 項：網址只解析一次，查上鎖跟開檔用同一份來源（提供者兩次回不同路徑也繞不過）
+            val source = AzuBookArchive.fromOutsideUri(this, uri, "${org.fossify.gallery.BuildConfig.APPLICATION_ID}.provider")
+            if (source == null) {
+                toast(R.string.azu_book_open_failed)
+                finish()
+                return
+            }
+            AzuIntentGuard.checkLocked(this, listOfNotNull(source.file?.path)) { ok ->
+                if (ok) openArchive(null, uri, true, source) else finish()
             }
             return
         }
@@ -252,7 +257,7 @@ class ComicReaderActivity : SimpleActivity() {
     }
 
     /** 壓縮檔：背景把裡面的圖解到暫存區，解好再開始看 */
-    private fun openArchive(path: String?, uri: Uri?, fromOutside: Boolean) {
+    private fun openArchive(path: String?, uri: Uri?, fromOutside: Boolean, prepared: AzuBookArchive.Source? = null) {
         binding.comicBottomBar.beGone()
         binding.comicMode.beGone()
         binding.comicDirection.beGone()
@@ -260,7 +265,7 @@ class ComicReaderActivity : SimpleActivity() {
         binding.comicLoading.text = getString(R.string.azu_book_opening)
         val appContext = applicationContext
         Thread {
-            val source = if (path != null) AzuBookArchive.fromFile(File(path)) else AzuBookArchive.fromUri(appContext, uri!!)
+            val source = prepared ?: if (path != null) AzuBookArchive.fromFile(File(path)) else AzuBookArchive.fromUri(appContext, uri!!)
             runOnUiThread { if (!isDestroyed) binding.comicTitle.text = source.title }
             var lastShown = 0L
             val result = AzuBookArchive.prepare(appContext, source, isCancelled = { isDestroyed }) { done, total ->

@@ -16,18 +16,64 @@ class AzuInternalPassTest {
     @Test
     fun tokenWorksOnlyForTheBoundFile() {
         val token = AzuInternalPass.issue("/storage/emulated/0/Pictures/鎖測試/a.jpg")
-        assertTrue(AzuInternalPass.allows(token, "/storage/emulated/0/Pictures/鎖測試/a.jpg"))
-        assertTrue(AzuInternalPass.allows(token, "/sdcard/Pictures/鎖測試/a.jpg"))
-        assertFalse(AzuInternalPass.allows(token, "/storage/emulated/0/Pictures/鎖測試/b.jpg"))
+        assertTrue(AzuInternalPass.consume(token, "/sdcard/Pictures/鎖測試/a.jpg"))
+        val other = AzuInternalPass.issue("/storage/emulated/0/Pictures/鎖測試/a.jpg")
+        assertFalse(AzuInternalPass.consume(other, "/storage/emulated/0/Pictures/鎖測試/b.jpg"))
+    }
+
+    @Test
+    fun tokenCanBeUsedOnlyOnce() {
+        // Codex 審查 12/25 第 1 項：拿到代號的 App 不能重複用
+        val token = AzuInternalPass.issue("/storage/emulated/0/Pictures/a.jpg")
+        assertTrue(AzuInternalPass.consume(token, "/storage/emulated/0/Pictures/a.jpg"))
+        assertFalse(AzuInternalPass.consume(token, "/storage/emulated/0/Pictures/a.jpg"))
+        // 拿錯的檔來試，代號也跟著作廢
+        val second = AzuInternalPass.issue("/storage/emulated/0/Pictures/a.jpg")
+        assertFalse(AzuInternalPass.consume(second, "/storage/emulated/0/Pictures/b.jpg"))
+        assertFalse(AzuInternalPass.consume(second, "/storage/emulated/0/Pictures/a.jpg"))
+    }
+
+    @Test
+    fun tokenExpiresAfterAMinute() {
+        var now = 1_000_000L
+        AzuInternalPass.clock = { now }
+        val token = AzuInternalPass.issue("/storage/emulated/0/Pictures/a.jpg")
+        now += AzuInternalPass.LIFETIME_MS + 1
+        assertFalse(AzuInternalPass.consume(token, "/storage/emulated/0/Pictures/a.jpg"))
+        val fresh = AzuInternalPass.issue("/storage/emulated/0/Pictures/a.jpg")
+        now += 5_000
+        assertTrue(AzuInternalPass.consume(fresh, "/storage/emulated/0/Pictures/a.jpg"))
+    }
+
+    @Test
+    fun procLinksAreSeenThroughOrRefused() {
+        // 審查 12/25 G2：/proc/self/root 這類連結指到同一個檔，要查得到上鎖；看不出指到哪的 /proc 路徑不收
+        val locked = listOf("/storage/emulated/0/Pictures/鎖測試")
+        assertEquals("/storage/emulated/0/Pictures/鎖測試", AzuLockedPath.lockedFolderFor("/proc/self/root/storage/emulated/0/Pictures/鎖測試/a.jpg", locked))
+        assertEquals("/storage/emulated/0/Pictures/鎖測試", AzuLockedPath.lockedFolderFor("/proc/1234/root/sdcard/Pictures/鎖測試/a.jpg", locked))
+        assertEquals("/storage/emulated/0/Pictures/鎖測試", AzuLockedPath.lockedFolderFor("/proc/self/cwd/storage/emulated/0/Pictures/鎖測試/a.jpg", locked))
+        assertEquals("/storage/emulated/0/pictures/a.jpg", AzuPathKey.of("/proc/thread-self/root/storage/emulated/0/Pictures/a.jpg"))
+        assertTrue(AzuLockedPath.refused("/proc/self/fd/3"))
+        assertTrue(AzuLockedPath.refused("/proc/self/root/proc/self/fd/3"))
+        assertFalse(AzuLockedPath.refused("/proc/self/root/storage/emulated/0/a.jpg"))
+        assertFalse(AzuLockedPath.refused("/storage/emulated/0/proc/a.jpg"))
+    }
+
+    @Test
+    fun samePathIgnoresSpelling() {
+        assertTrue(AzuInternalPass.samePath("/sdcard/DCIM/./a.jpg", "/storage/emulated/0/DCIM/a.jpg"))
+        assertFalse(AzuInternalPass.samePath("/sdcard/DCIM/a.jpg", "/sdcard/DCIM/b.jpg"))
+        assertFalse(AzuInternalPass.samePath(null, "/sdcard/DCIM/a.jpg"))
+        assertFalse(AzuInternalPass.samePath("relative/a.jpg", "relative/a.jpg"))
     }
 
     @Test
     fun madeUpOrMissingTokenIsRejected() {
         AzuInternalPass.issue("/storage/emulated/0/Pictures/a.jpg")
-        assertFalse(AzuInternalPass.allows(null, "/storage/emulated/0/Pictures/a.jpg"))
-        assertFalse(AzuInternalPass.allows("", "/storage/emulated/0/Pictures/a.jpg"))
-        assertFalse(AzuInternalPass.allows("true", "/storage/emulated/0/Pictures/a.jpg"))
-        assertFalse(AzuInternalPass.allows("00000000000000000000000000000000", "/storage/emulated/0/Pictures/a.jpg"))
+        assertFalse(AzuInternalPass.consume(null, "/storage/emulated/0/Pictures/a.jpg"))
+        assertFalse(AzuInternalPass.consume("", "/storage/emulated/0/Pictures/a.jpg"))
+        assertFalse(AzuInternalPass.consume("true", "/storage/emulated/0/Pictures/a.jpg"))
+        assertFalse(AzuInternalPass.consume("00000000000000000000000000000000", "/storage/emulated/0/Pictures/a.jpg"))
     }
 
     @Test
@@ -37,7 +83,7 @@ class AzuInternalPassTest {
         assertNotEquals(first, second)
         assertEquals(32, first.length)
         repeat(300) { AzuInternalPass.issue("/storage/emulated/0/x$it.jpg") }
-        assertFalse(AzuInternalPass.allows(first, "/storage/emulated/0/a.jpg"))
+        assertFalse(AzuInternalPass.consume(first, "/storage/emulated/0/a.jpg"))
     }
 
     @Test

@@ -112,6 +112,7 @@ import kotlin.math.max
 
 class EditActivity : BaseCropActivity() {
     companion object {
+        private const val AZU_SAVED_INTERNAL = "azu_internal"
         init {
             System.loadLibrary("NativeImageProcessor")
         }
@@ -143,6 +144,8 @@ class EditActivity : BaseCropActivity() {
     private var currAspectRatio = ASPECT_RATIO_FREE
     private var isCropIntent = false
     private var azuInternal = false // 阿梓相簿：相簿自己開的編輯器（見 AzuInternalPass）
+    private var azuSavedInternal: Boolean? = null // 轉向後重建畫面時，上一次核對代號的結果（代號只能用一次）
+    private var azuExifReadFailed = false // 原圖的 EXIF 讀的時候出錯（不是「本來就沒有」）：這時不准蓋掉原檔
     private var isEditingWithThirdParty = false
     private var azuSharedIn = false        // 從別的 App「分享」進來的照片（只能另存，不覆蓋）
     private var azuShareAfterSave = false  // 存好之後接著跳出分享選單
@@ -191,6 +194,7 @@ class EditActivity : BaseCropActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(binding.root)
+        azuSavedInternal = savedInstanceState?.let { if (it.containsKey(AZU_SAVED_INTERNAL)) it.getBoolean(AZU_SAVED_INTERNAL) else null }
         isCropIntent = intent.extras?.get(CROP) == "true"
         setupEdgeToEdge(
             padBottomSystem = listOf(
@@ -275,10 +279,12 @@ class EditActivity : BaseCropActivity() {
 
         // 阿梓相簿（紅隊 12/25 第 3 項）：real_file_path_2（拿哪個檔當來源）只認相簿自己開的編輯器（代號見 AzuInternalPass）；
         // 別的 App 帶進來的拿掉，只用 Intent 真正給的網址，網址指到上鎖資料夾就先問密碼
-        azuInternal = org.fossify.commons.helpers.AzuInternalPass.allows(
+        // Codex 審查 12/25 第 1 項：代號核對一次就作廢；畫面重建時用自己存的結果（別的 App 改不到）
+        azuInternal = azuSavedInternal ?: org.fossify.commons.helpers.AzuInternalPass.consume(
             intent.getStringExtra(org.fossify.commons.helpers.AzuInternalPass.EXTRA),
             intent.getStringExtra(REAL_FILE_PATH)
         )
+        intent.removeExtra(org.fossify.commons.helpers.AzuInternalPass.EXTRA)
         if (!azuInternal) intent.removeExtra(REAL_FILE_PATH)
         val extras = intent.extras
         if (extras?.containsKey(REAL_FILE_PATH) == true) {
@@ -298,18 +304,28 @@ class EditActivity : BaseCropActivity() {
         // 結果「儲存」其實存到 檔名_1（已經有同名檔還會直接蓋掉）、不會保留原圖、也沒有「編輯過」小筆。
         // 改成跟 Android 11 以上一樣：存回原檔（存之前會先保留原圖）。別的 App 要裁切結果的用途照舊。
         val azuOwnEdit = !isCropIntent && extras?.containsKey(REAL_FILE_PATH) == true && uri!!.scheme == "file"
-        // 阿梓相簿（紅隊 12/25 第 3 項）：別的 App 指定的輸出位置只收它自己的網址，不收 file:// 路徑、相簿自己的分享網址、
-        // 沒授權的媒體庫網址（不然等於讓它指定蓋掉手機上任何一張照片）；裁切的輸出位置不能用就不裁，直接結束
+        // 阿梓相簿（紅隊 12/25 第 3 項、Codex 審查第 1 項）：輸出位置一律另外檢查（相簿自己開的也一樣），只收對方 App 自己的網址，
+        // 不收 file:// 路徑、相簿自己的分享網址、沒授權的媒體庫網址（不然等於讓它指定蓋掉手機上任何一張照片）
         val requestedOutput = extras?.get(MediaStore.EXTRA_OUTPUT) as? Uri
-        val outputUsable = requestedOutput != null && (
-            azuInternal || org.fossify.gallery.azu.AzuIntentGuard.outputAllowed(
-                requestedOutput.scheme, requestedOutput.authority, packageName,
-                org.fossify.gallery.azu.AzuIntentGuard.callerGrantedWrite(intent, requestedOutput)
-            ))
-        if (requestedOutput != null && !outputUsable && isCropIntent) {
-            toast(R.string.azu_edit_output_refused)
-            finish()
-            return
+        val outputUsable = requestedOutput != null && org.fossify.gallery.azu.AzuIntentGuard.outputAllowed(
+            requestedOutput.scheme, requestedOutput.authority, packageName,
+            org.fossify.gallery.azu.AzuIntentGuard.callerGrantedWrite(intent, requestedOutput)
+        )
+        // 裁切：輸出位置不能用就不裁；沒指定輸出位置也不裁（Codex 審查第 4 項：原本會回頭蓋掉來源圖，日期也跟著變成今天）
+        when (org.fossify.gallery.azu.AzuIntentGuard.cropOutcome(isCropIntent, requestedOutput != null, outputUsable)) {
+            org.fossify.gallery.azu.AzuIntentGuard.CropOutcome.REFUSE_UNSAFE -> {
+                toast(R.string.azu_edit_output_refused)
+                finish()
+                return
+            }
+
+            org.fossify.gallery.azu.AzuIntentGuard.CropOutcome.REFUSE_MISSING -> {
+                toast(R.string.azu_edit_output_missing)
+                finish()
+                return
+            }
+
+            org.fossify.gallery.azu.AzuIntentGuard.CropOutcome.CONTINUE -> Unit
         }
         saveUri = when {
             azuOwnEdit -> uri!!
@@ -482,7 +498,61 @@ class EditActivity : BaseCropActivity() {
 
     private fun setOldExif() {
         // Azu 相簿：接力編輯時 uri 是暫存圖，EXIF 要從原圖讀
-        oldExif = readExif(azuSourceUri ?: uri!!)
+        // Codex 審查 12/25 第 5 項：分清「原圖本來就沒有 EXIF」和「讀的時候出錯」；出錯時不准蓋掉原檔（不然拍攝日期會不見）
+        val source = azuSourceUri ?: uri!!
+        if (source.scheme == "file") {
+            try {
+                oldExif = ExifInterface(source.path!!)
+                azuExifReadFailed = false
+                return
+            } catch (e: Exception) {
+                // 路徑讀不到（例如記憶卡要走系統文件介面）：下面改用網址讀
+            }
+        }
+        try {
+            contentResolver.openInputStream(source).use { input ->
+                oldExif = input?.let { ExifInterface(it) }
+                azuExifReadFailed = input == null
+            }
+        } catch (e: Exception) {
+            oldExif = null
+            azuExifReadFailed = true
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(AZU_SAVED_INTERNAL, azuInternal) // 阿梓相簿：轉向重建時不用再核對代號（代號只能用一次）
+    }
+
+    /**
+     * Codex 審查 12/25 第 5 項：先在 App 自己的暫存區壓縮好、把原圖 EXIF（拍攝日期、時區、次秒）抄上去並讀回確認，
+     * 確認過才拿去寫目標檔。[mustKeepDates]（要蓋掉已經存在的檔）時，EXIF 讀不到或抄不進去就回傳 null，目標檔完全不碰。
+     */
+    private fun azuEncodeWithExif(mustKeepDates: Boolean, compress: (OutputStream) -> Boolean): File? {
+        if (!org.fossify.gallery.azu.AzuIntentGuard.mayWrite(mustKeepDates, azuExifReadFailed, datesVerified = true)) {
+            toast(R.string.azu_edit_keep_date_failed)
+            return null
+        }
+        val dir = File(cacheDir, "azu_encode").apply { mkdirs() }
+        val tmp = File.createTempFile("enc", ".img", dir)
+        val ok = try {
+            tmp.outputStream().use { compress(it) }
+        } catch (e: Exception) {
+            false
+        }
+        if (!ok || tmp.length() <= 0L) {
+            tmp.delete()
+            toast(R.string.image_editing_failed)
+            return null
+        }
+        val dated = AzuKeepDates.copyExifDates(oldExif, tmp.path)
+        if (!org.fossify.gallery.azu.AzuIntentGuard.mayWrite(mustKeepDates, azuExifReadFailed, dated)) {
+            tmp.delete()
+            toast(R.string.azu_edit_keep_date_failed)
+            return null
+        }
+        return tmp
     }
 
     private fun startSaveFlow(overwrite: Boolean) {
@@ -1272,6 +1342,11 @@ class EditActivity : BaseCropActivity() {
         ensureBackgroundThread {
             try {
                 val file = File(path)
+                // Codex 審查 12/25 第 5 項：要蓋掉已經存在的檔，原圖 EXIF 卻讀不到（出錯，不是本來就沒有）就不寫
+                if (!org.fossify.gallery.azu.AzuIntentGuard.mayWrite(file.exists(), azuExifReadFailed, datesVerified = true)) {
+                    toast(R.string.azu_edit_keep_date_failed)
+                    return@ensureBackgroundThread
+                }
                 // Azu 相簿：要蓋掉一個已經存在的檔案（「儲存」覆蓋，或另存時選了已有的檔名）一律先備份，備份失敗就不寫
                 if (file.exists() && !AzuOriginals.backup(this, path)) {
                     toast(R.string.azu_backup_failed)
@@ -1297,13 +1372,18 @@ class EditActivity : BaseCropActivity() {
                         AzuSafeWrite.Result.OK -> azuAfterBitmapSaved(file, exifWritten = true)
                         AzuSafeWrite.Result.FAILED -> toast(R.string.image_editing_failed)
                         AzuSafeWrite.Result.NO_DIRECT_ACCESS -> {
-                        // 換不上（檔案系統不支援改名）：照原本的方式直接寫（要蓋掉的檔上面已經備份）
-                        val fileDirItem = FileDirItem(path, path.getFilenameFromPath())
-                        getFileOutputStream(fileDirItem, true) {
-                            if (it != null) {
-                                saveBitmapToFile(file, bitmap, it)
-                            } else {
-                                toast(R.string.image_editing_failed)
+                        // 換不上（檔案系統不支援改名）：照原本的方式直接寫（要蓋掉的檔上面已經備份）。
+                        // 先在暫存區壓好、抄好 EXIF 並確認，才打開目標檔（打開就會清空），抄不進去就不碰目標檔
+                        val encoded = azuEncodeWithExif(mustKeepDates = file.exists()) { azuCompressTo(bitmap, file, it) }
+                        if (encoded != null) {
+                            val fileDirItem = FileDirItem(path, path.getFilenameFromPath())
+                            getFileOutputStream(fileDirItem, true) {
+                                if (it != null) {
+                                    saveEncodedToFile(file, encoded, it)
+                                } else {
+                                    encoded.delete()
+                                    toast(R.string.image_editing_failed)
+                                }
                             }
                         }
                         }
@@ -1329,11 +1409,15 @@ class EditActivity : BaseCropActivity() {
 
     private fun azuSourceFile(): File? = azuSourceUri?.takeIf { it.scheme == "file" }?.path?.let { File(it) }?.takeIf { it.isFile }
 
-    private fun saveBitmapToFile(file: File, bitmap: Bitmap, out: OutputStream) {
+    /** 把已經壓好、抄好 EXIF 的暫存檔整份寫進目標（直接寫，換不上暫存檔時用） */
+    private fun saveEncodedToFile(file: File, encoded: File, out: OutputStream) {
         val ok = try {
-            out.use { azuCompressTo(bitmap, file, it) }
+            out.use { o -> encoded.inputStream().use { it.copyTo(o) } }
+            true
         } catch (e: Exception) {
             false
+        } finally {
+            encoded.delete()
         }
         if (!ok) {
             toast(R.string.image_editing_failed)
@@ -1341,7 +1425,7 @@ class EditActivity : BaseCropActivity() {
         }
         // Azu 相簿：直接寫進原檔（換不上暫存檔時）一樣要換縮圖鍵，不然回到相簿看到的還是舊圖（走 AzuSafeWrite 的已經換過）
         org.fossify.gallery.azu.AzuThumbKeys.contentChanged(file.absolutePath)
-        azuAfterBitmapSaved(file)
+        azuAfterBitmapSaved(file, exifWritten = true)
     }
 
     private fun azuAfterBitmapSaved(file: File, exifWritten: Boolean = false) {
@@ -1364,7 +1448,13 @@ class EditActivity : BaseCropActivity() {
 
         ensureBackgroundThread {
             var out: OutputStream? = null
+            var encoded: File? = null
             try {
+                // Codex 審查 12/25 第 5 項：先在暫存區壓好、抄好 EXIF 並確認，才打開目標（"wt" 一打開就清空）。
+                // 蓋的是原本那張（不是別的 App 指定的裁切輸出）時，日期抄不進去就不寫，原檔不動
+                val quality = if (isCropCommit) 100 else 90
+                encoded = azuEncodeWithExif(mustKeepDates = !isCropCommit) { bitmap.compress(getCompressionFormatFromUri(uri), quality, it) }
+                    ?: return@ensureBackgroundThread
                 out = contentResolver.openOutputStream(uri, "wt")
                     ?: contentResolver.openOutputStream(uri)
                 if (out == null) {
@@ -1377,14 +1467,8 @@ class EditActivity : BaseCropActivity() {
                     return@ensureBackgroundThread
                 }
 
-                val quality = if (isCropCommit) 100 else 90
-                // Azu 相簿：壓縮失敗不要當成功回報
-                if (!bitmap.compress(getCompressionFormatFromUri(uri), quality, out)) {
-                    toast(R.string.image_editing_failed)
-                    return@ensureBackgroundThread
-                }
+                encoded.inputStream().use { it.copyTo(out) }
                 out.flush()
-                writeExif(oldExif, uri)
                 // Azu 相簿：存回原本那張（不是別的 App 指定的輸出位置）時，把修改時間改回原檔的
                 if (!isCropCommit && !isCropIntent && uri == azuSourceUri) {
                     out.close()
@@ -1411,6 +1495,7 @@ class EditActivity : BaseCropActivity() {
                 showErrorToast(e)
             } finally {
                 try { out?.close() } catch (_: Exception) {}
+                encoded?.delete()
             }
         }
     }

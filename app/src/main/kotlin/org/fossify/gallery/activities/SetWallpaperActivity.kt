@@ -64,13 +64,9 @@ class SetWallpaperActivity : BaseCropActivity() {
         val realPath = try { getRealPathFromURI(data) } catch (e: Exception) { null }
         val candidates = listOfNotNull(data.path.takeIf { data.scheme == "file" }, realPath) +
             org.fossify.gallery.azu.AzuIntentGuard.ownProviderPaths(data.authority, data.path, "${org.fossify.gallery.BuildConfig.APPLICATION_ID}.provider")
-        val token = intent.getStringExtra(org.fossify.commons.helpers.AzuInternalPass.EXTRA)
-        if (candidates.any { org.fossify.commons.helpers.AzuInternalPass.allows(token, it) }) {
-            handleImage(intent)
-        } else {
-            org.fossify.gallery.azu.AzuIntentGuard.checkLocked(this, candidates) { ok ->
-                if (ok) handleImage(intent) else finish()
-            }
+        // Codex 審查 12/25 第 1 項：「設為」一定經過選擇器，相簿不放內部代號，這裡一律照上鎖規則查（上鎖資料夾的照片會再問一次密碼）
+        org.fossify.gallery.azu.AzuIntentGuard.checkLocked(this, candidates) { ok ->
+            if (ok) handleImage(intent) else finish()
         }
     }
 

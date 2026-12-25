@@ -82,10 +82,11 @@ open class PhotoVideoActivity : BaseViewerActivity(), ViewPagerFragment.Fragment
     private var mIsFullScreen = false
     private var mIsFromGallery = false
     private var azuInternal = false // 阿梓相簿：相簿自己開的（見 AzuInternalPass）
-    private var azuPassToken: String? = null
+    private var azuInternalPath: String? = null // 代號綁的那個檔
     private var azuLockCandidates: List<String> = emptyList()
     private var azuLockPassed = false
     private val AZU_SAVED_LOCK_PASSED = "azu_lock_passed"
+    private val AZU_SAVED_INTERNAL = "azu_internal"
     private var mFragment: ViewPagerFragment? = null
     private var mUri: Uri? = null
     private var mOriginalBrightness: Float? = null
@@ -183,13 +184,19 @@ open class PhotoVideoActivity : BaseViewerActivity(), ViewPagerFragment.Fragment
         mUri = intent.data ?: return
         // 阿梓相簿（紅隊 12/25 第 1 項）：skip_authentication、real_file_path_2、is_from_gallery 只認相簿自己帶的
         // （代號綁定那個檔，見 AzuInternalPass）；別的 App 帶進來的拿掉，之後照網址本身、照上鎖規則走
-        azuPassToken = intent.getStringExtra(org.fossify.commons.helpers.AzuInternalPass.EXTRA)
-        azuInternal = org.fossify.commons.helpers.AzuInternalPass.allows(azuPassToken, intent.getStringExtra(REAL_FILE_PATH))
+        // Codex 審查 12/25 第 1 項：代號核對一次就作廢；轉向、被系統收掉再回來用自己存的狀態（別的 App 改不到）
+        val claimed = intent.getStringExtra(REAL_FILE_PATH)
+        azuInternal = if (savedInstanceState != null) {
+            savedInstanceState.getBoolean(AZU_SAVED_INTERNAL, false)
+        } else {
+            org.fossify.commons.helpers.AzuInternalPass.consume(intent.getStringExtra(org.fossify.commons.helpers.AzuInternalPass.EXTRA), claimed)
+        }
+        azuInternalPath = if (azuInternal) claimed else null
+        intent.removeExtra(org.fossify.commons.helpers.AzuInternalPass.EXTRA)
         if (!azuInternal) {
             intent.removeExtra(REAL_FILE_PATH)
             intent.removeExtra(SKIP_AUTHENTICATION)
             intent.removeExtra(IS_FROM_GALLERY)
-            intent.removeExtra(org.fossify.commons.helpers.AzuInternalPass.EXTRA)
         }
         val uri = mUri.toString()
         if (uri.startsWith("content:/") && uri.contains("/storage/") && !intent.getBooleanExtra(IS_IN_RECYCLE_BIN, false)) {
@@ -276,6 +283,7 @@ open class PhotoVideoActivity : BaseViewerActivity(), ViewPagerFragment.Fragment
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putBoolean(AZU_SAVED_LOCK_PASSED, azuLockPassed) // 阿梓相簿：轉向後不重問密碼（別的 App 改不到這份存檔）
+        outState.putBoolean(AZU_SAVED_INTERNAL, azuInternal)
     }
 
     private fun azuShowInPlace(savedInstanceState: Bundle?, filename: String) {
@@ -360,9 +368,10 @@ open class PhotoVideoActivity : BaseViewerActivity(), ViewPagerFragment.Fragment
             hideKeyboard()
             Intent(this, ViewPagerActivity::class.java).apply {
                 // 阿梓相簿：相簿自己開的、而且是同一個檔，才把「已經過密碼」轉交給看圖頁；其他一律讓看圖頁自己查上鎖
-                val passOn = azuInternal && org.fossify.commons.helpers.AzuInternalPass.allows(azuPassToken, path)
+                val passOn = azuInternal && org.fossify.commons.helpers.AzuInternalPass.samePath(azuInternalPath, path)
                 putExtra(SKIP_AUTHENTICATION, passOn && intent.getBooleanExtra(SKIP_AUTHENTICATION, false))
-                if (passOn) putExtra(org.fossify.commons.helpers.AzuInternalPass.EXTRA, azuPassToken)
+                // 指名自己的看圖頁，換一個新的代號（原本的已經用掉）
+                if (passOn) putExtra(org.fossify.commons.helpers.AzuInternalPass.EXTRA, org.fossify.commons.helpers.AzuInternalPass.issue(path))
                 putExtra(SHOW_FAVORITES, intent.getBooleanExtra(SHOW_FAVORITES, false))
                 putExtra(IS_VIEW_INTENT, true)
                 putExtra(IS_FROM_GALLERY, mIsFromGallery)

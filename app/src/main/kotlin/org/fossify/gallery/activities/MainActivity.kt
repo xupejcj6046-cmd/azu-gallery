@@ -489,9 +489,15 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
                 val resultIntent = Intent()
                 var resultUri: Uri? = null
                 if (mIsThirdPartyIntent) {
+                    // 阿梓相簿（審查 12/25 G3）：選圖時對方指定的寫入位置跟編輯器一樣檢查（不收 file://、相簿自己的網址、
+                    // 沒真正授權的媒體庫網址），不能寫就照一般選圖，把選到的網址交回去
+                    val requestedOutput = intent.extras?.get(MediaStore.EXTRA_OUTPUT) as? Uri
+                    val outputUsable = requestedOutput != null && org.fossify.gallery.azu.AzuIntentGuard.outputAllowed(
+                        requestedOutput.scheme, requestedOutput.authority, packageName,
+                        org.fossify.gallery.azu.AzuIntentGuard.callerGrantedWrite(intent, requestedOutput)
+                    )
                     when {
-                        intent.extras?.containsKey(MediaStore.EXTRA_OUTPUT) == true
-                                && intent.flags and Intent.FLAG_GRANT_WRITE_URI_PERMISSION != 0 -> {
+                        outputUsable -> {
                             resultUri = fillExtraOutput(resultData)
                         }
 

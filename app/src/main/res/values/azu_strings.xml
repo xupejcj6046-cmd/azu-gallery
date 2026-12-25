@@ -375,4 +375,6 @@
     <string name="azu_undo_delete">Undo</string>
     <string name="azu_undo_delete_done">Put back</string>
     <string name="azu_share_private_setting">Also remove camera serial number and owner name when sharing (JPG, PNG, WebP)</string>
+    <string name="azu_edit_output_missing">The other app didn\'t say where to save the cropped picture, so nothing was cropped (the original is untouched)</string>
+    <string name="azu_edit_keep_date_failed">Couldn\'t keep the photo\'s original date, so the original file was not overwritten</string>
 </resources>

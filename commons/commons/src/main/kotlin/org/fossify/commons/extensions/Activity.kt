@@ -497,8 +497,8 @@ fun Activity.setAsIntent(path: String, applicationId: String) {
             action = Intent.ACTION_ATTACH_DATA
             setDataAndType(newUri, getUriMimeType(path, newUri))
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            // 阿梓相簿：自己的「設為桌布」畫面認得是相簿開的，不再問一次上鎖密碼（只對這個檔有效）
-            putExtra(org.fossify.commons.helpers.AzuInternalPass.EXTRA, org.fossify.commons.helpers.AzuInternalPass.issue(path))
+            // 阿梓相簿（Codex 審查 12/25 第 1 項）：一定經過選擇器、可能交給別的 App，所以不放內部代號；
+            // 上鎖資料夾的照片設為桌布時，相簿的「設為桌布」畫面會再問一次密碼
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             val chooser = Intent.createChooser(this, getString(R.string.set_as))
 
@@ -568,8 +568,6 @@ fun Activity.openEditorIntent(path: String, forceChooser: Boolean, applicationId
             }
 
             putExtra(REAL_FILE_PATH, path)
-            // 阿梓相簿：自己開的編輯器才認 REAL_FILE_PATH（別的 App 帶進來的不認，見 AzuInternalPass）
-            putExtra(org.fossify.commons.helpers.AzuInternalPass.EXTRA, org.fossify.commons.helpers.AzuInternalPass.issue(path))
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 
             // Azu 相簿：「編輯」直接開自己的編輯器（「用其他 App 編輯」才跳選擇器）
@@ -578,6 +576,8 @@ fun Activity.openEditorIntent(path: String, forceChooser: Boolean, applicationId
             if (org.fossify.commons.helpers.AzuEditorTarget.useOwnEditor(forceChooser, azuPreferOwnEditor, ownEditorResolves)) {
                 setPackage(packageName)
             }
+            // 阿梓相簿：確定是自己的編輯器接才放內部代號（自己的編輯器才認 REAL_FILE_PATH，見 AzuInternalPass）
+            this@openEditorIntent.azuStampInternal(this, path, viaChooser = forceChooser)
 
             try {
                 val chooser = Intent.createChooser(this, getString(R.string.edit_with))
@@ -615,9 +615,9 @@ fun Activity.openPathIntent(
             }
 
             putExtra(REAL_FILE_PATH, path)
-            // 阿梓相簿：自己的看圖頁才認 skip_authentication、REAL_FILE_PATH（只對這一個檔有效，見 AzuInternalPass）
-            putExtra(org.fossify.commons.helpers.AzuInternalPass.EXTRA, org.fossify.commons.helpers.AzuInternalPass.issue(path))
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            // 阿梓相簿：確定是自己的看圖頁接才放內部代號（自己的看圖頁才認 skip_authentication、REAL_FILE_PATH）
+            this@openPathIntent.azuStampInternal(this, path, viaChooser = forceChooser)
             try {
                 val chooser = Intent.createChooser(this, getString(R.string.open_with))
                 startActivity(if (forceChooser) chooser else this)
@@ -1549,16 +1549,58 @@ fun Activity.handleDeletePasswordProtection(callback: () -> Unit) {
 }
 
 /**
+ * 阿梓相簿（Codex 審查 12/25 第 1 項）：只有確定會由相簿自己接的 Intent 才放內部代號（[org.fossify.commons.helpers.AzuInternalPass]）。
+ * 經過選擇器、或預設會交給別的 App（例如外部影片播放器）的一律不放，代號才不會落到別的 App 手上。
+ * 確定是自己接的，順便指定只給自己的套件，避免送出前預設 App 被換掉。
+ */
+fun Context.azuStampInternal(intent: Intent, path: String, viaChooser: Boolean) {
+    intent.removeExtra(org.fossify.commons.helpers.AzuInternalPass.EXTRA)
+    if (viaChooser) return
+    val target = intent.component?.packageName ?: intent.`package` ?: try {
+        intent.resolveActivity(packageManager)?.packageName
+    } catch (e: Exception) {
+        null
+    }
+    if (target != packageName) return
+    if (intent.component == null) intent.setPackage(packageName)
+    intent.putExtra(org.fossify.commons.helpers.AzuInternalPass.EXTRA, org.fossify.commons.helpers.AzuInternalPass.issue(path))
+}
+
+/**
  * 阿梓相簿：別的 App 帶進來的檔案路徑——路徑正規化、一路往上查，任何一層上鎖就先問那一層的密碼（紅隊 12/25 第 4 項）。
  * 相簿自己的資料夾畫面照舊用 [handleLockedFolderOpening]（只看那一層）。
  */
 fun Activity.azuHandleLockedFilePath(filePath: String, callback: (success: Boolean) -> Unit) {
-    val locked = org.fossify.commons.helpers.AzuLockedPath.lockedFolderFor(filePath, baseConfig.azuProtectedFolders())
-    if (locked == null) {
+    val locked = azuLockedFolderFor(listOf(filePath))
+    if (locked == AZU_REFUSED_PATH) {
+        callback(false)
+    } else if (locked == null) {
         callback(true)
     } else {
         handleLockedFolderOpening(locked, callback)
     }
+}
+
+/** [azuLockedFolderFor] 回傳這個值：路徑看不出真正指到哪（/proc 底下），不收 */
+const val AZU_REFUSED_PATH = "\u0000refused"
+
+/**
+ * 阿梓相簿：這些外來路徑裡第一個落在上鎖資料夾的那個上鎖資料夾；字串之外也用 canonicalPath 解開符號連結再查一次
+ * （審查 12/25 G2：/proc/self/root/… 之類）。看不出指到哪的路徑回傳 [AZU_REFUSED_PATH]；都沒上鎖回傳 null。
+ */
+fun Context.azuLockedFolderFor(paths: Collection<String>): String? {
+    val folders = baseConfig.azuProtectedFolders()
+    for (path in paths) {
+        val canonical = try {
+            java.io.File(path).canonicalPath
+        } catch (e: Exception) {
+            null
+        }
+        val spellings = listOfNotNull(path, canonical)
+        if (spellings.any { org.fossify.commons.helpers.AzuLockedPath.refused(it) }) return AZU_REFUSED_PATH
+        spellings.firstNotNullOfOrNull { org.fossify.commons.helpers.AzuLockedPath.lockedFolderFor(it, folders) }?.let { return it }
+    }
+    return null
 }
 
 fun Activity.handleLockedFolderOpening(path: String, callback: (success: Boolean) -> Unit) {

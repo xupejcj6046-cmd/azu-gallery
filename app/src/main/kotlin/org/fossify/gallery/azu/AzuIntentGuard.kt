@@ -3,9 +3,9 @@ package org.fossify.gallery.azu
 import android.app.Activity
 import android.content.Intent
 import android.net.Uri
-import org.fossify.commons.extensions.baseConfig
+import org.fossify.commons.extensions.AZU_REFUSED_PATH
+import org.fossify.commons.extensions.azuLockedFolderFor
 import org.fossify.commons.extensions.handleLockedFolderOpening
-import org.fossify.commons.helpers.AzuLockedPath
 
 /**
  * 阿梓相簿：別的 App 送進來的 Intent 不能跳過上鎖、不能指定寫到哪裡（紅隊 12/25 第 1、3、4、5 項）。
@@ -48,6 +48,40 @@ object AzuIntentGuard {
         return true
     }
 
+    enum class CropOutcome { CONTINUE, REFUSE_UNSAFE, REFUSE_MISSING }
+
+    /**
+     * 別的 App 叫相簿裁切：輸出位置不能寫就不裁（REFUSE_UNSAFE）；沒指定輸出位置也不裁（REFUSE_MISSING）——
+     * 原本會退回去蓋掉來源圖，修改時間也變成今天（Codex 審查 12/25 第 4 項）。不是裁切照舊。
+     */
+    fun cropOutcome(isCrop: Boolean, hasOutput: Boolean, outputUsable: Boolean): CropOutcome = when {
+        !isCrop -> CropOutcome.CONTINUE
+        !hasOutput -> CropOutcome.REFUSE_MISSING
+        !outputUsable -> CropOutcome.REFUSE_UNSAFE
+        else -> CropOutcome.CONTINUE
+    }
+
+    /**
+     * 存檔能不能寫進目標（Codex 審查 12/25 第 5 項）：要蓋掉已經存在的檔（[overwriting]）時，
+     * 原圖 EXIF 讀的時候出錯、或拍攝日期（含時區、次秒）抄過去讀回來對不上，就不寫，原檔保留。另存新檔不受影響。
+     */
+    fun mayWrite(overwriting: Boolean, exifReadFailed: Boolean, datesVerified: Boolean): Boolean =
+        !overwriting || (!exifReadFailed && datesVerified)
+
+    /**
+     * 別的 App 給的網址，能不能照提供者說的「實際檔案路徑」（_data）直接開檔（Codex 審查 12/25 第 3 項）：
+     * 只信 file:// 和系統的媒體庫、檔案、下載提供者；別人的提供者可以亂報路徑（指到上鎖資料夾或相簿自己的私人檔），改成透過網址讀。
+     */
+    fun trustsReportedPath(scheme: String?, authority: String?): Boolean =
+        scheme == "file" || (scheme == "content" && authority in SYSTEM_STORAGE_AUTHORITIES)
+
+    /** 外來的實際檔案路徑只收共用儲存空間（/storage/…）裡的，不收相簿自己的私人資料夾、/proc 這類 */
+    fun inSharedStorage(path: String?): Boolean {
+        if (path.isNullOrEmpty()) return false
+        val key = org.fossify.commons.helpers.AzuPathKey.of(path)
+        return key.startsWith("/storage/") && key.count { it == '/' } >= 3
+    }
+
     /** 對方有沒有把這個網址的寫入權限交給相簿（帶授權旗標、網址放在 data 或 ClipData 裡；系統只讓真的有權限的 App 這樣交） */
     fun callerGrantedWrite(intent: Intent, uri: Uri): Boolean {
         if (intent.flags and Intent.FLAG_GRANT_WRITE_URI_PERMISSION == 0) return false
@@ -61,9 +95,10 @@ object AzuIntentGuard {
 
     /** 這些路徑裡有任何一個落在上鎖資料夾（含上層、換寫法）就先問那個資料夾的密碼；都沒上鎖直接過 */
     fun checkLocked(activity: Activity, candidates: Collection<String>, callback: (Boolean) -> Unit) {
-        val protectedFolders = activity.baseConfig.azuProtectedFolders()
-        val locked = candidates.firstNotNullOfOrNull { AzuLockedPath.lockedFolderFor(it, protectedFolders) }
-        if (locked == null) {
+        val locked = activity.azuLockedFolderFor(candidates)
+        if (locked == AZU_REFUSED_PATH) {
+            callback(false)
+        } else if (locked == null) {
             callback(true)
         } else {
             activity.handleLockedFolderOpening(locked, callback)

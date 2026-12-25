@@ -65,6 +65,7 @@ import org.fossify.commons.extensions.getResolution
 import org.fossify.commons.extensions.getUriMimeType
 import org.fossify.commons.extensions.handleDeletePasswordProtection
 import org.fossify.commons.extensions.azuHandleLockedFilePath
+import org.fossify.commons.extensions.azuStampInternal
 import org.fossify.commons.extensions.handleLockedFolderOpening
 import org.fossify.commons.extensions.hasPermission
 import org.fossify.commons.extensions.hideKeyboard
@@ -197,10 +198,13 @@ class ViewPagerActivity : BaseViewerActivity(), ViewPager.OnPageChangeListener, 
         private const val REQUEST_VIEW_VIDEO = 1
         private const val SAVED_PATH = "current_path"
         private const val AZU_SAVED_AUTHORIZED = "azu_authorized"
+        private const val AZU_SAVED_INTERNAL = "azu_internal"
     }
 
     private var mPath = ""
     private var azuAuthorized = false // 阿梓相簿：這個畫面已經過上鎖檢查（或是相簿自己開的）
+    private var azuInternalIntent = false // 阿梓相簿：相簿自己開的（代號核對過，見 AzuInternalPass）
+    private var azuInternalPath: String? = null // 代號綁的那個檔
     private var mDirectory = ""
     private var mIsFullScreen = false
     private var mPos = -1
@@ -242,7 +246,18 @@ class ViewPagerActivity : BaseViewerActivity(), ViewPager.OnPageChangeListener, 
         refreshMenuItems()
 
         window.decorView.setBackgroundColor(getProperBackgroundColor())
-        (MediaActivity.mMedia.clone() as ArrayList<ThumbnailItem>).filterIsInstanceTo(mMediaFiles, Medium::class.java)
+        // 阿梓相簿（Codex 審查 12/25 第 1、2 項）：代號只核對一次（核對完就作廢）；轉向、被系統收掉再回來用自己存的狀態
+        azuInternalIntent = if (savedInstanceState != null) {
+            savedInstanceState.getBoolean(AZU_SAVED_INTERNAL, false)
+        } else {
+            val claimed = intent.getStringExtra(REAL_FILE_PATH) ?: intent.getStringExtra(PATH)
+            org.fossify.commons.helpers.AzuInternalPass.consume(intent.getStringExtra(org.fossify.commons.helpers.AzuInternalPass.EXTRA), claimed)
+                .also { if (it) azuInternalPath = claimed }
+        }
+        // 相簿資料夾畫面留下的清單（可能是上一個上鎖資料夾的）只給相簿自己開的看圖頁用；外面進來的一律從空清單開始
+        if (azuInternalIntent) {
+            (MediaActivity.mMedia.clone() as ArrayList<ThumbnailItem>).filterIsInstanceTo(mMediaFiles, Medium::class.java)
+        }
         // Azu 相簿：從「我的最愛」進來時，上鎖資料夾裡的照片不能靠左右滑看到（清單可能是上鎖前載入的）
         if (intent.getBooleanExtra(SHOW_FAVORITES, false)) {
             mMediaFiles.removeAll { org.fossify.gallery.azu.AzuLock.inLockedFolder(it.path) { p -> config.isFolderProtected(p) } }
@@ -550,6 +565,7 @@ class ViewPagerActivity : BaseViewerActivity(), ViewPager.OnPageChangeListener, 
         outState.putString(SAVED_PATH, getCurrentPath())
         // 阿梓相簿：已經過了上鎖檢查（或是相簿自己開的），轉向、被系統收掉再回來不要重問（別的 App 改不到這份存檔）
         outState.putBoolean(AZU_SAVED_AUTHORIZED, azuAuthorized)
+        outState.putBoolean(AZU_SAVED_INTERNAL, azuInternalIntent)
     }
 
     private fun initViewPager(savedPath: String) {
@@ -577,6 +593,11 @@ class ViewPagerActivity : BaseViewerActivity(), ViewPager.OnPageChangeListener, 
             toast(org.fossify.commons.R.string.unknown_error_occurred)
             finish()
             return
+        }
+
+        // 阿梓相簿（Codex 審查 12/25 第 2 項）：留下的清單裡沒有要看的這張，就不是這個資料夾的清單，不用（不然會先顯示第 0 張）
+        if (mMediaFiles.isNotEmpty() && mMediaFiles.none { org.fossify.commons.helpers.AzuInternalPass.samePath(it.path, mPath) }) {
+            mMediaFiles.clear()
         }
 
         if (mPath.isPortrait() && getPortraitPath() == "") {
@@ -620,9 +641,9 @@ class ViewPagerActivity : BaseViewerActivity(), ViewPager.OnPageChangeListener, 
         }
     }
 
-    /** 這個 Intent 是相簿自己開的（帶了綁定這個檔的代號） */
+    /** 這個 Intent 是相簿自己開的（帶了綁定這個檔的代號；轉向後照存下來的狀態） */
     private fun azuIsInternal(): Boolean =
-        org.fossify.commons.helpers.AzuInternalPass.allows(intent.getStringExtra(org.fossify.commons.helpers.AzuInternalPass.EXTRA), mPath)
+        azuInternalIntent && (azuInternalPath == null || org.fossify.commons.helpers.AzuInternalPass.samePath(azuInternalPath, mPath))
 
     /** 上鎖資料夾（含上層、含換寫法的路徑）和上鎖的回收桶都要先過密碼 */
     private fun azuCheckLocked(path: String, callback: (Boolean) -> Unit) {
@@ -1656,9 +1677,10 @@ class ViewPagerActivity : BaseViewerActivity(), ViewPager.OnPageChangeListener, 
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 putExtra(IS_FROM_GALLERY, true)
                 putExtra(REAL_FILE_PATH, path)
-                putExtra(org.fossify.commons.helpers.AzuInternalPass.EXTRA, org.fossify.commons.helpers.AzuInternalPass.issue(path)) // 阿梓相簿
                 putExtra(SHOW_PREV_ITEM, binding.viewPager.currentItem != 0)
                 putExtra(SHOW_NEXT_ITEM, binding.viewPager.currentItem != mMediaFiles.lastIndex)
+                // 阿梓相簿：預設是相簿自己的播放頁接才放內部代號；外部播放器拿不到
+                this@ViewPagerActivity.azuStampInternal(this, path, viaChooser = false)
 
                 try {
                     startActivityForResult(this, REQUEST_VIEW_VIDEO)

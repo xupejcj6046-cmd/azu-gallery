@@ -92,6 +92,36 @@ object AzuBookArchive {
             val file = File(path)
             if (file.isFile && file.canRead() && file.length() > 0) return fromFile(file)
         }
+        return streamSource(context, uri)
+    }
+
+    /**
+     * Codex 審查 12/25 第 3 項：別的 App 給的網址只解析這一次，查上鎖和開檔用同一份 [Source]。
+     * 提供者報的實際路徑只信 file:// 和系統的媒體庫、檔案、下載（見 AzuIntentGuard.trustsReportedPath），
+     * 而且要在共用儲存空間裡；相簿自己的分享網址只收對得到共用儲存空間的檔。別人的提供者改成透過網址讀它自己給的內容。
+     * 回傳 null：不能開（指到相簿私人資料夾、/proc 這類，或 file:// 讀不到）。
+     */
+    fun fromOutsideUri(context: Context, uri: Uri, ownAuthority: String): Source? {
+        val own = AzuIntentGuard.ownProviderPaths(uri.authority, uri.path, ownAuthority)
+        val reported = when {
+            own.isNotEmpty() -> own.firstOrNull { File(it).isFile } ?: return null
+            AzuIntentGuard.trustsReportedPath(uri.scheme, uri.authority) -> realPath(context, uri)
+            else -> null
+        }
+        if (reported != null) {
+            if (!AzuIntentGuard.inSharedStorage(reported)) return null
+            val file = File(reported)
+            if (file.isFile && file.canRead() && file.length() > 0) {
+                val source = fromFile(file)
+                return if (AzuIntentGuard.inSharedStorage(source.file?.path)) source else null
+            }
+        }
+        if (uri.scheme == "file" || own.isNotEmpty()) return null
+        return streamSource(context, uri)
+    }
+
+    /** 只能透過網址讀的一本（之後整個複製進來） */
+    private fun streamSource(context: Context, uri: Uri): Source {
         var name = uri.lastPathSegment?.substringAfterLast('/').orEmpty()
         var size = -1L
         try {
@@ -106,9 +136,6 @@ object AzuBookArchive {
         val title = name.substringBeforeLast('.', name).ifEmpty { name }
         return Source(null, uri, "uri:$name:$size", title)
     }
-
-    /** 網址對到的實際檔案路徑（查上鎖用；對不到回傳 null） */
-    fun localPath(context: Context, uri: Uri): String? = realPath(context, uri)
 
     private fun realPath(context: Context, uri: Uri): String? {
         try {

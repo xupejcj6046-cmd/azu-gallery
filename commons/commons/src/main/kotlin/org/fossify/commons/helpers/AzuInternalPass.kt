@@ -10,39 +10,63 @@ import java.util.Locale
  * 這些旗標外面都帶得進來，所以不能拿旗標判斷。改成相簿自己開畫面時，把一次性的隨機代號
  * 放進 Intent（[EXTRA]），代號只存在這個 App 的記憶體裡、而且綁定那一個檔案路徑；
  * 收到的畫面核對「代號是這個 App 發的、路徑對得上」才算自己人。
- * 別的 App 猜不到代號；就算相簿把代號一起交給外部的播放器（「用預設 App 開影片」），
- * 也只對那一個已經交給它的檔案有效。App 被系統關掉後代號全部作廢（重開會再問一次密碼，安全那一邊）。
+ * Codex 審查 12/25 第 1 項：代號只放進「確定會由相簿自己接」的 Intent（指定自己的套件，見 commons 的
+ * Intent.azuStampInternal），不放進選擇器或交給別的 App 的 Intent；收到的畫面用 [consume] 核對，核對一次就作廢，
+ * 不能重複拿來用。畫面轉向、被系統收掉再回來時，改用畫面自己存的狀態（別的 App 改不到）。
+ * App 被系統關掉後代號全部作廢（重開會再問一次密碼，安全那一邊）。
  *
  * 純邏輯、不碰 Android，才能用一般單元測試驗（見 AzuInternalPassTest）。
  */
 object AzuInternalPass {
     const val EXTRA = "azu_internal_pass"
     private const val MAX_TOKENS = 256
+    /** 代號發出去之後多久內要用掉（開畫面、等權限都夠；過了就當外面來的，再問一次密碼） */
+    const val LIFETIME_MS = 60_000L
 
     private val random = SecureRandom()
-    private val issued = LinkedHashMap<String, String>() // 代號 → 綁定的路徑（正規化後）
+    private class Issued(val pathKey: String, val at: Long)
+    private val issued = LinkedHashMap<String, Issued>() // 代號 → 綁定的路徑（正規化後）、發出的時間
+
+    /** 只給測試換時鐘 */
+    internal var clock: () -> Long = { System.currentTimeMillis() }
 
     @Synchronized
     fun issue(path: String): String {
         val bytes = ByteArray(16)
         random.nextBytes(bytes)
         val token = bytes.joinToString("") { "%02x".format(it) }
-        issued[token] = AzuPathKey.of(path)
+        issued[token] = Issued(AzuPathKey.of(path), clock())
         while (issued.size > MAX_TOKENS) issued.remove(issued.keys.first())
         return token
     }
 
-    /** 代號是這個 App 發的，而且綁的就是這個路徑（寫法不同但指同一個檔也算） */
+    /**
+     * 代號是這個 App 發的，而且綁的就是這個路徑（寫法不同但指同一個檔也算）：回傳 true，代號同時作廢（只能用一次）。
+     * 路徑對不上也作廢（拿別的檔來試的，這個代號就不能再用）。
+     */
     @Synchronized
-    fun allows(token: String?, path: String?): Boolean {
-        if (token.isNullOrEmpty() || path.isNullOrEmpty()) return false
-        val bound = issued[token] ?: return false
-        return bound.isNotEmpty() && bound == AzuPathKey.of(path)
+    fun consume(token: String?, path: String?): Boolean {
+        if (token.isNullOrEmpty()) return false
+        val bound = issued.remove(token) ?: return false
+        if (path.isNullOrEmpty()) return false
+        val age = clock() - bound.at
+        if (age < 0 || age > LIFETIME_MS) return false
+        return bound.pathKey.isNotEmpty() && bound.pathKey == AzuPathKey.of(path)
+    }
+
+    /** 兩個路徑指的是同一個檔（寫法不同也算） */
+    fun samePath(a: String?, b: String?): Boolean {
+        if (a.isNullOrEmpty() || b.isNullOrEmpty()) return false
+        val key = AzuPathKey.of(a)
+        return key.isNotEmpty() && key == AzuPathKey.of(b)
     }
 
     /** 只給測試用 */
     @Synchronized
-    internal fun clearForTest() = issued.clear()
+    internal fun clearForTest() {
+        issued.clear()
+        clock = { System.currentTimeMillis() }
+    }
 }
 
 /**
@@ -89,6 +113,8 @@ object AzuPathKey {
     }
 
     private val aliases = listOf(
+        // 審查 12/25 G2：/proc/self/root/…、/proc/<pid>/root/…、/proc/self/cwd/…（App 的工作目錄是根目錄）都是同一個檔
+        Regex("^/proc/(self|thread-self|\\d+)/(root|cwd)(?=/|$)") to "",
         Regex("^/sdcard(?=/|$)") to "/storage/emulated/0",
         Regex("^/mnt/sdcard(?=/|$)") to "/storage/emulated/0",
         Regex("^/storage/self/primary(?=/|$)") to "/storage/emulated/0",
@@ -102,10 +128,19 @@ object AzuPathKey {
     )
 
     private fun mapAlias(path: String): String {
-        for ((regex, replacement) in aliases) {
-            if (regex.containsMatchIn(path)) return regex.replaceFirst(path, replacement)
+        // 換完可能又是另一種寫法（/proc/self/root/sdcard/…），多換幾輪直到不變
+        var current = path
+        repeat(5) {
+            val before = current
+            for ((regex, replacement) in aliases) {
+                if (regex.containsMatchIn(current)) {
+                    current = regex.replaceFirst(current, replacement).ifEmpty { "/" }
+                    break
+                }
+            }
+            if (current == before) return current
         }
-        return path
+        return current
     }
 }
 
@@ -115,6 +150,12 @@ object AzuPathKey {
  * 只用在別的 App 帶進來的路徑；相簿自己的資料夾畫面照原本只看那一層。
  */
 object AzuLockedPath {
+    /** 換完寫法還是 /proc 底下的路徑（例如 /proc/self/fd/3）：看不出真正指到哪，外來的一律不收（審查 12/25 G2） */
+    fun refused(filePath: String): Boolean {
+        val key = AzuPathKey.of(filePath)
+        return key == "/proc" || key.startsWith("/proc/")
+    }
+
     fun lockedFolderFor(filePath: String, protectedFolders: Collection<String>): String? {
         if (protectedFolders.isEmpty() || filePath.isBlank()) return null
         val byKey = HashMap<String, String>()

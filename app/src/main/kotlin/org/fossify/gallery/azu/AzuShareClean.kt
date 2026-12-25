@@ -22,7 +22,12 @@ object AzuShareClean {
     private const val MAX_CACHE_BYTES = 300L * 1024 * 1024
     private const val NOTICE_FROM = 8
     private val WRITABLE = setOf("jpg", "jpeg", "png", "webp")
-    private val READABLE = WRITABLE + setOf("cr2", "nef", "arw", "orf", "rw2", "raf")
+    private val READABLE = WRITABLE + setOf("cr2", "nef", "arw", "orf", "rw2", "raf", "tif", "tiff")
+    /** 相簿認得、照原本做法不處理位置的格式（看檔頭也不是 JPG／PNG／WebP 時才照副檔名放行） */
+    private val PASS_THROUGH = setOf(
+        "gif", "bmp", "svg", "svgz", "ico", "jxl", "apng",
+        "webm", "mkv", "avi", "flv", "wmv", "ts", "mts", "m2ts", "mpg", "mpeg", "ogv",
+    )
     private const val SPARE_BYTES = 64L * 1024 * 1024
     private const val BIG_FILE = 50L * 1024 * 1024
 
@@ -120,6 +125,7 @@ object AzuShareClean {
                         result.add(path)
                     }
 
+                    is StripResult.Checked -> result.add(copy.path)
                     StripResult.Nothing -> result.add(path)
                 }
             }
@@ -172,8 +178,14 @@ object AzuShareClean {
                         val stripped = strip(incoming.path, File(batch, "0"), AzuPrefs.stripPrivateOnShare(activity)) {
                             activity.runOnUiThread { if (!activity.isDestroyed) activity.toast(R.string.azu_share_preparing) }
                         }
-                        incoming.delete()
-                        stripped
+                        // Codex 審查 12/25 第 7 項：檢查過沒有位置的，分享的就是檢查過的這份複本，不再回頭分享對方的網址
+                        // （對方的內容可能在檢查之後換掉）
+                        if (stripped == StripResult.Nothing) {
+                            StripResult.Checked(incoming.path)
+                        } else {
+                            incoming.delete()
+                            stripped
+                        }
                     }
                 }
             } catch (e: Throwable) {
@@ -187,10 +199,24 @@ object AzuShareClean {
                         callback(result.path)
                     }
 
+                    is StripResult.Checked -> callback(result.path)
                     StripResult.Nothing -> callback(uri.toString())
                     StripResult.Failed -> askShareWithLocation(activity, 1, single = true, onShare = { callback(uri.toString()) }, onCancel = onCancel)
                 }
             }
+        }
+    }
+
+    /**
+     * 審查 12/25 G4：相簿自己的分享網址（手勢播放器拿到的就是這種）先對回真正的檔案路徑，照 [prepare] 處理（有位置才複製）；
+     * 對不回來就照 [prepareUri] 先抄一份再檢查。callback 拿到要分享的路徑或網址字串。
+     */
+    fun prepareOwnUri(activity: Activity, uri: android.net.Uri, ownAuthority: String, onCancel: () -> Unit = {}, callback: (String) -> Unit) {
+        val local = AzuIntentGuard.ownProviderPaths(uri.authority, uri.path, ownAuthority).firstOrNull { File(it).isFile }
+        if (local != null) {
+            prepare(activity, arrayListOf(local), onCancel) { callback(it.first()) }
+        } else {
+            prepareUri(activity, uri, onCancel, callback)
         }
     }
 
@@ -245,16 +271,34 @@ object AzuShareClean {
 
         /** 已經做好去掉位置的複本 */
         class Clean(val path: String) : StripResult()
+
+        /** 檢查過沒有位置的複本（別的 App 給的網址先抄進來的那份），直接分享這份 */
+        class Checked(val path: String) : StripResult()
     }
 
     private fun strip(path: String, folder: File, stripPrivate: Boolean, onBigCopy: () -> Unit): StripResult {
         val source = File(path)
+        // 審查 12/25 G4：收到的不是檔案（例如 content:// 網址字串）就不知道裡面有沒有位置，當成去不掉、先問
+        if (!source.isFile) return StripResult.Failed
         val extension = source.extension.lowercase()
-        if (extension in AzuLocationStrip.EXTENSIONS && source.isFile) return stripOwn(source, folder, onBigCopy)
-        if (stripPrivate && extension in WRITABLE && source.isFile) stripPrivate(source, folder)?.let { return it }
-        if (extension !in READABLE || !source.isFile) return StripResult.Nothing
+        if (extension in AzuLocationStrip.EXTENSIONS) return stripOwn(source, folder, onBigCopy)
+        // Codex 審查 12/25 第 6 項：照檔頭判斷格式（photo.jfif、photo.bin 其實是 JPG 的也要去位置）；
+        // 看不出格式、副檔名也不認得的，不知道有沒有位置，當成去不掉、先問
+        val effective = when (AzuShareFormat.sniff(source)) {
+            AzuShareFormat.Kind.JPG -> "jpg"
+            AzuShareFormat.Kind.PNG -> "png"
+            AzuShareFormat.Kind.WEBP -> "webp"
+            AzuShareFormat.Kind.NO_LOCATION -> return StripResult.Nothing
+            AzuShareFormat.Kind.UNSUPPORTED_WITH_LOCATION -> return StripResult.Failed
+            AzuShareFormat.Kind.UNKNOWN -> when (AzuShareFormat.byExtension(extension, READABLE, PASS_THROUGH)) {
+                AzuShareFormat.ExtensionVerdict.READ -> extension
+                AzuShareFormat.ExtensionVerdict.PASS -> return StripResult.Nothing
+                AzuShareFormat.ExtensionVerdict.UNKNOWN -> return StripResult.Failed
+            }
+        }
+        if (stripPrivate && effective in WRITABLE) stripPrivate(source, folder)?.let { return it }
         if (!hasLocation(ExifInterface(path))) return StripResult.Nothing
-        if (extension !in WRITABLE) return StripResult.Failed
+        if (effective !in WRITABLE) return StripResult.Failed
 
         // 每個檔案放在自己的資料夾裡，檔名才能跟原本一樣（收到的人看到的是原檔名）
         folder.mkdirs()
