@@ -127,6 +127,7 @@ class AzuDirectRecoverTest {
         assertEquals("修改時間也放回寫入前的", t0, f.lastModified())
         assertTrue("紀錄、寫入前版本、暫存檔都清掉", AzuDirectJournal.all().isEmpty() && rescue().listFiles().isNullOrEmpty() && stage().listFiles().isNullOrEmpty())
         assertFalse("放得回去就不用匯出", exported.exists())
+        assertEquals("動過的目標要回報（Android 11 以上重新掃描）", listOf(f.absolutePath), done.touched.map { File(it.target).absolutePath })
     }
 
     @Test
@@ -148,6 +149,7 @@ class AzuDirectRecoverTest {
         assertEquals(1, done.finished)
         assertArrayEquals("寫好的新內容不動", edited, f.readBytes())
         assertEquals("補上寫入前的時間 + 1 秒", t0 + 1000L, f.lastModified())
+        assertEquals(listOf(f.absolutePath), done.touched.map { File(it.target).absolutePath })
         assertTrue(AzuDirectJournal.all().isEmpty() && rescue().listFiles().isNullOrEmpty())
     }
 
@@ -164,6 +166,7 @@ class AzuDirectRecoverTest {
         assertArrayEquals("別人寫的內容不蓋掉", other, f.readBytes())
         assertArrayEquals("寫入前的版本在看得到的資料夾", original, File(exported, f.name).readBytes())
         assertTrue(AzuDirectJournal.all().isEmpty() && rescue().listFiles().isNullOrEmpty())
+        assertTrue("目標沒動過，不用重新掃描", done.touched.isEmpty())
     }
 
     @Test

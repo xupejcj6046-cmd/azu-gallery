@@ -42,11 +42,7 @@ object AzuTempFiles {
                 if (done.exported > 0) {
                     parts.add(app.getString(org.fossify.gallery.R.string.azu_direct_recovered_exported, done.exported, done.exportedTo ?: AzuRescueExport.shownPath))
                 }
-                if (parts.isNotEmpty()) {
-                    android.os.Handler(android.os.Looper.getMainLooper()).post {
-                        android.widget.Toast.makeText(app, parts.joinToString("\n"), android.widget.Toast.LENGTH_LONG).show()
-                    }
-                }
+                if (parts.isNotEmpty()) AzuNotice.post(parts.joinToString("\n"))
             } catch (ignored: Exception) {
             }
             try {

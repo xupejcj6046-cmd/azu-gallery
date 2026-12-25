@@ -10,6 +10,7 @@ import org.fossify.commons.extensions.getFilenameFromPath
 import org.fossify.commons.extensions.getMimeType
 import org.fossify.commons.extensions.getRealPathFromURI
 import org.fossify.commons.extensions.isRestrictedWithSAFSdk30
+import org.fossify.commons.extensions.rescanPaths
 import org.fossify.commons.extensions.tryFastDocumentDelete
 import org.fossify.commons.models.FileDirItem
 import java.io.File
@@ -87,6 +88,11 @@ object AzuDirectRecover {
         val waiting: Int = 0,
         /** 匯出到哪裡（給提示用） */
         val exportedTo: String? = null,
+        /**
+         * 這次救回動過目標的（寫回內容、改修改時間、刪掉沒寫完的新檔）。Android 11 以上要重新掃描這些，
+         * 媒體庫才會跟放回去的檔一致（被砍掉那一刻系統已經照寫到一半的檔掃描過，之後改回修改時間不會自己重掃）
+         */
+        val touched: List<AzuDirectJournal.Entry> = emptyList(),
     )
 
     /** 開 App 時（背景執行緒）：照紀錄救回別的行程留下、直接寫到一半的照片 */
@@ -108,7 +114,7 @@ object AzuDirectRecover {
             },
             export = { f, name -> AzuRescueExport.export(app, f, name) },
         )
-        return recover(AzuDirectJournal.all(), AzuSafeWrite.processToken, File(app.filesDir, AzuSafeWrite.RESCUE_DIR), io, System.currentTimeMillis()) { e, block ->
+        val done = recover(AzuDirectJournal.all(), AzuSafeWrite.processToken, File(app.filesDir, AzuSafeWrite.RESCUE_DIR), io, System.currentTimeMillis()) { e, block ->
             val lockPath = if (e.isUri) {
                 try {
                     app.getRealPathFromURI(uri(e))
@@ -120,6 +126,28 @@ object AzuDirectRecover {
             }
             AzuSafeWrite.withDirectLock(AzuSafeWrite.directKey(lockPath, e.target), block)
         }
+        // Android 11 以上：放回、補時間、刪掉半張之後重新掃描，媒體庫的修改時間、大小（和照修改時間推算的拍攝時間）才會跟檔案一致。
+        // Android 8～10 不重新掃描（被砍掉時系統沒有自己掃，媒體庫還是原本的；重掃反而可能蓋掉使用者手動修過的拍攝日期）
+        if (org.fossify.commons.helpers.isRPlus()) {
+            val paths = done.touched.mapNotNull { e ->
+                if (!e.isUri) {
+                    e.target
+                } else {
+                    try {
+                        app.getRealPathFromURI(uri(e))
+                    } catch (ignored: Exception) {
+                        null
+                    }
+                }
+            }.distinct()
+            if (paths.isNotEmpty()) {
+                try {
+                    app.rescanPaths(ArrayList(paths))
+                } catch (ignored: Exception) {
+                }
+            }
+        }
+        return done
     }
 
     fun recover(
@@ -135,11 +163,20 @@ object AzuDirectRecover {
         var exported = 0
         var waiting = 0
         var exportedTo: String? = null
+        val touched = LinkedHashSet<AzuDirectJournal.Entry>()
+        val tracked = Io(
+            read = io.read,
+            open = { e -> touched.add(e); io.open(e) },
+            discard = { e -> touched.add(e); io.discard(e) },
+            timeOf = io.timeOf,
+            setTime = { e, t -> touched.add(e); io.setTime(e, t) },
+            export = io.export,
+        )
         for (e in entries) {
             if (e.token == token) continue
             try {
                 inLock(e) {
-                    when (val o = one(e, rescueDir, io)) {
+                    when (val o = one(e, rescueDir, tracked)) {
                         Outcome.FINISHED -> finished++
                         Outcome.UNTOUCHED -> Unit
                         Outcome.RESTORED -> restored++
@@ -172,7 +209,7 @@ object AzuDirectRecover {
                 }
             }
         }
-        return Done(finished, restored, exported, waiting, exportedTo)
+        return Done(finished, restored, exported, waiting, exportedTo, touched.toList())
     }
 
     private sealed class Outcome {
