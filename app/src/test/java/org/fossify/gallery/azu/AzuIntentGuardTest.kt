@@ -92,4 +92,54 @@ class AzuIntentGuardTest {
         assertFalse(AzuIntentGuard.inSharedStorage("/storage/emulated"))
         assertFalse(AzuIntentGuard.inSharedStorage(null))
     }
+
+    @Test
+    fun userPrefixedOutputsAreRefused() {
+        // Codex 複審 12/25 第 3 項：10@media、0@相簿自己的提供者比對不到名單，原本會直接放行
+        assertFalse(AzuIntentGuard.outputAllowed("content", "10@media", own, grantedByCaller = false))
+        assertFalse(AzuIntentGuard.outputAllowed("content", "0@media", own, grantedByCaller = true))
+        assertFalse(AzuIntentGuard.outputAllowed("content", "0@com.azucat.gallery.provider", own, grantedByCaller = true))
+        assertFalse(AzuIntentGuard.outputAllowed("content", "0@com.other.app.fileprovider", own, grantedByCaller = true))
+        assertTrue(AzuIntentGuard.outputAllowed("content", "com.other.app.fileprovider", own, grantedByCaller = false))
+        // 來源網址帶使用者編號也認得出是相簿自己的（才會查上鎖、拒絕私人資料夾）
+        assertEquals(
+            listOf("/Pictures/a.jpg", "/storage/emulated/0/Pictures/a.jpg"),
+            AzuIntentGuard.ownProviderPaths("0@com.azucat.gallery.provider", "/root/Pictures/a.jpg", "com.azucat.gallery.provider")
+        )
+        assertEquals("media", AzuIntentGuard.bareAuthority("10@media"))
+        assertFalse(AzuIntentGuard.trustsReportedPath("content", "0@media"))
+    }
+
+    @Test
+    fun cropIsRecognisedByActionOrEitherExtraType() {
+        // Codex 複審 12/25 第 2 項
+        assertTrue(AzuIntentGuard.isCropRequest("com.android.camera.action.CROP", null))
+        assertTrue(AzuIntentGuard.isCropRequest("com.android.camera.action.CROP", "false"))
+        assertTrue(AzuIntentGuard.isCropRequest("android.intent.action.EDIT", true))
+        assertTrue(AzuIntentGuard.isCropRequest("android.intent.action.EDIT", "true"))
+        assertTrue(AzuIntentGuard.isCropRequest(null, "TRUE"))
+        assertFalse(AzuIntentGuard.isCropRequest("android.intent.action.EDIT", null))
+        assertFalse(AzuIntentGuard.isCropRequest("android.intent.action.EDIT", false))
+        assertFalse(AzuIntentGuard.isCropRequest("android.intent.action.EDIT", "false"))
+    }
+
+    @Test
+    fun outputThatIsTheSourceIsRefused() {
+        // Codex 複審 12/25 第 1 項：同一個網址同時當來源和輸出，原本會用 wt 蓋掉原圖
+        val src = AzuIntentGuard.uriKey("content", "media", "/external/images/media/42")
+        val reg = AzuIntentGuard.FileIdentity(66L, 1234L, true)
+        val other = AzuIntentGuard.FileIdentity(66L, 9999L, true)
+        // 網址一樣（含大小寫、使用者編號不同寫法）
+        assertTrue(AzuIntentGuard.mayBeSameFile(src, AzuIntentGuard.uriKey("CONTENT", "0@Media", "/external/images/media/42"), null, null, reg, other))
+        // 實際路徑一樣（換寫法）
+        assertTrue(AzuIntentGuard.mayBeSameFile(src, "content://x/1", "/storage/emulated/0/DCIM/a.jpg", "/sdcard/DCIM/a.jpg", reg, other))
+        // 網址不同但背後是同一個檔
+        assertTrue(AzuIntentGuard.mayBeSameFile(src, "content://com.other.app.fileprovider/out.jpg", null, null, reg, AzuIntentGuard.FileIdentity(66L, 1234L, true)))
+        // 判斷不出來：輸出打不開、或不是一般檔案
+        assertTrue(AzuIntentGuard.mayBeSameFile(src, "content://com.other.app.fileprovider/out.jpg", null, null, reg, null))
+        assertTrue(AzuIntentGuard.mayBeSameFile(src, "content://com.other.app.fileprovider/out.jpg", null, null, reg, AzuIntentGuard.FileIdentity(12L, 5L, false)))
+        // 確定是不同的檔才寫
+        assertFalse(AzuIntentGuard.mayBeSameFile(src, "content://com.other.app.fileprovider/out.jpg", "/storage/emulated/0/DCIM/a.jpg", null, reg, other))
+        assertFalse(AzuIntentGuard.mayBeSameFile(src, "content://com.other.app.fileprovider/out.jpg", null, null, reg, AzuIntentGuard.FileIdentity(67L, 1234L, true)))
+    }
 }

@@ -1,10 +1,12 @@
 package org.fossify.gallery.azu
 
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import org.fossify.commons.extensions.AZU_REFUSED_PATH
 import org.fossify.commons.extensions.azuLockedFolderFor
+import org.fossify.commons.extensions.getRealPathFromURI
 import org.fossify.commons.extensions.handleLockedFolderOpening
 
 /**
@@ -28,7 +30,8 @@ object AzuIntentGuard {
      * 網址第一段是根目錄的名字，後面是路徑；兩種根都可能（「/」或「/storage/emulated/0」），兩個都列出來給上鎖檢查。
      */
     fun ownProviderPaths(authority: String?, decodedPath: String?, ownAuthority: String): List<String> {
-        if (authority == null || authority != ownAuthority || decodedPath.isNullOrEmpty()) return emptyList()
+        // Codex 複審 12/25 第 3 項：0@、10@ 這種帶使用者編號的寫法一樣是相簿自己的網址
+        if (authority == null || bareAuthority(authority) != ownAuthority || decodedPath.isNullOrEmpty()) return emptyList()
         val rest = decodedPath.trimStart('/').substringAfter('/', "")
         if (rest.isEmpty()) return emptyList()
         return listOf("/$rest", "/storage/emulated/0/$rest")
@@ -43,9 +46,81 @@ object AzuIntentGuard {
      */
     fun outputAllowed(scheme: String?, authority: String?, ownPackage: String, grantedByCaller: Boolean): Boolean {
         if (scheme != "content" || authority.isNullOrEmpty()) return false
+        // Codex 複審 12/25 第 3 項：帶使用者編號的（10@media、0@相簿自己的提供者）比對不到下面的名單，一律不寫
+        if ('@' in authority) return false
         if (authority == ownPackage || authority.startsWith("$ownPackage.")) return false
         if (authority in SYSTEM_STORAGE_AUTHORITIES) return grantedByCaller
         return true
+    }
+
+    /** 網址 authority 去掉前面的使用者編號（10@media → media），跟 Android 自己找提供者的算法一樣（取最後一個 @ 後面） */
+    fun bareAuthority(authority: String?): String? = authority?.substringAfterLast('@')
+
+    /**
+     * 是不是叫相簿裁切（Codex 複審 12/25 第 2 項）：用 com.android.camera.action.CROP 叫的一律算，
+     * 沒用這個 action 的看 crop 額外資料，字串 "true" 和布林 true 都算。原本只認字串，用裁切 action 卻沒帶的會被當一般編輯。
+     */
+    fun isCropRequest(action: String?, cropExtra: Any?): Boolean =
+        action == CROP_ACTION || cropExtra == true || (cropExtra as? String)?.equals("true", ignoreCase = true) == true
+
+    const val CROP_ACTION = "com.android.camera.action.CROP"
+
+    /** 檔案身分：同一個儲存裝置上的同一個 inode 就是同一個檔（不管網址、路徑怎麼寫） */
+    class FileIdentity(val device: Long, val inode: Long, val regular: Boolean)
+
+    /** 比對用的網址寫法：scheme、authority 不分大小寫，authority 去掉使用者編號，路徑用解碼後的 */
+    fun uriKey(scheme: String?, authority: String?, decodedPath: String?): String? {
+        if (scheme.isNullOrEmpty() || decodedPath.isNullOrEmpty()) return null
+        return "${scheme.lowercase()}://${bareAuthority(authority).orEmpty().lowercase()}$decodedPath"
+    }
+
+    /**
+     * 別的 App 指定的輸出位置會不會就是來源那張（Codex 複審 12/25 第 1 項）：會、或判斷不出來，都回傳 true（不寫）。
+     * - 網址一樣（換大小寫、加使用者編號也算）、或解析得出的實際路徑一樣：同一張
+     * - 輸出位置打不開、或不是一般檔案（看不出背後是哪個檔）：判斷不出來
+     * - 兩邊都是一般檔案，而且裝置和 inode 一樣：同一張（網址寫法不同也抓得到）
+     * 來源本身不是一般檔案（提供者用管線傳）時，只能靠網址和路徑判斷。
+     */
+    fun mayBeSameFile(
+        sourceKey: String?, outputKey: String?,
+        sourcePath: String?, outputPath: String?,
+        source: FileIdentity?, output: FileIdentity?
+    ): Boolean {
+        if (sourceKey != null && sourceKey == outputKey) return true
+        if (org.fossify.commons.helpers.AzuInternalPass.samePath(sourcePath, outputPath)) return true
+        if (output == null || !output.regular) return true
+        return source != null && source.regular && source.device == output.device && source.inode == output.inode
+    }
+
+    /**
+     * 打開網址看它背後是哪個檔；打不開回傳 null。先唯讀；[mayOpenForAppend]（只用在輸出位置，對方本來就要相簿寫）
+     * 時唯讀打不開再用附加模式（對方只給寫入權限的情況，附加模式不會清空內容，也沒寫任何東西）。
+     */
+    private fun identityOf(context: Context, uri: Uri, mayOpenForAppend: Boolean): FileIdentity? {
+        for (mode in if (mayOpenForAppend) arrayOf("r", "wa") else arrayOf("r")) {
+            try {
+                context.contentResolver.openFileDescriptor(uri, mode)?.use { pfd ->
+                    val st = android.system.Os.fstat(pfd.fileDescriptor)
+                    return FileIdentity(st.st_dev, st.st_ino, android.system.OsConstants.S_ISREG(st.st_mode))
+                }
+            } catch (ignored: Exception) {
+            }
+        }
+        return null
+    }
+
+    /** 輸出位置 [output] 會不會就是來源 [source]（實際路徑 [sourcePath] 知道的話一起比）；判斷不出來也算會 */
+    fun outputIsSource(context: Context, source: Uri, sourcePath: String?, output: Uri): Boolean {
+        val outputPath = try {
+            context.getRealPathFromURI(output)
+        } catch (ignored: Exception) {
+            null
+        }
+        val sourceFilePath = sourcePath ?: source.path.takeIf { source.scheme == "file" }
+        return mayBeSameFile(
+            uriKey(source.scheme, source.authority, source.path), uriKey(output.scheme, output.authority, output.path),
+            sourceFilePath, outputPath, identityOf(context, source, false), identityOf(context, output, true)
+        )
     }
 
     enum class CropOutcome { CONTINUE, REFUSE_UNSAFE, REFUSE_MISSING }

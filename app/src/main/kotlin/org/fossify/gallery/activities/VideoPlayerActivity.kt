@@ -74,7 +74,7 @@ import org.fossify.gallery.extensions.getFormattedDuration
 import org.fossify.gallery.extensions.getFriendlyMessage
 import org.fossify.gallery.extensions.hideSystemUI
 import org.fossify.gallery.extensions.openPath
-import org.fossify.gallery.extensions.shareMediumPath
+import org.fossify.gallery.extensions.sharePath
 import org.fossify.gallery.extensions.showSystemUI
 import org.fossify.gallery.fragments.PlaybackSpeedFragment
 import org.fossify.gallery.helpers.DRAG_THRESHOLD
@@ -222,8 +222,8 @@ open class VideoPlayerActivity : BaseViewerActivity(), SeekBar.OnSeekBarChangeLi
                 R.id.menu_force_landscape_reverse -> toggleOrientation(SCREEN_ORIENTATION_REVERSE_LANDSCAPE)
                 R.id.menu_default_orientation -> toggleOrientation(SCREEN_ORIENTATION_UNSPECIFIED)
                 R.id.menu_open_with -> openPath(mUri!!.toString(), true)
-                // 審查 12/25 G4：跟看圖頁一樣照設定去掉影片裡的位置
-                R.id.menu_share -> org.fossify.gallery.azu.AzuShareClean.prepareOwnUri(this, mUri!!, "${org.fossify.gallery.BuildConfig.APPLICATION_ID}.provider") { shareMediumPath(it) }
+                // 審查 12/25 G4：跟看圖頁一樣照設定去掉影片裡的位置；Codex 複審第 4 項：prepareOwnUri 已經處理過，直接分享，不再清理、詢問第二次
+                R.id.menu_share -> org.fossify.gallery.azu.AzuShareClean.prepareOwnUri(this, mUri!!, "${org.fossify.gallery.BuildConfig.APPLICATION_ID}.provider") { sharePath(it) }
                 else -> return@setOnMenuItemClickListener false
             }
             return@setOnMenuItemClickListener true

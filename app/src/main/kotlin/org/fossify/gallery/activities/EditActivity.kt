@@ -195,7 +195,8 @@ class EditActivity : BaseCropActivity() {
         super.onCreate(savedInstanceState)
         setContentView(binding.root)
         azuSavedInternal = savedInstanceState?.let { if (it.containsKey(AZU_SAVED_INTERNAL)) it.getBoolean(AZU_SAVED_INTERNAL) else null }
-        isCropIntent = intent.extras?.get(CROP) == "true"
+        // Codex 複審 12/25 第 2 項：用裁切 action 叫的、crop 帶布林 true 的也算裁切（原本只認字串 "true"）
+        isCropIntent = org.fossify.gallery.azu.AzuIntentGuard.isCropRequest(intent.action, intent.extras?.get(CROP))
         setupEdgeToEdge(
             padBottomSystem = listOf(
                 if (isCropIntent) {
@@ -307,10 +308,13 @@ class EditActivity : BaseCropActivity() {
         // 阿梓相簿（紅隊 12/25 第 3 項、Codex 審查第 1 項）：輸出位置一律另外檢查（相簿自己開的也一樣），只收對方 App 自己的網址，
         // 不收 file:// 路徑、相簿自己的分享網址、沒授權的媒體庫網址（不然等於讓它指定蓋掉手機上任何一張照片）
         val requestedOutput = extras?.get(MediaStore.EXTRA_OUTPUT) as? Uri
+        // Codex 複審 12/25 第 1 項：輸出位置就是來源那張（網址、實際路徑或檔案身分一樣），或判斷不出來，也不寫
         val outputUsable = requestedOutput != null && org.fossify.gallery.azu.AzuIntentGuard.outputAllowed(
             requestedOutput.scheme, requestedOutput.authority, packageName,
             org.fossify.gallery.azu.AzuIntentGuard.callerGrantedWrite(intent, requestedOutput)
-        )
+        ) && !org.fossify.gallery.azu.AzuIntentGuard.outputIsSource(
+            this, originalUri!!, uri!!.path.takeIf { uri!!.scheme == "file" }, requestedOutput
+        ) && !org.fossify.gallery.azu.AzuIntentGuard.outputIsSource(this, uri!!, null, requestedOutput)
         // 裁切：輸出位置不能用就不裁；沒指定輸出位置也不裁（Codex 審查第 4 項：原本會回頭蓋掉來源圖，日期也跟著變成今天）
         when (org.fossify.gallery.azu.AzuIntentGuard.cropOutcome(isCropIntent, requestedOutput != null, outputUsable)) {
             org.fossify.gallery.azu.AzuIntentGuard.CropOutcome.REFUSE_UNSAFE -> {

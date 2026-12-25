@@ -15,7 +15,7 @@ import java.util.Locale
  * 不能重複拿來用。畫面轉向、被系統收掉再回來時，改用畫面自己存的狀態（別的 App 改不到）。
  * App 被系統關掉後代號全部作廢（重開會再問一次密碼，安全那一邊）。
  *
- * 純邏輯、不碰 Android，才能用一般單元測試驗（見 AzuInternalPassTest）。
+ * 除了時鐘（開機後經過的時間，測試會換掉）都是純邏輯，才能用一般單元測試驗（見 AzuInternalPassTest）。
  */
 object AzuInternalPass {
     const val EXTRA = "azu_internal_pass"
@@ -27,8 +27,11 @@ object AzuInternalPass {
     private class Issued(val pathKey: String, val at: Long)
     private val issued = LinkedHashMap<String, Issued>() // 代號 → 綁定的路徑（正規化後）、發出的時間
 
-    /** 只給測試換時鐘 */
-    internal var clock: () -> Long = { System.currentTimeMillis() }
+    /**
+     * 開機後經過的時間（Codex 複審 12/25 第 5 項：不用系統時間，使用者或別的 App 把時間往回調也不會讓舊代號復活）。
+     * 只給測試換時鐘（一般單元測試沒有 Android 的 SystemClock）。
+     */
+    internal var clock: () -> Long = { android.os.SystemClock.elapsedRealtime() }
 
     @Synchronized
     fun issue(path: String): String {
@@ -65,7 +68,7 @@ object AzuInternalPass {
     @Synchronized
     internal fun clearForTest() {
         issued.clear()
-        clock = { System.currentTimeMillis() }
+        clock = { System.nanoTime() / 1_000_000 }
     }
 }
 

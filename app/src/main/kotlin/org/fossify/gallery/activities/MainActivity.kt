@@ -492,10 +492,12 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
                     // 阿梓相簿（審查 12/25 G3）：選圖時對方指定的寫入位置跟編輯器一樣檢查（不收 file://、相簿自己的網址、
                     // 沒真正授權的媒體庫網址），不能寫就照一般選圖，把選到的網址交回去
                     val requestedOutput = intent.extras?.get(MediaStore.EXTRA_OUTPUT) as? Uri
-                    val outputUsable = requestedOutput != null && org.fossify.gallery.azu.AzuIntentGuard.outputAllowed(
+                    // Codex 複審 12/25 第 1 項：寫入位置就是選到的那張（或判斷不出來）也不寫，不然會先清空再複製、把照片弄壞
+                    val pickedPath = resultData.data?.path
+                    val outputUsable = requestedOutput != null && pickedPath != null && org.fossify.gallery.azu.AzuIntentGuard.outputAllowed(
                         requestedOutput.scheme, requestedOutput.authority, packageName,
                         org.fossify.gallery.azu.AzuIntentGuard.callerGrantedWrite(intent, requestedOutput)
-                    )
+                    ) && !org.fossify.gallery.azu.AzuIntentGuard.outputIsSource(this, Uri.fromFile(File(pickedPath)), pickedPath, requestedOutput)
                     when {
                         outputUsable -> {
                             resultUri = fillExtraOutput(resultData)
