@@ -40,6 +40,7 @@ import org.fossify.gallery.activities.ViewPagerActivity
 import org.fossify.gallery.extensions.config
 import org.fossify.gallery.extensions.getFavoritePaths
 import org.fossify.gallery.extensions.mediaDB
+import org.fossify.gallery.extensions.azuForgetAppDatesOfGone
 import org.fossify.gallery.extensions.movePathsInRecycleBin
 import org.fossify.gallery.helpers.PATH
 import org.fossify.gallery.helpers.TYPE_GIFS
@@ -603,6 +604,8 @@ class AzuTidyActivity : SimpleActivity() {
                 }
                 deleteFiles(copied.map { FileDirItem(it, it.getFilenameFromPath()) }) { ok ->
                     val moved = copied.filter { !File(it).exists() }
+                    // azu27 審查（Claude 第 2 項）：原檔確定刪掉了才清 App 日期表那筆（刪除失敗、按取消的不清）
+                    ensureBackgroundThread { azuForgetAppDatesOfGone(moved) }
                     runOnUiThread { finishMove(moved, missing, !allCopied || !ok || moved.size < copied.size) }
                 }
             }

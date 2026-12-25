@@ -31,7 +31,8 @@ import java.io.RandomAccessFile
  * 換上之後修改時間是「原本的再加 1 秒」，不是原封不動改回去（12/22 使用者同意的例外）：Google 相簿看修改時間判斷照片有沒有變，
  * 時間一模一樣它就一直顯示快取裡的舊圖（realme Android 16 實測）。EXIF 拍攝日期、媒體庫的拍攝時間照舊不動。
  *
- * 不能直接建暫存檔（例如記憶卡要走系統的文件介面）時回傳 [Result.NO_DIRECT_ACCESS]，呼叫的人改用原本的寫法
+ * 不能直接建暫存檔（例如記憶卡要走系統的文件介面）時回傳 [Result.NO_DIRECT_ACCESS]，呼叫的人改走 [replaceViaSaf]，
+ * 還是不行才用 [stageDirect]／[writeDirect]：先在 App 的暫存區寫好、確認好，才打開目標檔整份抄過去
  * （那些寫法在這之前都已經先把原圖備份到 App 裡，見 [AzuOriginals.backup]）。
  */
 object AzuSafeWrite {
@@ -500,6 +501,90 @@ object AzuSafeWrite {
     /** 單元測試用：把「抄」的紀錄放到指定的資料夾（傳一個檔案進來就能模擬紀錄寫不進去） */
     internal fun initCopyDirForTest(dir: File) {
         copyDir = dir
+    }
+
+    // ---------------------------------------------------------------- 只能直接打開目標檔寫的最後一招
+
+    /** [stageDirect] 的暫存資料夾名稱（放在 App 的 cacheDir 底下；開 App 時清掉放超過 1 小時的，見 AzuTempFiles） */
+    const val DIRECT_STAGE_DIR = "azu_direct"
+
+    /**
+     * azu27 審查（Codex 第 4、5 項）：同資料夾的暫存檔、記憶卡的 renameDocument 都換不上，只剩直接打開目標檔寫的時候，
+     * 打開目標檔就會把它清空（原地旋轉時來源就是目標檔，原本先打開再讀來源，讀到的是 0 位元組，照片就毀了）。
+     * 所以第一步先在 App 自己的暫存區 [stageDir] 把新內容整份寫好、做完 [prepare]（抄 EXIF、改方向標記，回傳 false 當失敗）、
+     * [verify] 確認解得開；任何一步失敗回傳 null，目標檔完全沒碰。成功回傳暫存檔，交給 [commitDirect]。
+     */
+    fun stageDirect(
+        stageDir: File,
+        targetName: String,
+        verify: (File) -> Boolean = ::decodes,
+        prepare: (File) -> Boolean = { true },
+        write: (OutputStream) -> Boolean,
+    ): File? {
+        val ext = extensionOf(targetName).let { if (it.isEmpty()) "" else ".$it" }
+        val stage = File(stageDir, "direct-" + java.lang.Long.toHexString(tmpCounter.incrementAndGet()) + ext)
+        try {
+            stageDir.mkdirs()
+            val ok = FileOutputStream(stage).use {
+                val written = write(it)
+                it.flush()
+                try { it.fd.sync() } catch (_: Exception) {}
+                written
+            }
+            if (ok && stage.length() > 0L && prepare(stage) && verify(stage)) return stage
+        } catch (e: OutOfMemoryError) {
+            stage.delete()
+            throw e
+        } catch (_: Throwable) {
+        }
+        stage.delete()
+        return null
+    }
+
+    /**
+     * 第二步：把 [stageDirect] 確認過的暫存檔整份抄進已經打開的目標輸出 [out]（null = 打不開，目標檔沒動），
+     * 抄完用 [readBack]（目標檔現在的長度；讀不到給 null，不比）對長度。不管成功與否都刪掉暫存檔。
+     * 呼叫的人在這之前已經把原圖備份（AzuOriginals.backup），抄壞了還能「復原成原始照片」。
+     */
+    fun commitDirect(stage: File, out: OutputStream?, readBack: () -> Long? = { null }): Boolean {
+        try {
+            if (out == null) return false
+            val expected = stage.length()
+            out.use { o ->
+                stage.inputStream().use { it.copyTo(o) }
+                o.flush()
+            }
+            val got = try { readBack() } catch (_: Exception) { null }
+            return got == null || got == expected
+        } catch (_: Exception) {
+            return false
+        } finally {
+            stage.delete()
+        }
+    }
+
+    /** [stageDirect] + [commitDirect]（目標輸出可以同步打開時用；[open] 回傳 null 或丟例外當失敗） */
+    fun writeDirect(
+        stageDir: File,
+        targetName: String,
+        open: () -> OutputStream?,
+        readBack: () -> Long? = { null },
+        verify: (File) -> Boolean = ::decodes,
+        prepare: (File) -> Boolean = { true },
+        write: (OutputStream) -> Boolean,
+    ): Result {
+        val stage = stageDirect(stageDir, targetName, verify, prepare, write) ?: return Result.FAILED
+        val out = try {
+            open()
+        } catch (_: Exception) {
+            null
+        }
+        return if (commitDirect(stage, out, readBack)) Result.OK else Result.FAILED
+    }
+
+    /** 開 App 時：上次直接寫到一半被砍掉留下的暫存檔（超過 1 小時的）清掉 */
+    fun cleanupDirectStage(stageDir: File, now: Long = System.currentTimeMillis()) {
+        stageDir.listFiles()?.forEach { if (now - it.lastModified() > 60 * 60 * 1000L) it.delete() }
     }
 
     // ---------------------------------------------------------------- 記憶卡（SAF）

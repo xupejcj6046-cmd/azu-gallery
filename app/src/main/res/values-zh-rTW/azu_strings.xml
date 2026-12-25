@@ -375,4 +375,7 @@
     <string name="azu_share_private_setting">分享時也去掉相機序號、擁有者名字（JPG、PNG、WebP）</string>
     <string name="azu_edit_output_missing">對方 App 沒有指定裁切結果要存哪裡，這次不裁（原圖沒動）</string>
     <string name="azu_edit_keep_date_failed">沒辦法保留照片原本的拍攝日期，所以沒有蓋掉原檔</string>
+    <string name="azu_restore_partial">有 %1$d 個沒放回去，還在回收桶裡</string>
+    <string name="azu_empty_bin_partial">有 %1$d 個刪不掉，還留在回收桶裡</string>
+    <string name="azu_bin_keep_old_failed">回收桶裡有同名的舊檔，沒辦法先改名留著，所以有 %1$d 個沒丟進去</string>
 </resources>

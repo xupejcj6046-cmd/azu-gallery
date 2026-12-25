@@ -377,4 +377,7 @@
     <string name="azu_share_private_setting">Also remove camera serial number and owner name when sharing (JPG, PNG, WebP)</string>
     <string name="azu_edit_output_missing">The other app didn\'t say where to save the cropped picture, so nothing was cropped (the original is untouched)</string>
     <string name="azu_edit_keep_date_failed">Couldn\'t keep the photo\'s original date, so the original file was not overwritten</string>
+    <string name="azu_restore_partial">%1$d item(s) could not be put back and are still in the recycle bin</string>
+    <string name="azu_empty_bin_partial">%1$d item(s) could not be deleted and are still in the recycle bin</string>
+    <string name="azu_bin_keep_old_failed">An older copy with the same name is in the recycle bin and could not be kept aside, so %1$d item(s) were not moved</string>
 </resources>

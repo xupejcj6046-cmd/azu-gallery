@@ -85,7 +85,8 @@ import org.fossify.gallery.extensions.mediaDB
 import org.fossify.gallery.extensions.movePathsInRecycleBin
 import org.fossify.gallery.extensions.openPath
 import org.fossify.gallery.extensions.openRecycleBin
-import org.fossify.gallery.extensions.restoreRecycleBinPaths
+import org.fossify.gallery.extensions.azuForgetAppDatesOfGone
+import org.fossify.gallery.extensions.azuRestoreRecycleBinPaths
 import org.fossify.gallery.extensions.showRecycleBinEmptyingDialog
 import org.fossify.gallery.extensions.showRestoreConfirmationDialog
 import org.fossify.gallery.extensions.tryDeleteFileDirItem
@@ -660,9 +661,14 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
     private fun restoreAllFiles() {
         val paths = mMedia.filter { it is Medium }.map { (it as Medium).path } as ArrayList<String>
         showRestoreConfirmationDialog(paths.size) {
-            restoreRecycleBinPaths(paths) {
-                ensureBackgroundThread {
-                    directoryDB.deleteDirPath(RECYCLE_BIN)
+            // azu27 審查（Codex 第 21 項）：有沒放回去的，回收桶資料夾不能拿掉（不然主畫面看不到回收桶、剩下的救不回來）
+            azuRestoreRecycleBinPaths(paths) { failed ->
+                if (failed > 0) {
+                    toast(getString(R.string.azu_restore_partial, failed))
+                } else {
+                    ensureBackgroundThread {
+                        directoryDB.deleteDirPath(RECYCLE_BIN)
+                    }
                 }
                 finish()
             }
@@ -1311,6 +1317,8 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
 
     private fun deleteFilteredFiles(filtered: ArrayList<FileDirItem>, onDeleted: (() -> Unit)? = null) {
         deleteFiles(filtered) {
+            // azu27 審查（Claude 第 2 項）：丟進回收桶的照片，原檔確定刪掉了才清 App 日期表那筆（刪除失敗、按取消的不清）
+            ensureBackgroundThread { azuForgetAppDatesOfGone(filtered.map { item -> item.path }) }
             if (!it) {
                 toast(org.fossify.commons.R.string.unknown_error_occurred)
                 return@deleteFiles

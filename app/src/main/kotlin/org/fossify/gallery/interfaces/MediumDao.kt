@@ -60,4 +60,8 @@ interface MediumDao {
     // Azu 相簿（12/25）：丟進回收桶後檢查那一筆在不在（資料夾沒打開過就沒有，要補建，見 AzuTrashAdopt）
     @Query("SELECT COUNT(*) FROM media WHERE full_path = :path COLLATE NOCASE")
     fun azuCountPath(path: String): Int
+
+    // Azu 相簿（azu27 審查 Codex 第 10 項）：自動清理刪檔前重新核對這個回收桶路徑現在那一筆的刪除時間（沒有那一筆回傳 null）
+    @Query("SELECT deleted_ts FROM media WHERE full_path = :path COLLATE NOCASE LIMIT 1")
+    fun azuDeletedTsOf(path: String): Long?
 }

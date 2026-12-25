@@ -101,33 +101,47 @@ object AzuTrashAdopt {
         }
     }
 
-    /** 把回收桶裡有檔、資料庫沒紀錄的補建起來（背景執行緒）；回傳補了幾筆 */
+    /**
+     * 把回收桶裡有檔、資料庫沒紀錄的補建起來（背景執行緒）；回傳補了幾筆。
+     * azu27 審查（Claude 第 5 項）：在回收桶的鎖裡做（[AzuTrashLock]），不會碰到丟到一半的半份檔、還原到一半的那張。
+     */
     fun adopt(context: Context, now: Long = System.currentTimeMillis()): Int = try {
-        val bin = File(context.recycleBinPath)
-        val rowPaths = context.mediaDB.getDeletedMedia().map { it.path }
-        val lost = missing(trashFiles(bin, roots(rowPaths)), bin, rowPaths)
-        if (lost.isNotEmpty()) {
-            val saved = AzuTrashTaken
-            context.mediaDB.insertAll(lost.mapNotNull { f ->
-                val original = originalPathOf(f.invariantSeparatorsPath, bin.invariantSeparatorsPath) ?: return@mapNotNull null
-                rowFor(f, original, now, saved.peek(context, f.path)?.let { (it.store as? org.fossify.commons.helpers.AzuTakenKeep.Taken.Value)?.millis ?: it.app })
-            })
+        AzuTrashLock.withLock {
+            val bin = File(context.recycleBinPath)
+            val rowPaths = context.mediaDB.getDeletedMedia().map { it.path }
+            val lost = missing(trashFiles(bin, roots(rowPaths)), bin, rowPaths)
+            if (lost.isNotEmpty()) {
+                val saved = AzuTrashTaken
+                context.mediaDB.insertAll(lost.mapNotNull { f ->
+                    val original = originalPathOf(f.invariantSeparatorsPath, bin.invariantSeparatorsPath) ?: return@mapNotNull null
+                    rowFor(f, original, now, saved.peek(context, f.path)?.let { (it.store as? org.fossify.commons.helpers.AzuTakenKeep.Taken.Value)?.millis ?: it.app })
+                })
+            }
+            lost.size
         }
-        lost.size
     } catch (e: Exception) {
         0
     }
 
     /**
      * 清空回收桶：只刪回收桶根（原本 Fossify 整個 filesDir 刪掉，連「復原成原始照片」的原圖備份、
-     * 安全寫入的紀錄都一起刪了）。回傳有沒有全部刪乾淨。
+     * 安全寫入的紀錄都一起刪了）。
+     * azu27 審查（Codex 第 11 項）：逐檔刪、逐檔確認，回傳刪不掉的檔（空的就是全部刪乾淨了）；
+     * 呼叫的地方只清掉真的刪掉的那些的紀錄。[delete] 給單元測試模擬刪不掉。
      */
-    fun emptyBin(bin: File, roots: Set<String>): Boolean {
-        var ok = true
+    fun emptyBin(bin: File, roots: Set<String>, delete: (File) -> Boolean = { it.delete() }): List<File> {
+        val left = ArrayList<File>()
         roots.forEach { r ->
             val dir = File(bin, r)
-            if (dir.exists() && !dir.deleteRecursively()) ok = false
+            if (!dir.exists()) return@forEach
+            dir.walkBottomUp().forEach { f ->
+                if (f.isDirectory) {
+                    f.delete() // 裡面還有刪不掉的檔就留著
+                } else if (!delete(f) && f.exists()) {
+                    left.add(f)
+                }
+            }
         }
-        return ok
+        return left
     }
 }

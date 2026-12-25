@@ -308,6 +308,8 @@ class SearchActivity : SimpleActivity(), MediaOperationsListener {
 
     private fun deleteFilteredFiles(filtered: ArrayList<FileDirItem>) {
         deleteFiles(filtered) {
+            // azu27 審查（Claude 第 2 項）：丟進回收桶的照片，原檔確定刪掉了才清 App 日期表那筆（刪除失敗、按取消的不清）
+            ensureBackgroundThread { azuForgetAppDatesOfGone(filtered.map { item -> item.path }) }
             if (!it) {
                 toast(org.fossify.commons.R.string.unknown_error_occurred)
                 return@deleteFiles

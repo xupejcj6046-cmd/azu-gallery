@@ -87,7 +87,7 @@ class AzuTrashAdoptTest {
     @Test
     fun emptyingTheBinKeepsTheAppsOwnFiles() {
         val bin = bin()
-        assertTrue(AzuTrashAdopt.emptyBin(bin, AzuTrashAdopt.roots(emptyList())))
+        assertTrue("全部刪乾淨：沒有刪不掉的", AzuTrashAdopt.emptyBin(bin, AzuTrashAdopt.roots(emptyList())).isEmpty())
         assertFalse(File(bin, "storage").exists())
         // 「復原成原始照片」的原圖備份、安全寫入的紀錄都還在
         assertTrue(File(bin, "azu_originals/c3ecd347.jpg").isFile)
@@ -107,8 +107,9 @@ class AzuTrashAdoptTest {
         // 丟進回收桶兩個分支（OTG、一般）都補建
         val move = act.substringAfter("fun BaseSimpleActivity.movePathsInRecycleBin(").substringBefore("\n}\n")
         assertEquals(2, Regex("""azuEnsureTrashRow\(""").findAll(move).count())
-        // 清空不再整個 filesDir 刪掉
-        val empty = act.substringAfter("fun BaseSimpleActivity.emptyTheRecycleBin(").substringBefore("\n}\n")
+        // 清空不再整個 filesDir 刪掉（實際做事的是 azuEmptyTheRecycleBin，emptyTheRecycleBin 只是轉過去）
+        assertTrue(act.substringAfter("fun BaseSimpleActivity.emptyTheRecycleBin(").substringBefore("\n}\n").contains("azuEmptyTheRecycleBin"))
+        val empty = act.substringAfter("private fun BaseSimpleActivity.azuEmptyTheRecycleBin(").substringBefore("\n}\n")
         assertFalse(empty.contains("recycleBin.deleteRecursively()"))
         assertTrue(empty.contains("AzuTrashAdopt.emptyBin("))
     }

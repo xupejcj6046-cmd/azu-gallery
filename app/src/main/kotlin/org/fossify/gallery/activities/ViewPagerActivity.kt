@@ -117,6 +117,7 @@ import org.fossify.gallery.extensions.isDownloadsFolder
 import org.fossify.gallery.extensions.launchResizeImageDialog
 import org.fossify.gallery.extensions.launchSettings
 import org.fossify.gallery.extensions.mediaDB
+import org.fossify.gallery.extensions.azuForgetAppDatesOfGone
 import org.fossify.gallery.extensions.movePathsInRecycleBin
 import org.fossify.gallery.extensions.openEditor
 import org.fossify.gallery.extensions.openPath
@@ -517,15 +518,36 @@ class ViewPagerActivity : BaseViewerActivity(), ViewPager.OnPageChangeListener, 
     }
 
     private fun azuRevertBySaf(path: String, backup: File, revertTime: Long, takenOp: Long) {
+        ensureBackgroundThread {
+            // azu27 審查（Codex 第 4 項同類）：直接寫會先清空目前的照片，所以打開之前先確認留著的原圖是完整、解得開的；
+            // 抄完對長度，對不上就不刪原圖備份（還能再復原一次）
+            val expected = backup.length()
+            if (!backup.isFile || expected <= 0L || !org.fossify.gallery.azu.AzuSafeWrite.decodes(backup)) {
+                org.fossify.commons.helpers.AzuTakenKeep.forget(listOf(path))
+                toast(R.string.image_editing_failed)
+                return@ensureBackgroundThread
+            }
+            runOnUiThread { azuRevertBySafWrite(path, backup, expected, revertTime, takenOp) }
+        }
+    }
+
+    private fun azuRevertBySafWrite(path: String, backup: File, expected: Long, revertTime: Long, takenOp: Long) {
         run {
             getFileOutputStream(FileDirItem(path, path.getFilenameFromPath()), true) { out ->
                 if (out == null) {
+                    org.fossify.commons.helpers.AzuTakenKeep.forget(listOf(path))
                     toast(R.string.image_editing_failed)
                     return@getFileOutputStream
                 }
                 ensureBackgroundThread {
                     try {
-                        out.use { o -> backup.inputStream().use { it.copyTo(o) } }
+                        out.use { o -> backup.inputStream().use { it.copyTo(o) }; o.flush() }
+                        val got = File(path).takeIf { it.isFile }?.length()
+                        if (got != null && got != expected) {
+                            org.fossify.commons.helpers.AzuTakenKeep.forget(listOf(path))
+                            toast(R.string.image_editing_failed)
+                            return@ensureBackgroundThread
+                        }
                         org.fossify.commons.helpers.AzuTakenKeep.commit(path, takenOp)
                         if (revertTime > 0L) File(path).setLastModified(revertTime)
                         // 直接寫回的也要換縮圖鍵（走 AzuSafeWrite 的已經換過），不然看到的還是編輯後的舊快取
@@ -541,6 +563,7 @@ class ViewPagerActivity : BaseViewerActivity(), ViewPager.OnPageChangeListener, 
                             }
                         }
                     } catch (e: Exception) {
+                        org.fossify.commons.helpers.AzuTakenKeep.forget(listOf(path))
                         showErrorToast(e)
                     }
                 }
@@ -1457,8 +1480,15 @@ class ViewPagerActivity : BaseViewerActivity(), ViewPager.OnPageChangeListener, 
 
                 movePathsInRecycleBin(arrayListOf(path)) {
                     if (it) {
-                        tryDeleteFileDirItem(fileDirItem, false, false) {
+                        tryDeleteFileDirItem(fileDirItem, false, false) { deleted ->
                             mIgnoredPaths.remove(fileDirItem.path)
+                            // azu27 審查（Claude 第 2 項）：原檔確定刪掉了才清 App 日期表那筆（刪除失敗、按取消的不清）
+                            ensureBackgroundThread { azuForgetAppDatesOfGone(listOf(fileDirItem.path)) }
+                            if (!deleted) {
+                                // azu27 審查（Codex 第 21 項）：沒刪掉（系統刪除確認按取消…）不能當成刪掉了：照片放回畫面、不提供「復原」
+                                runOnUiThread { refreshViewPager() }
+                                return@tryDeleteFileDirItem
+                            }
                             if (media.isEmpty()) {
                                 deleteDirectoryIfEmpty()
                                 finish()

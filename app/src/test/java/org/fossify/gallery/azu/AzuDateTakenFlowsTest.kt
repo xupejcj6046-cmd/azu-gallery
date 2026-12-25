@@ -81,17 +81,24 @@ class AzuDateTakenFlowsTest {
         assertTrue(trash.indexOf("AzuTakenKeep.queryRows(") in 0 until trash.indexOf("for (source in paths)"))
         assertTrue(trash.contains("it == org.fossify.commons.helpers.AzuTakenKeep.Taken.Null"))
         assertEquals(3, Regex("""AzuTrashTaken\.saveAll\(""").findAll(trash).count())
-        assertEquals(2, Regex("""forgetAppEntry\(source\)""").findAll(trash).count())
-        val restore = act.substringAfter("fun BaseSimpleActivity.restoreRecycleBinPaths(").substringBefore("\nfun ")
+        // azu27 審查（Claude 第 2 項）：App 日期表原路徑那筆不在丟入時刪（原檔還沒刪），原檔確定刪掉才清（見 AzuTrashSafetyTest）
+        assertFalse(trash.contains("dateTakensDB.deletePath"))
+        // 還原的本體在 azuRestoreRecycleBinPaths（restoreRecycleBinPaths 只是轉過去、沒放回去的跳提示）
+        assertTrue(act.substringAfter("fun BaseSimpleActivity.restoreRecycleBinPaths(").substringBefore("\nfun ").contains("azuRestoreRecycleBinPaths(paths)"))
+        val restore = act.substringAfter("fun BaseSimpleActivity.azuRestoreRecycleBinPaths(").substringBefore("\nfun ")
         assertFalse(restore.contains("AzuTrashTaken.take("))
         // 先讀不刪；長度一樣才登記到實際放回的路徑；掃描完讀回確認才刪
         val peek = restore.indexOf("AzuTrashTaken.peek(this, source)")
         assertTrue(peek in 0 until restore.indexOf("rescanPaths(newPaths)"))
-        assertTrue(restore.contains("if (azuComplete && azuSaved != null)"))
+        // 沒放完整的先離開（不登記、不改資料庫），放完整的才登記
+        val incomplete = restore.indexOf("if (!azuComplete) {")
+        assertTrue(incomplete in 0 until restore.indexOf("if (azuSaved != null) {"))
+        assertTrue(restore.substring(incomplete).substringBefore("}").contains("return@withLock null"))
+        assertTrue(incomplete in 0 until restore.indexOf("mediaDB.updateDeleted("))
         assertTrue(restore.contains("AzuTakenKeep.keepCommitted(destination, it)"))
         val after = restore.substringAfter("rescanPaths(newPaths) {")
         assertTrue(after.indexOf("AzuTakenKeep.settled(this, destination, store)") in 0 until after.indexOf("AzuTrashTaken.remove(this, trashPath)"))
-        assertTrue(act.substringAfter("fun BaseSimpleActivity.emptyTheRecycleBin(").substringBefore("\nfun ").contains("AzuTrashTaken.clear("))
+        assertTrue(act.substringAfter("private fun BaseSimpleActivity.azuEmptyTheRecycleBin(").substringBefore("\nfun ").contains("AzuTrashTaken.clear("))
         assertTrue(act.substringAfter("private fun BaseSimpleActivity.azuKeepOlderRecycleBinCopy(").substringBefore("\nfun ").contains("AzuTrashTaken.move("))
     }
 

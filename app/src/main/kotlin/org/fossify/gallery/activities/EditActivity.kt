@@ -548,7 +548,8 @@ class EditActivity : BaseCropActivity() {
         } catch (e: Exception) {
             false
         }
-        if (!ok || tmp.length() <= 0L) {
+        // azu27 審查（Codex 第 4 項）：拿去蓋目標檔之前也要確認壓出來的圖解得開
+        if (!ok || tmp.length() <= 0L || !AzuSafeWrite.decodes(tmp)) {
             tmp.delete()
             toast(R.string.image_editing_failed)
             return null
@@ -1426,14 +1427,8 @@ class EditActivity : BaseCropActivity() {
 
     /** 把已經壓好、抄好 EXIF 的暫存檔整份寫進目標（直接寫，換不上暫存檔時用） */
     private fun saveEncodedToFile(file: File, encoded: File, out: OutputStream) {
-        val ok = try {
-            out.use { o -> encoded.inputStream().use { it.copyTo(o) } }
-            true
-        } catch (e: Exception) {
-            false
-        } finally {
-            encoded.delete()
-        }
+        // 抄完對長度（讀不到檔案大小的位置不比）；不管成功與否都刪掉暫存檔
+        val ok = AzuSafeWrite.commitDirect(encoded, out) { file.takeIf { it.isFile }?.length() }
         if (!ok) {
             toast(R.string.image_editing_failed)
             return

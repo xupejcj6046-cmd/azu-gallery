@@ -6,7 +6,7 @@ import org.fossify.commons.activities.BaseSimpleActivity
 import org.fossify.commons.extensions.recycleBinPath
 import org.fossify.commons.extensions.toast
 import org.fossify.gallery.R
-import org.fossify.gallery.extensions.restoreRecycleBinPaths
+import org.fossify.gallery.extensions.azuRestoreRecycleBinPaths
 
 /**
  * 丟進回收桶之後，畫面下方出現幾秒「已移到回收桶　復原」，按了就把剛丟的那一批還原（點子 12/25 B3）。
@@ -26,10 +26,12 @@ object AzuUndoBin {
         try {
             Snackbar.make(anchor, activity.getString(R.string.azu_moved_to_bin, binPaths.size), SHOW_MS)
                 .setAction(R.string.azu_undo_delete) {
-                    activity.restoreRecycleBinPaths(binPaths) {
+                    // azu27 審查（Codex 第 21 項）：有沒放回去的不能說「已放回原處」
+                    activity.azuRestoreRecycleBinPaths(binPaths) { failed ->
                         activity.runOnUiThread {
                             if (activity.isDestroyed) return@runOnUiThread
-                            activity.toast(R.string.azu_undo_delete_done)
+                            if (failed == 0) activity.toast(R.string.azu_undo_delete_done)
+                            else activity.toast(activity.getString(R.string.azu_restore_partial, failed))
                             onRestored()
                         }
                     }

@@ -25,7 +25,9 @@ object AzuTempFiles {
             try {
                 File(cache, "azu_edit_chain").deleteRecursively()
                 val now = System.currentTimeMillis()
-                for (name in listOf(TEMP_FOLDER_NAME, "azu_share", "azu_motion", "azu_upload")) {
+                // 只能直接寫目標檔時先寫好的暫存檔（見 AzuSafeWrite.stageDirect）：正常抄完就刪，被砍掉才會留下
+                AzuSafeWrite.cleanupDirectStage(File(cache, AzuSafeWrite.DIRECT_STAGE_DIR), now)
+                for (name in listOf(TEMP_FOLDER_NAME, "azu_share", "azu_motion", "azu_upload", "azu_encode")) {
                     File(cache, name).listFiles()?.forEach { entry ->
                         if (now - entry.lastModified() > DAY_MS) entry.deleteRecursively()
                     }

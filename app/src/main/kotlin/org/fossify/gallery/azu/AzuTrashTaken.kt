@@ -104,6 +104,14 @@ object AzuTrashTaken {
         }
     }
 
+    /** 回收桶裡已經沒有那份檔的記錄清掉（清空回收桶有刪不掉的時候，只清刪掉的那些） */
+    fun removeMissing(context: Context) {
+        try {
+            trimMissing(context)
+        } catch (ignored: Exception) {
+        }
+    }
+
     private fun trimMissing(context: Context) {
         val p = prefs(context)
         val gone = p.all.keys.filter { !File(it).exists() }

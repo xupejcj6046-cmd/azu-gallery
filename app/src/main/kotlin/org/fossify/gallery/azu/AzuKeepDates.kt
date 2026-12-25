@@ -88,6 +88,52 @@ object AzuKeepDates {
     }
 
     /**
+     * azu27 審查（Codex 第 5 項）：讀原圖 EXIF 的結果，分清楚「讀到了」和「讀的時候出錯」。
+     * 出錯不能當成「本來就沒有 EXIF」（不然存回去拍攝日期就不見了），呼叫的地方要停手、原檔不動。
+     */
+    sealed class ExifRead {
+        class Ok(val exif: ExifInterface) : ExifRead()
+        object Failed : ExifRead()
+    }
+
+    /** 先用檔案路徑讀，讀不到（記憶卡這類要走 SAF 的）再用文件網址讀；都讀不到回傳 [ExifRead.Failed] */
+    fun readExif(context: Context, path: String): ExifRead = readExif(path) {
+        context.contentResolver.openInputStream(documentUri(context, path) ?: Uri.fromFile(File(path)))
+    }
+
+    /** [readExif] 的本體：[fallback] 是路徑讀不到時改開的輸入（單元測試直接給） */
+    internal fun readExif(path: String, fallback: () -> java.io.InputStream?): ExifRead {
+        try {
+            return ExifRead.Ok(ExifInterface(path))
+        } catch (ignored: Exception) {
+        }
+        try {
+            fallback()?.use { return ExifRead.Ok(ExifInterface(it)) }
+        } catch (ignored: Exception) {
+        }
+        return ExifRead.Failed
+    }
+
+    /** 這個檔現在的 EXIF 日期欄位（拍攝日期、時區、次秒）；讀不到丟例外 */
+    fun datesOf(path: String): Map<String, String?> = ExifInterface(path).let { e -> DATE_TAGS.associateWith { e.getAttribute(it) } }
+
+    /** 改完方向標記（整份 EXIF 重寫）之後，日期欄位還跟 [before] 一樣嗎；讀不到算不一樣 */
+    fun datesKept(before: Map<String, String?>, path: String): Boolean = try {
+        val now = ExifInterface(path)
+        before.all { (tag, value) -> value == null || value == now.getAttribute(tag) }
+    } catch (e: Exception) {
+        false
+    }
+
+    /** 在 [path]（暫存檔）上改方向標記（[rotate] 回傳 false 當失敗），改完確認拍攝日期沒被動到（Codex 第 5 項：旋轉也要驗證日期） */
+    fun rotateKeepingDates(path: String, rotate: (String) -> Boolean): Boolean = try {
+        val before = datesOf(path)
+        rotate(path) && datesKept(before, path)
+    } catch (e: Exception) {
+        false
+    }
+
+    /**
      * 把 path 的修改時間改回 time。檔案本身改不了（走 SAF 的資料夾）就把媒體庫的日期改回去，回傳 false：
      * 呼叫的地方在重新掃描之後要再呼叫一次 [afterRescan]，不然掃描會把媒體庫的日期又蓋成今天。
      */

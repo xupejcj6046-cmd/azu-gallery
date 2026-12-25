@@ -110,6 +110,7 @@ import org.fossify.gallery.extensions.launchAbout
 import org.fossify.gallery.extensions.launchCamera
 import org.fossify.gallery.extensions.launchSettings
 import org.fossify.gallery.extensions.mediaDB
+import org.fossify.gallery.extensions.azuForgetAppDatesOfGone
 import org.fossify.gallery.extensions.movePathsInRecycleBin
 import org.fossify.gallery.extensions.movePinnedDirectoriesToFront
 import org.fossify.gallery.extensions.openRecycleBin
@@ -925,6 +926,8 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
             runOnUiThread {
                 refreshItems()
             }
+            // azu27 審查（Claude 第 2 項）：丟進回收桶的照片，原檔確定刪掉了才清 App 日期表那筆（刪除失敗、按取消的不清）
+            ensureBackgroundThread { azuForgetAppDatesOfGone(fileDirItems.map { item -> item.path }) }
 
             ensureBackgroundThread {
                 folders.filter { !getDoesFilePathExist(it.absolutePath, OTGPath) }.forEach {
@@ -1850,12 +1853,19 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
                         // Azu 相簿：保留天數可以在設定裡改（原本固定 30 天）；0 = 不自動清除
                         val keepDays = org.fossify.gallery.azu.AzuPrefs.binDays(applicationContext)
                         if (keepDays == 0) return@ensureBackgroundThread
-                        val filesToDelete = mediaDB.getOldRecycleBinItems(
-                            System.currentTimeMillis() - keepDays * DAY_SECONDS * 1000L
-                        )
-                        filesToDelete.forEach {
-                            if (File(it.path.replaceFirst(RECYCLE_BIN, recycleBinPath)).delete()) {
-                                mediaDB.deleteMediumPath(it.path)
+                        val threshold = System.currentTimeMillis() - keepDays * DAY_SECONDS * 1000L
+                        val filesToDelete = mediaDB.getOldRecycleBinItems(threshold)
+                        // azu27 審查（Codex 第 10 項）：清單查出來之後，同一個路徑可能已經換成剛丟進來的同名新照片（舊的改名成「名稱(1)」）。
+                        // 每一張在回收桶的鎖裡重新核對「現在」那一筆的刪除時間，還是清單上那個、而且過期了才刪
+                        filesToDelete.forEach { listed ->
+                            org.fossify.gallery.azu.AzuTrashLock.withLock {
+                                val current = mediaDB.azuDeletedTsOf(listed.path)
+                                if (!org.fossify.gallery.azu.AzuTrashLock.stillExpired(current, listed.deletedTS, threshold)) return@withLock
+                                val file = File(listed.path.replaceFirst(RECYCLE_BIN, recycleBinPath))
+                                if (file.delete() || !file.exists()) {
+                                    mediaDB.deleteMediumPath(listed.path)
+                                    org.fossify.gallery.azu.AzuTrashTaken.remove(applicationContext, file.path)
+                                }
                             }
                         }
                     } catch (e: Exception) {
