@@ -30,4 +30,6 @@
     <string name="azu_rename_unknown_codes">不認得的代號：%1$s（會照原樣變成檔名的一部分）</string>
     <!-- azu27 審查（Codex 第 7 項）：Android 8～10 查不到原本的拍攝日期時不動那些照片 -->
     <string name="azu_taken_unknown_skipped">有 %1$d 個讀不到原本的拍攝日期，先不動，照片留在原處</string>
+    <!-- azu27 審查（Codex 第 12 項）：搬移時原檔沒刪掉（系統刪除確認按取消等），只算複製 -->
+    <string name="azu_move_kept_sources">有 %1$d 個已複製過去，但原檔沒有刪掉，兩邊都留著</string>
 </resources>

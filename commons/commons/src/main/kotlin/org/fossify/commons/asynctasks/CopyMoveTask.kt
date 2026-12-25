@@ -22,7 +22,7 @@ import java.io.File
 import java.io.IOException
 import org.fossify.commons.helpers.AzuTakenKeep
 import org.fossify.commons.helpers.AzuTransfer
-import java.lang.ref.WeakReference
+import org.fossify.commons.helpers.ensureBackgroundThread
 
 class CopyMoveTask(
     val activity: BaseSimpleActivity, val copyOnly: Boolean, val copyMediaOnly: Boolean, val conflictResolutions: LinkedHashMap<String, Int>,
@@ -31,7 +31,9 @@ class CopyMoveTask(
     private val INITIAL_PROGRESS_DELAY = 3000L
     private val PROGRESS_RECHECK_INTERVAL = 500L
 
-    private var mListener: WeakReference<CopyMoveListener>? = null
+    // azu27 審查（Codex 第 13 項）：每次操作有自己的 listener（只有這個工作拿著），不能用弱參照，不然會被回收、回呼就不見了。
+    // activity 本來就是強參照，不會多佔記憶體
+    private val mListener: CopyMoveListener = listener
     private var transferFailed = false
     private var mTransferredFiles = ArrayList<FileDirItem>()
     // Azu 相簿（12/25）：真的搬過去的「來源 → 實際目的路徑」（保留兩者改過名的是新名字），完成時交給呼叫的地方
@@ -52,7 +54,6 @@ class CopyMoveTask(
     private var mProgressHandler = Handler()
 
     init {
-        mListener = WeakReference(listener)
         mNotificationBuilder = NotificationCompat.Builder(activity)
     }
 
@@ -116,17 +117,31 @@ class CopyMoveTask(
             return
         }
 
-        deleteProtectedFiles()
         mProgressHandler.removeCallbacksAndMessages(null)
         activity.notificationManager.cancel(mNotifId)
-        val listener = mListener?.get() ?: return
+        // azu27 審查（Codex 第 12 項）：Android 11 以上受保護的原檔要等系統刪除確認的結果，再決定哪些算搬走
+        deleteProtectedFiles { report(success) }
+    }
 
-        if (success) {
-            listener.copySucceededWithResults(
-                copyOnly, !transferFailed && mTransferredFiles.size >= mFileCountToCopy, mDestinationPath, mTransferredFiles.size == 1, mResults.toList()
-            )
-        } else {
-            listener.copyFailed()
+    /**
+     * azu27 審查（Codex 第 12 項）：搬移完逐一確認原檔真的不在了才算搬走；原檔還在的（系統刪除確認按取消、刪除失敗）
+     * 放進 keptSources，呼叫的地方當複製處理（收藏、標籤、日期留在原檔）。
+     * 中途出錯的：已經搬好的照樣交回去（不然那些照片的收藏、標籤、日期不會跟過去）。
+     */
+    private fun report(success: Boolean) {
+        val results = mResults.toList()
+        val copiedAll = success && !transferFailed && mTransferredFiles.size >= mFileCountToCopy
+        val oneFile = mTransferredFiles.size == 1
+        ensureBackgroundThread {
+            val kept = keptSourcesOf(copyOnly, results) { activity.getDoesFilePathExist(it) }
+            activity.runOnUiThread {
+                if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
+                if (success || results.isNotEmpty()) {
+                    mListener.copySucceededWithResults(copyOnly, copiedAll, mDestinationPath, oneFile, results, kept)
+                } else {
+                    mListener.copyFailed()
+                }
+            }
         }
     }
 
@@ -325,22 +340,40 @@ class CopyMoveTask(
             mFileDirItemsToDelete.add(source)
         } else {
             activity.deleteFileBg(source, isDeletingMultipleFiles = false)
-            activity.deleteFromMediaStore(source.path)
+            // azu27 審查（Codex 第 12 項）：原檔真的刪掉了才清媒體庫紀錄（刪失敗的原檔要留在相簿裡）
+            if (!activity.getDoesFilePathExist(source.path)) activity.deleteFromMediaStore(source.path)
         }
     }
 
     // if we delete multiple files from Downloads folder on Android 11 or 12 without being a Media Management app, show the confirmation dialog just once
-    private fun deleteProtectedFiles() {
-        if (mFileDirItemsToDelete.isNotEmpty()) {
-            val fileUris = activity.getFileUrisFromFileDirItems(mFileDirItemsToDelete)
-            activity.deleteSDK30Uris(fileUris) { success ->
-                if (success) {
-                    mFileDirItemsToDelete.forEach {
-                        activity.deleteFromMediaStore(it.path)
+    // azu27 審查（Codex 第 12、18 項）：網址在背景查（原本在主執行緒）；等系統確認的結果才往下走（[done]），
+    // 只清真的刪掉的媒體庫紀錄。按取消、跳不出確認框也會往下走（deleteSDK30Uris 例外時回傳 false）
+    private fun deleteProtectedFiles(done: () -> Unit) {
+        if (mFileDirItemsToDelete.isEmpty()) {
+            done()
+            return
+        }
+        val items = ArrayList(mFileDirItemsToDelete)
+        ensureBackgroundThread {
+            val fileUris = activity.getFileUrisFromFileDirItems(items)
+            activity.runOnUiThread {
+                if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
+                activity.deleteSDK30Uris(fileUris) { _ ->
+                    ensureBackgroundThread {
+                        items.forEach {
+                            if (!activity.getDoesFilePathExist(it.path)) activity.deleteFromMediaStore(it.path)
+                        }
+                        activity.runOnUiThread { done() }
                     }
                 }
             }
         }
+    }
+
+    companion object {
+        /** azu27 審查（Codex 第 12 項）：搬移結果裡原檔還在的來源（複製不算）；[exists] 在背景執行 */
+        fun keptSourcesOf(copyOnly: Boolean, results: List<kotlin.Pair<String, String>>, exists: (String) -> Boolean): Set<String> =
+            if (copyOnly) emptySet() else results.map { it.first }.filter(exists).toSet()
     }
 
     private fun copyOldLastModified(sourcePath: String, destinationPath: String) {

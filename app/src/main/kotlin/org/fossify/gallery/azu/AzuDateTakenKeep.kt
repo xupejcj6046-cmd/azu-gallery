@@ -209,6 +209,13 @@ object AzuDateTakenKeep {
         }
     }
 
+    /**
+     * azu27 審查（Codex 第 12 項）：搬移結果分成「真的搬走」和「原檔還在、只算複製」兩份
+     * （[keptSources] 是 CopyMoveTask 最後確認原檔還在的來源；複製時是空的）
+     */
+    fun splitKept(results: List<Pair<String, String>>, keptSources: Set<String>): Pair<List<Pair<String, String>>, List<Pair<String, String>>> =
+        if (keptSources.isEmpty()) results to emptyList() else results.partition { it.first !in keptSources }
+
     /** 用網址查（azu27 審查 Codex 第 7 項：失敗先重試，還是失敗才算查詢失敗） */
     private fun queryUri(context: Context, uri: Uri): Taken =
         AzuTakenKeep.retry(AzuTakenKeep.QUERY_TRIES) {

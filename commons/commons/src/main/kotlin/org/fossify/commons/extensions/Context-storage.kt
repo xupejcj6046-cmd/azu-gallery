@@ -964,23 +964,63 @@ private val physicalPaths = arrayListOf(
 // Convert paths like /storage/emulated/0/Pictures/Screenshots/first.jpg to content://media/external/images/media/131799
 // so that we can refer to the file in the MediaStore.
 // If we found no mediastore uri for a given file, do not return its path either to avoid some mismatching
+// azu27 審查（Codex 第 18 項）：原本每次都把整個媒體庫（可能十萬筆）的路徑和 _ID 查出來，再拿選到的每一張逐筆比（n × m）。
+// 改成先只查選到的路徑（每批 500 個，路徑欄位有索引）；只有大小寫不同、查不到的，才照舊掃一次整個媒體庫，用小寫對照表比（n + m）
 fun Context.getUrisPathsFromFileDirItems(fileDirItems: List<FileDirItem>): Pair<ArrayList<String>, ArrayList<Uri>> {
     val fileUris = ArrayList<Uri>()
     val successfulFilePaths = ArrayList<String>()
-    val allIds = getMediaStoreIds(this)
     val filePaths = fileDirItems.map { it.path }
+    val exact = queryMediaStoreIds(this, filePaths)
+    val missing = filePaths.filter { !exact.containsKey(it) }
+    val ignoringCase = if (missing.isEmpty()) emptyMap() else matchMediaStoreIdsIgnoringCase(getMediaStoreIds(this), missing)
     filePaths.forEach { path ->
-        for ((filePath, mediaStoreId) in allIds) {
-            if (filePath.lowercase() == path.lowercase()) {
-                val baseUri = getFileUri(filePath)
-                val uri = ContentUris.withAppendedId(baseUri, mediaStoreId)
-                fileUris.add(uri)
-                successfulFilePaths.add(path)
-            }
+        val id = exact[path]
+        val matches = if (id != null) listOf(path to id) else ignoringCase[path.lowercase()].orEmpty()
+        for ((filePath, mediaStoreId) in matches) {
+            val baseUri = getFileUri(filePath)
+            val uri = ContentUris.withAppendedId(baseUri, mediaStoreId)
+            fileUris.add(uri)
+            successfulFilePaths.add(path)
         }
     }
 
     return Pair(successfulFilePaths, fileUris)
+}
+
+/** azu27 審查（Codex 第 18 項）：一次查幾個路徑（SQLite 一次最多 999 個參數） */
+internal const val MEDIA_STORE_ID_CHUNK = 500
+
+/** 只查這些路徑的 _ID；查詢失敗的那批當作沒找到（呼叫的地方會再用整個媒體庫比對） */
+internal fun queryMediaStoreIds(context: Context, paths: List<String>): HashMap<String, Long> {
+    val ids = HashMap<String, Long>()
+    val uri = Files.getContentUri("external")
+    val projection = arrayOf(Images.Media.DATA, Images.Media._ID)
+    paths.distinct().chunked(MEDIA_STORE_ID_CHUNK).forEach { chunk ->
+        val selection = "${Images.Media.DATA} IN (${chunk.joinToString(",") { "?" }})"
+        context.queryCursor(uri, projection, selection, chunk.toTypedArray()) { cursor ->
+            try {
+                val id = cursor.getLongValue(Images.Media._ID)
+                val path = cursor.getStringValue(Images.Media.DATA)
+                if (id != 0L && path != null) ids[path] = id
+            } catch (e: Exception) {
+            }
+        }
+    }
+    return ids
+}
+
+/**
+ * 外部儲存不分大小寫，大小寫不同也算同一個檔（原本的比法）：整個媒體庫只走一遍，
+ * 回傳「小寫路徑 → 媒體庫裡的原本路徑和 _ID」（同一個小寫路徑可能有好幾筆，全部都回傳，跟原本一樣）
+ */
+internal fun matchMediaStoreIdsIgnoringCase(all: Map<String, Long>, wanted: List<String>): Map<String, List<Pair<String, Long>>> {
+    val want = wanted.mapTo(HashSet()) { it.lowercase() }
+    val found = HashMap<String, ArrayList<Pair<String, Long>>>()
+    for ((path, id) in all) {
+        val key = path.lowercase()
+        if (key in want) found.getOrPut(key) { ArrayList() }.add(path to id)
+    }
+    return found
 }
 
 fun getMediaStoreIds(context: Context): HashMap<String, Long> {

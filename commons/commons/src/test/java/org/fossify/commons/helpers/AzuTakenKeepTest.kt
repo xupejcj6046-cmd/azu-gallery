@@ -347,7 +347,8 @@ class AzuTakenKeepTest {
         assertTrue(copyFile.indexOf("AzuTakenKeep.keepCommitted(") < copyFile.indexOf("deleteSourceFile(source)"))
         // 交回實際的目的路徑（保留兩者改過名的）
         assertTrue(copyFile.contains("mResults.add(source.path to destination.path)"))
-        assertTrue(task.contains("listener.copySucceededWithResults("))
+        // azu27 審查（Codex 第 12、13 項）：交給這次操作自己的 listener，帶著原檔還在的來源（見 AzuCopyMoveTest）
+        assertTrue(task.contains("mListener.copySucceededWithResults(copyOnly, copiedAll, mDestinationPath, oneFile, results, kept)"))
         // 來源沒有拍攝時間不寫 0（詳見 copiesSplitModifiedFromTakenAndSkipTakenOnAndroid11）
         assertTrue(task.contains("if (AzuTakenKeep.mayWriteTaken() && dateTaken > 0L) {"))
         assertTrue(src("org/fossify/commons/extensions/Activity-sdk30.kt").contains("if (org.fossify.commons.helpers.AzuTakenKeep.mayWriteTaken() && dateTaken > 0L) {"))

@@ -58,7 +58,12 @@ class AzuDateTakenFlowsTest {
         }
         val act = code("extensions/Activity.kt")
         val tryCopy = act.substringAfter("fun BaseSimpleActivity.tryCopyMoveFilesTo(").substringBefore("\nfun ")
-        assertTrue(tryCopy.contains("callback(dest, copyMoveResults, sourceDates)"))
+        // azu27 審查（Codex 第 12、13 項）：這次操作自己的結果；原檔沒刪掉的只算複製（日期抄一份給目的檔），真的搬走的才交給呼叫的地方
+        assertTrue(tryCopy.contains("{ dest, results, keptSources ->"))
+        assertTrue(tryCopy.contains("val (moved, copied) = AzuDateTakenKeep.splitKept(results, keptSources)"))
+        assertTrue(tryCopy.contains("if (copied.isNotEmpty()) AzuDateTakenKeep.afterCopyMove(applicationContext, copied, isCopy = true, sourceDates)"))
+        assertTrue(tryCopy.contains("callback(dest, moved, sourceDates)"))
+        assertFalse(tryCopy.contains("copyMoveResults"))
         // 來源的 App 日期紀錄在背景、動作開始之前讀
         assertTrue(tryCopy.indexOf("ensureBackgroundThread {") in 0 until tryCopy.indexOf("AzuDateTakenKeep.readAppDates("))
         assertTrue(tryCopy.indexOf("AzuDateTakenKeep.readAppDates(") < tryCopy.indexOf("copyMoveFilesTo(fileDirItems"))

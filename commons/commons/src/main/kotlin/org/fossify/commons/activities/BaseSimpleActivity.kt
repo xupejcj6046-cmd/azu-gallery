@@ -138,11 +138,7 @@ import java.io.OutputStream
 import java.util.regex.Pattern
 
 abstract class BaseSimpleActivity : EdgeToEdgeActivity() {
-    var copyMoveCallback: ((destinationPath: String) -> Unit)? = null
-
-    /** Azu 相簿（12/25）：這次複製／搬移真的搬過去的「來源 → 實際目的路徑」，只在 [copyMoveCallback] 執行時有值 */
-    var copyMoveResults: List<kotlin.Pair<String, String>> = emptyList()
-        private set
+    // azu27 審查（Codex 第 13 項）：拿掉 Activity 共用的複製／搬移回呼和結果欄位，改成每次複製／搬移自己的 listener（azuCopyMoveListener）
     var actionOnPermission: ((granted: Boolean) -> Unit)? = null
     var isAskingPermissions = false
     var useDynamicTheme = true
@@ -557,7 +553,10 @@ abstract class BaseSimpleActivity : EdgeToEdgeActivity() {
             val outputStream = contentResolver.openOutputStream(resultData.data!!)
             exportSettingsTo(outputStream, configItemsToExport)
         } else if (requestCode == DELETE_FILE_SDK_30_HANDLER) {
-            funAfterSdk30Action?.invoke(resultCode == RESULT_OK)
+            // azu27 審查（Codex 第 12 項）：用過就清掉，之後別的結果不會叫到這次的回呼
+            val funAfter = funAfterSdk30Action
+            funAfterSdk30Action = null
+            funAfter?.invoke(resultCode == RESULT_OK)
         } else if (requestCode == RECOVERABLE_SECURITY_HANDLER) {
             funRecoverableSecurity?.invoke(resultCode == RESULT_OK)
             funRecoverableSecurity = null
@@ -807,6 +806,9 @@ abstract class BaseSimpleActivity : EdgeToEdgeActivity() {
                 startIntentSenderForResult(deleteRequest, DELETE_FILE_SDK_30_HANDLER, null, 0, 0, 0)
             } catch (e: Exception) {
                 showErrorToast(e)
+                // azu27 審查（Codex 第 12 項）：確認框跳不出來也要回報（沒刪），等結果的地方才不會一直等
+                funAfterSdk30Action = null
+                callback(false)
             }
         } else {
             callback(false)
@@ -897,8 +899,9 @@ abstract class BaseSimpleActivity : EdgeToEdgeActivity() {
         isCopyOperation: Boolean,
         copyPhotoVideoOnly: Boolean,
         copyHidden: Boolean,
-        callback: (destinationPath: String) -> Unit,
+        callback: (destinationPath: String, results: List<kotlin.Pair<String, String>>, keptSources: Set<String>) -> Unit,
     ) {
+        val copyMoveListener = azuCopyMoveListener(callback)
         if (source == destination) {
             toast(R.string.source_and_destination_same)
             return
@@ -921,21 +924,26 @@ abstract class BaseSimpleActivity : EdgeToEdgeActivity() {
                     return@handleSAFDialogSdk30
                 }
 
-                copyMoveCallback = callback
                 var fileCountToCopy = fileDirItems.size
                 if (isCopyOperation) {
                     val recycleBinPath = fileDirItems.first().isRecycleBinPath(this)
                     if (canManageMedia() && !recycleBinPath) {
-                        val fileUris = getFileUrisFromFileDirItems(fileDirItems)
-                        updateSDK30Uris(fileUris) { sdk30UriSuccess ->
-                            if (sdk30UriSuccess) {
-                                startCopyMove(
-                                    files = fileDirItems,
-                                    destinationPath = destination,
-                                    isCopyOperation = isCopyOperation,
-                                    copyPhotoVideoOnly = copyPhotoVideoOnly,
-                                    copyHidden = copyHidden
-                                )
+                        // azu27 審查（Codex 第 18 項）：網址在背景查
+                        ensureBackgroundThread {
+                            val fileUris = getFileUrisFromFileDirItems(fileDirItems)
+                            runOnUiThread {
+                                updateSDK30Uris(fileUris) { sdk30UriSuccess ->
+                                    if (sdk30UriSuccess) {
+                                        startCopyMove(
+                                            files = fileDirItems,
+                                            destinationPath = destination,
+                                            isCopyOperation = isCopyOperation,
+                                            copyPhotoVideoOnly = copyPhotoVideoOnly,
+                                            copyHidden = copyHidden,
+                                            listener = copyMoveListener
+                                        )
+                                    }
+                                }
                             }
                         }
                     } else {
@@ -944,7 +952,8 @@ abstract class BaseSimpleActivity : EdgeToEdgeActivity() {
                             destinationPath = destination,
                             isCopyOperation = isCopyOperation,
                             copyPhotoVideoOnly = copyPhotoVideoOnly,
-                            copyHidden = copyHidden
+                            copyHidden = copyHidden,
+                            listener = copyMoveListener
                         )
                     }
                 } else {
@@ -959,16 +968,22 @@ abstract class BaseSimpleActivity : EdgeToEdgeActivity() {
                             if (safSuccess) {
                                 val recycleBinPath = fileDirItems.first().isRecycleBinPath(this)
                                 if (canManageMedia() && !recycleBinPath) {
-                                    val fileUris = getFileUrisFromFileDirItems(fileDirItems)
-                                    updateSDK30Uris(fileUris) { sdk30UriSuccess ->
-                                        if (sdk30UriSuccess) {
-                                            startCopyMove(
-                                                files = fileDirItems,
-                                                destinationPath = destination,
-                                                isCopyOperation = isCopyOperation,
-                                                copyPhotoVideoOnly = copyPhotoVideoOnly,
-                                                copyHidden = copyHidden
-                                            )
+                                    // azu27 審查（Codex 第 18 項）：網址在背景查
+                                    ensureBackgroundThread {
+                                        val fileUris = getFileUrisFromFileDirItems(fileDirItems)
+                                        runOnUiThread {
+                                            updateSDK30Uris(fileUris) { sdk30UriSuccess ->
+                                                if (sdk30UriSuccess) {
+                                                    startCopyMove(
+                                                        files = fileDirItems,
+                                                        destinationPath = destination,
+                                                        isCopyOperation = isCopyOperation,
+                                                        copyPhotoVideoOnly = copyPhotoVideoOnly,
+                                                        copyHidden = copyHidden,
+                                                        listener = copyMoveListener
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
                                 } else {
@@ -977,7 +992,8 @@ abstract class BaseSimpleActivity : EdgeToEdgeActivity() {
                                         destinationPath = destination,
                                         isCopyOperation = isCopyOperation,
                                         copyPhotoVideoOnly = copyPhotoVideoOnly,
-                                        copyHidden = copyHidden
+                                        copyHidden = copyHidden,
+                                        listener = copyMoveListener
                                     )
                                 }
                             }
@@ -1074,6 +1090,7 @@ abstract class BaseSimpleActivity : EdgeToEdgeActivity() {
         isCopyOperation: Boolean,
         copyPhotoVideoOnly: Boolean,
         copyHidden: Boolean,
+        listener: CopyMoveListener,
     ) {
         val availableSpace = destinationPath.getAvailableStorageB()
         val sumToCopy = files.sumByLong { it.getProperSize(applicationContext, copyHidden) }
@@ -1089,7 +1106,7 @@ abstract class BaseSimpleActivity : EdgeToEdgeActivity() {
                         copyOnly = isCopyOperation,
                         copyMediaOnly = copyPhotoVideoOnly,
                         conflictResolutions = it,
-                        listener = copyMoveListener,
+                        listener = listener,
                         copyHidden = copyHidden
                     ).execute(pair)
                 }
@@ -1239,16 +1256,24 @@ abstract class BaseSimpleActivity : EdgeToEdgeActivity() {
         }
     }
 
-    val copyMoveListener = object : CopyMoveListener {
+    /**
+     * azu27 審查（Codex 第 13 項）：每次複製／搬移各有自己的 listener，直接帶著這次的回呼和結果。
+     * 原本回呼和結果放在 Activity 共用的欄位，兩批同時做會互相蓋掉（第一批複製完拿到第二批搬移的回呼，
+     * 把複製當成搬移，收藏、標籤、日期被搬走）。
+     */
+    private fun azuCopyMoveListener(
+        callback: (destinationPath: String, results: List<kotlin.Pair<String, String>>, keptSources: Set<String>) -> Unit
+    ): CopyMoveListener = object : CopyMoveListener {
         override fun copySucceededWithResults(
-            copyOnly: Boolean, copiedAll: Boolean, destinationPath: String, wasCopyingOneFileOnly: Boolean, results: List<kotlin.Pair<String, String>>
+            copyOnly: Boolean, copiedAll: Boolean, destinationPath: String, wasCopyingOneFileOnly: Boolean,
+            results: List<kotlin.Pair<String, String>>, keptSources: Set<String>
         ) {
-            copyMoveResults = results
-            try {
-                copySucceeded(copyOnly, copiedAll, destinationPath, wasCopyingOneFileOnly)
-            } finally {
-                copyMoveResults = emptyList()
+            if (keptSources.isNotEmpty()) {
+                toast(getString(R.string.azu_move_kept_sources, keptSources.size), Toast.LENGTH_LONG)
+            } else {
+                toastCopyMoveDone(copyOnly, copiedAll, wasCopyingOneFileOnly)
             }
+            callback(destinationPath, results, keptSources)
         }
 
         override fun copySucceeded(
@@ -1257,6 +1282,16 @@ abstract class BaseSimpleActivity : EdgeToEdgeActivity() {
             destinationPath: String,
             wasCopyingOneFileOnly: Boolean
         ) {
+            copySucceededWithResults(copyOnly, copiedAll, destinationPath, wasCopyingOneFileOnly, emptyList(), emptySet())
+        }
+
+        override fun copyFailed() {
+            toast(R.string.copy_move_failed)
+        }
+    }
+
+    private fun toastCopyMoveDone(copyOnly: Boolean, copiedAll: Boolean, wasCopyingOneFileOnly: Boolean) {
+        run {
             if (copyOnly) {
                 toast(
                     if (copiedAll) {
@@ -1282,14 +1317,6 @@ abstract class BaseSimpleActivity : EdgeToEdgeActivity() {
                     }
                 )
             }
-
-            copyMoveCallback?.invoke(destinationPath)
-            copyMoveCallback = null
-        }
-
-        override fun copyFailed() {
-            toast(R.string.copy_move_failed)
-            copyMoveCallback = null
         }
     }
 

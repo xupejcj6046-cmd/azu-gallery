@@ -190,6 +190,22 @@ class AzuDateRulesTest {
         assertTrue(fn.contains("applyAppEntry(context, targetPath, appEntryFor(sourceApp, sameFile = false))"))
     }
 
+    // ---------------- Codex 第 12 項：原檔沒刪掉的只算複製 ----------------
+
+    @Test
+    fun splitKept_keptSourcesCountAsCopies() {
+        val results = listOf("/sdcard/Download/a.jpg" to "/sdcard/DCIM/a.jpg", "/sdcard/Download/b.jpg" to "/sdcard/DCIM/b(1).jpg", "/sdcard/Download/c.jpg" to "/sdcard/DCIM/c.jpg")
+        val (moved, copied) = AzuDateTakenKeep.splitKept(results, setOf("/sdcard/Download/b.jpg"))
+        assertEquals(listOf(results[0], results[2]), moved)
+        assertEquals(listOf(results[1]), copied)
+        // 全部按取消：沒有一張算搬走
+        val (none, all) = AzuDateTakenKeep.splitKept(results, results.map { it.first }.toSet())
+        assertTrue(none.isEmpty())
+        assertEquals(results, all)
+        // 沒有原檔還在的（含複製）：照舊
+        assertEquals(results to emptyList<Pair<String, String>>(), AzuDateTakenKeep.splitKept(results, emptySet()))
+    }
+
     // ---------------- Claude 第 1 項：搬移前先讀好來源的 App 日期 ----------------
 
     @Test

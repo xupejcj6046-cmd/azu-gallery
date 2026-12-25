@@ -338,8 +338,12 @@ fun BaseSimpleActivity.tryCopyMoveFilesTo(
                 ensureBackgroundThread {
                     val sourceDates = AzuDateTakenKeep.readAppDates(applicationContext, fileDirItems.map { item -> item.path })
                     runOnUiThread {
-                        copyMoveFilesTo(fileDirItems, source.trimEnd('/'), destination, isCopyOperation, true, config.shouldShowHidden) { dest ->
-                            callback(dest, copyMoveResults, sourceDates)
+                        copyMoveFilesTo(fileDirItems, source.trimEnd('/'), destination, isCopyOperation, true, config.shouldShowHidden) { dest, results, keptSources ->
+                            // azu27 審查（Codex 第 12 項）：搬移時原檔最後沒刪掉的（系統刪除確認按取消等）只算複製：
+                            // 收藏、標籤、日期留在原檔，目的檔抄一份日期；真的搬走的才交給呼叫的地方當搬移處理
+                            val (moved, copied) = AzuDateTakenKeep.splitKept(results, keptSources)
+                            if (copied.isNotEmpty()) AzuDateTakenKeep.afterCopyMove(applicationContext, copied, isCopy = true, sourceDates)
+                            callback(dest, moved, sourceDates)
                         }
                     }
                 }
