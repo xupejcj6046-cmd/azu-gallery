@@ -394,4 +394,6 @@
     <string name="azu_edit_taken_unknown">The system couldn\'t read this photo\'s date taken right now, so nothing was saved this time. Your edits are still here, wait a few seconds and tap Save again</string>
     <!-- azu27 第五輪：Android 11 以上手動修正拍攝日期只改阿梓相簿自己的日期表 -->
     <string name="azu_dates_fixed_app_only">Fixed the dates shown in Azu Gallery. On Android 11 and later the system doesn\'t let apps change a photo\'s own date taken, so other apps still show the old date</string>
+    <!-- azu27 第五輪：直接寫進照片失敗、也放不回去的時候 -->
+    <string name="azu_direct_rescued">Saving didn\'t complete and the photo may be incomplete. The version from before saving and this result are both kept inside the app. If the photo has a backed-up original, you can use Revert to original in the viewer</string>
 </resources>

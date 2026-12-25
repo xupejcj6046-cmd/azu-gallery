@@ -542,44 +542,163 @@ object AzuSafeWrite {
     }
 
     /**
-     * 第二步：把 [stageDirect] 確認過的暫存檔整份抄進已經打開的目標輸出 [out]（null = 打不開，目標檔沒動），
-     * 抄完用 [readBack]（目標檔現在的長度；讀不到給 null，不比）對長度。不管成功與否都刪掉暫存檔。
-     * 呼叫的人在這之前已經把原圖備份（AzuOriginals.backup），抄壞了還能「復原成原始照片」。
+     * azu27 第五輪（Codex 第 2 項，Claude 第 7 項）：直接寫進目標檔時的救命資料夾（App 的 filesDir 底下，清空回收桶不碰、不會被自動清）。
+     * 寫壞了又寫不回去的時候，「寫入前的版本」和「這次的結果」都留在這裡，照片不會整個不見。
      */
-    fun commitDirect(stage: File, out: OutputStream?, readBack: () -> Long? = { null }): Boolean {
+    const val RESCUE_DIR = "azu_rescue"
+
+    /** 直接寫之前存下來的「寫入前版本」：目標原本不存在是 [None] */
+    sealed class Before {
+        object None : Before()
+        class Kept(val file: File) : Before()
+    }
+
+    /** 直接寫的結果：[OK] 寫好、讀回比對過；[FAILED] 沒寫成，目標已經放回寫入前的樣子（比對過）或根本沒動；
+     *  [RESCUED] 沒寫成而且放不回去，目標可能不完整，寫入前版本和這次的結果都留在 [RESCUE_DIR] */
+    enum class Direct { OK, FAILED, RESCUED }
+
+    /**
+     * 直接寫的第 1 步，打開目標之前做（打開就會清空它）：把目標檔現在的內容整份存一份到 [rescueDir]，讀回來比對過才算數。
+     * 目標原本不存在回傳 [Before.None]；存不下來、讀不完整回傳 null：呼叫的人不准寫（目標完全沒動）。
+     */
+    fun keepBefore(rescueDir: File, targetName: String, targetExists: Boolean, read: () -> java.io.InputStream?): Before? {
+        if (!targetExists) return Before.None
+        val ext = extensionOf(targetName).let { if (it.isEmpty()) "" else ".$it" }
+        val f = File(rescueDir, "before-" + java.lang.Long.toHexString(tmpCounter.incrementAndGet()) + ext)
         try {
-            if (out == null) return false
-            val expected = stage.length()
+            rescueDir.mkdirs()
+            val input = read() ?: return null
+            input.use { i ->
+                FileOutputStream(f).use { o ->
+                    i.copyTo(o)
+                    o.flush()
+                    try { o.fd.sync() } catch (_: Exception) {}
+                }
+            }
+            if (f.length() > 0L && AzuSameBytes.same(read, { f.inputStream() })) return Before.Kept(f)
+        } catch (_: Throwable) {
+        }
+        f.delete()
+        return null
+    }
+
+    /**
+     * 直接寫的第 2～5 步：[out] 是已經打開的目標（打開時已經清空；null = 打不開，照樣確認目標沒被動到）。
+     * 1. 把 [stage]（[stageDirect] 確認過的新內容）整份抄進去
+     * 2. 用 [read] 重新讀目標，跟 [stage] 逐位元組比對；讀不回來也算失敗（不能確認就不算成功，原本讀不到長度就當成功）
+     * 3. 失敗：原本有目標的，用 [before] 寫回去（[reopen] 再打開一次目標）並比對；原本沒有目標的，寫壞的半份用 [discard] 刪掉
+     * 4. 寫回去也確認不了：寫入前版本和 [stage] 都留在 [rescueDir]（回傳 RESCUED，呼叫的人提示）
+     * 5. 成功、或放回去比對過：刪掉寫入前版本；[stage] 照 [keepStage] 決定（復原原圖時 stage 是原圖備份本身，不能刪）
+     */
+    fun commitDirect(
+        stage: File,
+        out: OutputStream?,
+        before: Before,
+        rescueDir: File,
+        read: () -> java.io.InputStream?,
+        reopen: () -> OutputStream?,
+        discard: () -> Unit = {},
+        keepStage: Boolean = false,
+    ): Direct {
+        fun cleanStage() {
+            if (!keepStage) stage.delete()
+        }
+        val written = out != null && try {
             out.use { o ->
                 stage.inputStream().use { it.copyTo(o) }
                 o.flush()
             }
-            val got = try { readBack() } catch (_: Exception) { null }
-            return got == null || got == expected
+            true
         } catch (_: Exception) {
-            return false
-        } finally {
-            stage.delete()
+            try { out.close() } catch (_: Exception) {}
+            false
         }
+        if (written && AzuSameBytes.same(read, { stage.inputStream() })) {
+            cleanStage()
+            (before as? Before.Kept)?.file?.delete()
+            return Direct.OK
+        }
+        if (before !is Before.Kept) {
+            // 原本沒有這個檔：寫壞的半份刪掉（根本打不開就沒有半份）
+            if (out != null) try { discard() } catch (_: Exception) {}
+            cleanStage()
+            return Direct.FAILED
+        }
+        // 目標其實沒被動到（打不開、或還沒寫進去就失敗）：不用寫回
+        if (AzuSameBytes.same(read, { before.file.inputStream() })) {
+            cleanStage()
+            before.file.delete()
+            return Direct.FAILED
+        }
+        // 寫壞了：用寫入前的版本寫回去，再比對一次
+        val restored = try {
+            val o = reopen()
+            if (o == null) {
+                false
+            } else {
+                o.use { w ->
+                    before.file.inputStream().use { it.copyTo(w) }
+                    w.flush()
+                }
+                AzuSameBytes.same(read, { before.file.inputStream() })
+            }
+        } catch (_: Exception) {
+            false
+        }
+        if (restored) {
+            cleanStage()
+            before.file.delete()
+            return Direct.FAILED
+        }
+        // 放不回去：兩份都留著（暫存區的會被清，搬進救命資料夾）
+        if (!keepStage) {
+            try {
+                rescueDir.mkdirs()
+                val dst = File(rescueDir, "after-" + stage.name)
+                if (!stage.renameTo(dst)) {
+                    stage.copyTo(dst, overwrite = true)
+                    stage.delete()
+                }
+            } catch (_: Exception) {
+            }
+        }
+        return Direct.RESCUED
     }
 
-    /** [stageDirect] + [commitDirect]（目標輸出可以同步打開時用；[open] 回傳 null 或丟例外當失敗） */
+    /**
+     * [stageDirect] + [keepBefore] + [commitDirect]（目標輸出可以同步打開時用；[open] 回傳 null 或丟例外當失敗）。
+     * 寫入前版本存不下來就不寫（回傳 FAILED，目標沒動）。
+     */
     fun writeDirect(
         stageDir: File,
+        rescueDir: File,
         targetName: String,
+        targetExists: Boolean,
         open: () -> OutputStream?,
-        readBack: () -> Long? = { null },
+        read: () -> java.io.InputStream?,
+        discard: () -> Unit = {},
         verify: (File) -> Boolean = ::decodes,
         prepare: (File) -> Boolean = { true },
         write: (OutputStream) -> Boolean,
-    ): Result {
-        val stage = stageDirect(stageDir, targetName, verify, prepare, write) ?: return Result.FAILED
+    ): Direct {
+        val stage = stageDirect(stageDir, targetName, verify, prepare, write) ?: return Direct.FAILED
+        val before = keepBefore(rescueDir, targetName, targetExists, read)
+        if (before == null) {
+            stage.delete()
+            return Direct.FAILED
+        }
         val out = try {
             open()
         } catch (_: Exception) {
             null
         }
-        return if (commitDirect(stage, out, readBack)) Result.OK else Result.FAILED
+        return commitDirect(stage, out, before, rescueDir, read, reopen = {
+            try {
+                open()
+            } catch (_: Exception) {
+                null
+            }
+        }, discard = discard)
     }
 
     /** 開 App 時：上次直接寫到一半被砍掉留下的暫存檔（超過 1 小時的）清掉 */

@@ -31,6 +31,21 @@ class AzuDirectWriteTest {
 
     private fun stage() = File(tmp.root, "cache/" + AzuSafeWrite.DIRECT_STAGE_DIR)
 
+    private fun rescue() = File(tmp.root, "files/" + AzuSafeWrite.RESCUE_DIR)
+
+    /** 寫到一半就斷掉的輸出（記憶卡滿了、被拔掉）：只寫進前 [limit] 個位元組，後面的默默丟掉 */
+    private fun truncating(target: File, limit: Int): OutputStream {
+        val fos = FileOutputStream(target)
+        return object : OutputStream() {
+            var n = 0
+            override fun write(b: Int) {
+                if (n++ < limit) fos.write(b)
+            }
+
+            override fun close() = fos.close()
+        }
+    }
+
     /** 有拍攝日期（DateTimeOriginal、時區、次秒）的 JPEG */
     private fun jpegWithDates(name: String = "IMG_0001.jpg"): File {
         val f = tmp.newFile(name)
@@ -70,15 +85,30 @@ class AzuDirectWriteTest {
         val resize = act.substringAfter("fun BaseSimpleActivity.resizeImage(").substringBefore("\nfun ")
         assertTrue(resize.contains("AzuSafeWrite.stageDirect("))
         assertTrue(resize.contains("AzuSafeWrite.commitDirect("))
+        // azu27 第五輪（Codex 第 2 項）：打開目標（會清空）之前先存寫入前的版本
+        assertTrue(resize.indexOf("AzuSafeWrite.keepBefore(") in 0 until resize.indexOf("getFileOutputStream(newFileDirItem"))
         assertTrue(resize.contains("AzuKeepDates.ExifRead.Failed ->"))
         assertFalse("縮小不能直接壓進目標檔", resize.contains("out.use { newBitmap.compress"))
         val edit = code("activities/EditActivity.kt")
         assertTrue(edit.substringAfter("private fun azuEncodeWithExif(").substringBefore("private fun ").contains("AzuSafeWrite.decodes(tmp)"))
         assertTrue(edit.substringAfter("private fun saveEncodedToFile(").substringBefore("private fun ").contains("AzuSafeWrite.commitDirect("))
+        val editSave = edit.substringAfter("private fun saveBitmapToPath(").substringBefore("\n    private fun ")
+        assertTrue(editSave.indexOf("AzuSafeWrite.keepBefore(") in 0 until editSave.indexOf("getFileOutputStream(fileDirItem"))
+        // 存回別的 App 給的網址（"wt" 一打開就清空，也沒有原圖備份）：一樣先存寫入前的版本、讀回比對
+        val toUri = edit.substringAfter("private fun saveBitmapToContentUri(").substringBefore("\n    private fun ")
+        assertTrue(toUri.indexOf("AzuSafeWrite.keepBefore(") in 0 until toUri.indexOf("openOutputStream(uri, \"wt\")"))
+        assertTrue(toUri.contains("AzuSafeWrite.commitDirect("))
+        assertFalse("不能再直接抄進去不比對", toUri.contains("encoded.inputStream().use { it.copyTo(out) }"))
         val pager = code("activities/ViewPagerActivity.kt")
         val revert = pager.substringAfter("private fun azuRevertBySaf(").substringBefore("override fun onActivityResult(")
         assertTrue("打開目前的照片之前先確認原圖備份解得開", revert.indexOf("AzuSafeWrite.decodes(backup)") in 0 until revert.indexOf("getFileOutputStream("))
-        assertTrue(revert.contains("got != expected"))
+        // azu27 第五輪（Codex 第 2 項）：先存編輯後的版本、讀回逐位元組比對；原圖備份是寫進去的內容本身，不能被刪（keepStage），
+        // 沒確認成功不准刪原圖備份（原本讀不到長度就當成功、把備份刪了）
+        assertTrue(revert.indexOf("AzuSafeWrite.keepBefore(") in 0 until revert.indexOf("getFileOutputStream("))
+        assertTrue(revert.contains("keepStage = true"))
+        val notOk = revert.indexOf("if (r != org.fossify.gallery.azu.AzuSafeWrite.Direct.OK) {")
+        assertTrue(notOk in 0 until revert.indexOf("AzuOriginals.forget(this, path)"))
+        assertFalse(revert.contains("got != expected"))
     }
 
     @Test
@@ -88,9 +118,9 @@ class AzuDirectWriteTest {
         var opened = false
         // 原地旋轉：來源就是目標檔。write 讀來源的時候，目標檔還不能被打開（打開就清空）
         val r = AzuSafeWrite.writeDirect(
-            stage(), f.name,
+            stage(), rescue(), f.name, targetExists = true,
             open = { opened = true; FileOutputStream(f) },
-            readBack = { f.length() },
+            read = { f.inputStream() },
             verify = ::decodes,
             prepare = { t ->
                 AzuKeepDates.rotateKeepingDates(t.path) { p ->
@@ -103,7 +133,7 @@ class AzuDirectWriteTest {
             f.inputStream().use { it.copyTo(out) }
             true
         }
-        assertEquals(AzuSafeWrite.Result.OK, r)
+        assertEquals(AzuSafeWrite.Direct.OK, r)
         assertTrue("寫完不能是 0 位元組", f.length() > 0)
         assertTrue("寫完的照片要打得開", decodes(f))
         val exif = ExifInterface(f.path)
@@ -113,6 +143,7 @@ class AzuDirectWriteTest {
         assertEquals("123", exif.getAttribute(ExifInterface.TAG_SUBSEC_TIME_ORIGINAL))
         assertTrue("內容真的換過（方向標記）", !before.contentEquals(f.readBytes()))
         assertTrue("暫存檔用完要刪", stage().listFiles().isNullOrEmpty())
+        assertTrue("寫入前的版本確認成功才刪", rescue().listFiles().isNullOrEmpty())
     }
 
     @Test
@@ -120,11 +151,11 @@ class AzuDirectWriteTest {
         val f = jpegWithDates()
         val before = f.readBytes()
         var opened = false
-        val r = AzuSafeWrite.writeDirect(stage(), f.name, open = { opened = true; FileOutputStream(f) }, verify = ::decodes) { out ->
+        val r = AzuSafeWrite.writeDirect(stage(), rescue(), f.name, true, open = { opened = true; FileOutputStream(f) }, read = { f.inputStream() }, verify = ::decodes) { out ->
             out.write(byteArrayOf(1, 2, 3))
             throw IOException("模擬讀來源讀到一半出錯")
         }
-        assertEquals(AzuSafeWrite.Result.FAILED, r)
+        assertEquals(AzuSafeWrite.Direct.FAILED, r)
         assertFalse(opened)
         assertArrayEquals(before, f.readBytes())
         assertTrue(stage().listFiles().isNullOrEmpty())
@@ -136,10 +167,10 @@ class AzuDirectWriteTest {
         val before = f.readBytes()
         var opened = false
         val r = AzuSafeWrite.writeDirect(
-            stage(), f.name, open = { opened = true; FileOutputStream(f) }, verify = ::decodes,
+            stage(), rescue(), f.name, true, open = { opened = true; FileOutputStream(f) }, read = { f.inputStream() }, verify = ::decodes,
             prepare = { false }, // 抄不進 EXIF（拍攝日期）
         ) { out -> f.inputStream().use { it.copyTo(out) }; true }
-        assertEquals(AzuSafeWrite.Result.FAILED, r)
+        assertEquals(AzuSafeWrite.Direct.FAILED, r)
         assertFalse("EXIF 抄不進去就不能打開目標檔", opened)
         assertArrayEquals(before, f.readBytes())
     }
@@ -149,11 +180,11 @@ class AzuDirectWriteTest {
         val f = jpegWithDates()
         val before = f.readBytes()
         var opened = false
-        val r = AzuSafeWrite.writeDirect(stage(), f.name, open = { opened = true; FileOutputStream(f) }, verify = ::decodes) { out ->
+        val r = AzuSafeWrite.writeDirect(stage(), rescue(), f.name, true, open = { opened = true; FileOutputStream(f) }, read = { f.inputStream() }, verify = ::decodes) { out ->
             out.write(ByteArray(500) { 7 }) // 不是圖
             true
         }
-        assertEquals(AzuSafeWrite.Result.FAILED, r)
+        assertEquals(AzuSafeWrite.Direct.FAILED, r)
         assertFalse(opened)
         assertArrayEquals(before, f.readBytes())
     }
@@ -162,8 +193,8 @@ class AzuDirectWriteTest {
     fun emptyOutput_targetNeverOpened() {
         val f = jpegWithDates()
         var opened = false
-        val r = AzuSafeWrite.writeDirect(stage(), f.name, open = { opened = true; FileOutputStream(f) }, verify = { true }) { true }
-        assertEquals(AzuSafeWrite.Result.FAILED, r)
+        val r = AzuSafeWrite.writeDirect(stage(), rescue(), f.name, true, open = { opened = true; FileOutputStream(f) }, read = { f.inputStream() }, verify = { true }) { true }
+        assertEquals(AzuSafeWrite.Direct.FAILED, r)
         assertFalse(opened)
     }
 
@@ -171,37 +202,153 @@ class AzuDirectWriteTest {
     fun cannotOpenTarget_reportsFailure_stageRemoved() {
         val f = jpegWithDates()
         val before = f.readBytes()
-        val r = AzuSafeWrite.writeDirect(stage(), f.name, open = { null }, verify = ::decodes) { out -> f.inputStream().use { it.copyTo(out) }; true }
-        assertEquals(AzuSafeWrite.Result.FAILED, r)
+        val r = AzuSafeWrite.writeDirect(stage(), rescue(), f.name, true, open = { null }, read = { f.inputStream() }, verify = ::decodes) { out -> f.inputStream().use { it.copyTo(out) }; true }
+        assertEquals(AzuSafeWrite.Direct.FAILED, r)
         assertArrayEquals(before, f.readBytes())
         assertTrue(stage().listFiles().isNullOrEmpty())
-        val r2 = AzuSafeWrite.writeDirect(stage(), f.name, open = { throw IOException("沒有權限") }, verify = ::decodes) { out ->
+        assertTrue("目標沒動，寫入前的版本不用留", rescue().listFiles().isNullOrEmpty())
+        val r2 = AzuSafeWrite.writeDirect(stage(), rescue(), f.name, true, open = { throw IOException("沒有權限") }, read = { f.inputStream() }, verify = ::decodes) { out ->
             f.inputStream().use { it.copyTo(out) }; true
         }
-        assertEquals(AzuSafeWrite.Result.FAILED, r2)
+        assertEquals(AzuSafeWrite.Direct.FAILED, r2)
         assertArrayEquals(before, f.readBytes())
     }
 
+    // ---------------- azu27 第五輪（Codex 第 2 項，Claude 第 7 項）：寫到一半失敗不能留下壞掉的照片 ----------------
+
     @Test
-    fun lengthMismatchAfterCopy_reportsFailure() {
+    fun keepBefore_savesAVerifiedCopyOrRefuses() {
         val f = jpegWithDates()
-        val staged = AzuSafeWrite.stageDirect(stage(), f.name, verify = ::decodes) { out -> f.inputStream().use { it.copyTo(out) }; true }
-        assertNotNull(staged)
-        val target = tmp.newFile("target.jpg")
-        assertFalse("讀回的大小對不上要回報失敗", AzuSafeWrite.commitDirect(staged!!, FileOutputStream(target)) { 1L })
-        assertFalse("不管成功與否暫存檔都要刪", staged.exists())
+        val kept = AzuSafeWrite.keepBefore(rescue(), f.name, true) { f.inputStream() }
+        assertTrue(kept is AzuSafeWrite.Before.Kept)
+        assertArrayEquals(f.readBytes(), (kept as AzuSafeWrite.Before.Kept).file.readBytes())
+        assertTrue("目標原本不存在：不用存", AzuSafeWrite.keepBefore(rescue(), "new.jpg", false) { null } === AzuSafeWrite.Before.None)
+        assertNull("讀不到現在的內容：不准寫", AzuSafeWrite.keepBefore(rescue(), f.name, true) { null })
+        assertNull(AzuSafeWrite.keepBefore(rescue(), f.name, true) { throw IOException("記憶卡被拔掉") })
+        var n = 0
+        assertNull("存下來的跟現在的對不上：不准寫", AzuSafeWrite.keepBefore(rescue(), f.name, true) {
+            if (n++ == 0) f.inputStream() else ByteArrayInputStream(ByteArray(5))
+        })
     }
 
     @Test
-    fun commitDirect_copiesWholeStage() {
+    fun truncatedWrite_putsTheOldVersionBack() {
+        val f = jpegWithDates()
+        val original = f.readBytes()
+        val staged = AzuSafeWrite.stageDirect(stage(), f.name, verify = ::decodes) { out -> out.write(original); out.write(ByteArray(300) { 1 }); true }!!
+        val before = AzuSafeWrite.keepBefore(rescue(), f.name, true) { f.inputStream() }!!
+        // 打開目標（清空）、寫到 100 個位元組就斷了
+        val r = AzuSafeWrite.commitDirect(staged, truncating(f, 100), before, rescue(), read = { f.inputStream() }, reopen = { FileOutputStream(f) })
+        assertEquals(AzuSafeWrite.Direct.FAILED, r)
+        assertArrayEquals("照片放回寫入前的樣子，一個位元都不差", original, f.readBytes())
+        assertFalse(staged.exists())
+        assertTrue("放回去比對過了，寫入前的版本才刪", rescue().listFiles().isNullOrEmpty())
+    }
+
+    @Test
+    fun cannotPutBack_keepsBothVersions() {
+        val f = jpegWithDates()
+        val original = f.readBytes()
+        val staged = AzuSafeWrite.stageDirect(stage(), f.name, verify = ::decodes) { out -> out.write(original); out.write(ByteArray(300) { 2 }); true }!!
+        val result = staged.readBytes()
+        val before = AzuSafeWrite.keepBefore(rescue(), f.name, true) { f.inputStream() }!!
+        val r = AzuSafeWrite.commitDirect(staged, truncating(f, 100), before, rescue(), read = { f.inputStream() }, reopen = { null })
+        assertEquals(AzuSafeWrite.Direct.RESCUED, r)
+        val left = rescue().listFiles()!!.sortedBy { it.name }
+        assertEquals(2, left.size)
+        assertArrayEquals("這次的結果留著", result, left.first { it.name.startsWith("after-") }.readBytes())
+        assertArrayEquals("寫入前的版本留著", original, left.first { it.name.startsWith("before-") }.readBytes())
+        assertTrue("暫存區（會被清）裡不留", stage().listFiles().isNullOrEmpty())
+    }
+
+    @Test
+    fun cannotReadBack_isNeverSuccess() {
+        // 原本讀不到長度就當成功；現在讀不回來就不能算寫好了
+        val f = jpegWithDates()
+        val original = f.readBytes()
+        var reads = 0
+        val read = { if (reads++ < 2) f.inputStream() else null } // 寫之前讀得到（存寫入前版本），寫完讀不到
+        val r = AzuSafeWrite.writeDirect(stage(), rescue(), f.name, true, open = { FileOutputStream(f) }, read = read, verify = ::decodes) { out ->
+            out.write(original); out.write(ByteArray(10) { 3 }); true
+        }
+        assertTrue(r != AzuSafeWrite.Direct.OK)
+        val keptBefore = rescue().listFiles()!!.first { it.name.startsWith("before-") }
+        assertArrayEquals("確認不了，寫入前的版本一定留著", original, keptBefore.readBytes())
+    }
+
+    @Test
+    fun cannotOpen_checksTheTargetFirst() {
+        val f = jpegWithDates()
+        val original = f.readBytes()
+        val staged = AzuSafeWrite.stageDirect(stage(), f.name, verify = ::decodes) { out -> out.write(original); out.write(ByteArray(20) { 4 }); true }!!
+        val before = AzuSafeWrite.keepBefore(rescue(), f.name, true) { f.inputStream() }!!
+        var reopened = false
+        // 打不開、照片也沒被動到：不用寫回，寫入前版本刪掉
+        val r = AzuSafeWrite.commitDirect(staged, null, before, rescue(), read = { f.inputStream() }, reopen = { reopened = true; FileOutputStream(f) })
+        assertEquals(AzuSafeWrite.Direct.FAILED, r)
+        assertFalse("沒被動到就不用寫回", reopened)
+        assertArrayEquals(original, f.readBytes())
+        assertTrue(rescue().listFiles().isNullOrEmpty())
+        // 打開時就被清空了（打開失敗但檔案已經變 0 位元組）：放回寫入前的版本
+        val staged2 = AzuSafeWrite.stageDirect(stage(), f.name, verify = ::decodes) { out -> out.write(original); out.write(ByteArray(20) { 5 }); true }!!
+        val before2 = AzuSafeWrite.keepBefore(rescue(), f.name, true) { f.inputStream() }!!
+        f.writeBytes(ByteArray(0))
+        val r2 = AzuSafeWrite.commitDirect(staged2, null, before2, rescue(), read = { f.inputStream() }, reopen = { FileOutputStream(f) })
+        assertEquals(AzuSafeWrite.Direct.FAILED, r2)
+        assertArrayEquals("清空的照片放回原樣", original, f.readBytes())
+        assertTrue(rescue().listFiles().isNullOrEmpty())
+        assertTrue(stage().listFiles().isNullOrEmpty())
+    }
+
+    @Test
+    fun newTargetHalfWritten_isRemoved() {
+        val src = jpegWithDates()
+        val target = File(tmp.root, "copy.jpg")
+        val staged = AzuSafeWrite.stageDirect(stage(), target.name, verify = ::decodes) { out -> src.inputStream().use { it.copyTo(out) }; true }!!
+        val before = AzuSafeWrite.keepBefore(rescue(), target.name, target.exists()) { null }!!
+        var discarded = false
+        val r = AzuSafeWrite.commitDirect(staged, truncating(target, 50), before, rescue(), read = { target.inputStream() }, reopen = { FileOutputStream(target) }, discard = {
+            discarded = true
+            target.delete()
+        })
+        assertEquals(AzuSafeWrite.Direct.FAILED, r)
+        assertTrue("原本沒有的檔，寫壞的半份要刪掉", discarded)
+        assertFalse(target.exists())
+    }
+
+    @Test
+    fun commitDirect_copiesWholeStageAndVerifies() {
         val f = jpegWithDates()
         val staged = AzuSafeWrite.stageDirect(stage(), f.name, verify = ::decodes) { out -> f.inputStream().use { it.copyTo(out) }; true }!!
         val expected = staged.readBytes()
-        val target = tmp.newFile("target.jpg")
-        assertTrue(AzuSafeWrite.commitDirect(staged, FileOutputStream(target)) { target.length() })
+        val target = tmp.newFile("target.jpg").apply { writeBytes(byteArrayOf(9, 9, 9)) }
+        val before = AzuSafeWrite.keepBefore(rescue(), target.name, true) { target.inputStream() }!!
+        assertEquals(
+            AzuSafeWrite.Direct.OK,
+            AzuSafeWrite.commitDirect(staged, FileOutputStream(target), before, rescue(), read = { target.inputStream() }, reopen = { FileOutputStream(target) })
+        )
         assertArrayEquals(expected, target.readBytes())
-        assertFalse(AzuSafeWrite.commitDirect(AzuSafeWrite.stageDirect(stage(), f.name, verify = { true }) { it.write(1); true }!!, null))
+        assertFalse(staged.exists())
+        val other = AzuSafeWrite.stageDirect(stage(), f.name, verify = { true }) { it.write(1); true }!!
+        assertEquals(
+            "打不開目標：目標沒動",
+            AzuSafeWrite.Direct.FAILED,
+            AzuSafeWrite.commitDirect(other, null, AzuSafeWrite.Before.None, rescue(), read = { null }, reopen = { null })
+        )
         assertTrue(stage().listFiles().isNullOrEmpty())
+        assertTrue(rescue().listFiles().isNullOrEmpty())
+    }
+
+    @Test
+    fun revertWritesTheBackupButNeverDeletesIt() {
+        // 復原原圖：寫進去的內容就是原圖備份本身（keepStage），成功、失敗都不能把它刪掉
+        val photo = jpegWithDates()
+        val backup = jpegWithDates("backup.jpg")
+        val before = AzuSafeWrite.keepBefore(rescue(), photo.name, true) { photo.inputStream() }!!
+        val r = AzuSafeWrite.commitDirect(backup, truncating(photo, 10), before, rescue(), read = { photo.inputStream() }, reopen = { null }, keepStage = true)
+        assertEquals(AzuSafeWrite.Direct.RESCUED, r)
+        assertTrue("原圖備份還在", backup.isFile && decodes(backup))
+        assertTrue(rescue().listFiles()!!.none { it.name.startsWith("after-") })
     }
 
     @Test

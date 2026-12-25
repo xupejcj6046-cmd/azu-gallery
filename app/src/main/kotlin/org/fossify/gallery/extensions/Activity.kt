@@ -1147,20 +1147,29 @@ fun BaseSimpleActivity.saveRotatedImageToFile(
                 }
             }) { write(it) }
         }
+        var rescued = false
         if (result == AzuSafeWrite.Result.NO_DIRECT_ACCESS) {
             // 換不上（檔案系統不支援改名），只能直接打開目標檔寫（要蓋掉的檔上面已經備份）。
             // azu27 審查（Codex 第 4 項）：打開目標檔就會清空它；原地旋轉時來源就是目標檔，原本先打開再讀來源，讀到 0 位元組、照片就毀了。
-            // 改成先在 App 的暫存區讀好來源、轉好、抄好 EXIF 並確認解得開，才打開目標檔整份抄過去，抄完對長度（見 AzuSafeWrite.writeDirect）
-            result = AzuSafeWrite.writeDirect(
-                File(cacheDir, AzuSafeWrite.DIRECT_STAGE_DIR), newPath.getFilenameFromPath(),
+            // 改成先在 App 的暫存區讀好來源、轉好、抄好 EXIF 並確認解得開，才打開目標檔整份抄過去（見 AzuSafeWrite.writeDirect）。
+            // azu27 第五輪（Codex 第 2 項，Claude 第 7 項）：打開之前先存一份寫入前的版本；抄完重新讀目標逐位元組比對（讀不回來也算失敗），
+            // 失敗就用寫入前的版本寫回去，寫不回去兩份都留在 App 裡
+            val direct = AzuSafeWrite.writeDirect(
+                File(cacheDir, AzuSafeWrite.DIRECT_STAGE_DIR), File(filesDir, AzuSafeWrite.RESCUE_DIR), newPath.getFilenameFromPath(),
+                targetExists = getDoesFilePathExist(newPath),
                 open = { getFileOutputStreamSync(newPath, newPath.getMimeType()) },
-                readBack = { File(newPath).takeIf { it.isFile }?.length() },
+                read = { getFileInputStreamSync(newPath) },
+                discard = { azuDeletePartialRestore(newPath) },
                 prepare = { tmp -> if (copyJpg) rotateTmp(tmp.path) else AzuKeepDates.writeExif(this, oldExif, tmp.path) },
             ) { write(it) }
+            rescued = direct == AzuSafeWrite.Direct.RESCUED
+            result = if (direct == AzuSafeWrite.Direct.OK) AzuSafeWrite.Result.OK else AzuSafeWrite.Result.FAILED
         }
         if (result != AzuSafeWrite.Result.OK) {
             org.fossify.commons.helpers.AzuTakenKeep.forget(listOf(newPath))
-            if (showToasts) toast(R.string.image_editing_failed)
+            if (showToasts) {
+                if (rescued) toast(R.string.azu_direct_rescued, android.widget.Toast.LENGTH_LONG) else toast(R.string.image_editing_failed)
+            }
             onFailure()
             return
         }
@@ -1419,14 +1428,26 @@ fun BaseSimpleActivity.resizeImage(oldPath: String, newPath: String, size: Point
                     File(cacheDir, AzuSafeWrite.DIRECT_STAGE_DIR), newPath.getFilenameFromPath(),
                     prepare = { tmp -> AzuKeepDates.writeExif(this, oldExif, tmp.path) },
                 ) { newBitmap.compress(format, quality, it) }
-                if (stage == null) {
+                // azu27 第五輪（Codex 第 2 項，Claude 第 7 項）：打開目標（會清空）之前先存一份寫入前的版本，存不下來就不寫
+                val rescueDir = File(filesDir, AzuSafeWrite.RESCUE_DIR)
+                val before = if (stage == null) null else
+                    AzuSafeWrite.keepBefore(rescueDir, newPath.getFilenameFromPath(), getDoesFilePathExist(newPath)) { getFileInputStreamSync(newPath) }
+                if (stage == null || before == null) {
+                    stage?.delete()
                     done(false)
                 } else {
                     val newFileDirItem = FileDirItem(newPath, newPath.getFilenameFromPath())
                     getFileOutputStream(newFileDirItem, true) { out ->
-                        val ok = AzuSafeWrite.commitDirect(stage, out) { newFile.takeIf { it.isFile }?.length() }
-                        if (ok) org.fossify.gallery.azu.AzuThumbKeys.contentChanged(newFile.absolutePath)
-                        done(ok)
+                        // 抄完重新讀目標逐位元組比對（讀不回來也算失敗）；失敗用寫入前的版本寫回去，寫不回去兩份都留在 App 裡
+                        val r = AzuSafeWrite.commitDirect(
+                            stage, out, before, rescueDir,
+                            read = { getFileInputStreamSync(newPath) },
+                            reopen = { getFileOutputStreamSync(newPath, newPath.getMimeType()) },
+                            discard = { azuDeletePartialRestore(newPath) },
+                        )
+                        if (r == AzuSafeWrite.Direct.OK) org.fossify.gallery.azu.AzuThumbKeys.contentChanged(newFile.absolutePath)
+                        if (r == AzuSafeWrite.Direct.RESCUED && !quiet) toast(R.string.azu_direct_rescued, android.widget.Toast.LENGTH_LONG)
+                        done(r == AzuSafeWrite.Direct.OK)
                     }
                 }
             }

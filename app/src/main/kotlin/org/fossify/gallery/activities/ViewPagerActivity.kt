@@ -53,6 +53,9 @@ import org.fossify.commons.extensions.getDataColumn
 import org.fossify.commons.extensions.getDoesFilePathExist
 import org.fossify.commons.extensions.getDuration
 import org.fossify.commons.extensions.getFilenameFromPath
+import org.fossify.commons.extensions.getFileInputStreamSync
+import org.fossify.commons.extensions.getFileOutputStreamSync
+import org.fossify.commons.extensions.getMimeType
 import org.fossify.commons.extensions.getFileOutputStream
 import org.fossify.commons.dialogs.ConfirmationDialog
 import org.fossify.gallery.azu.AzuDateTakenKeep
@@ -526,33 +529,47 @@ class ViewPagerActivity : BaseViewerActivity(), ViewPager.OnPageChangeListener, 
 
     private fun azuRevertBySaf(path: String, backup: File, revertTime: Long, takenOp: Long, dates: AzuOriginals.Dates?) {
         ensureBackgroundThread {
-            // azu27 審查（Codex 第 4 項同類）：直接寫會先清空目前的照片，所以打開之前先確認留著的原圖是完整、解得開的；
-            // 抄完對長度，對不上就不刪原圖備份（還能再復原一次）
-            val expected = backup.length()
-            if (!backup.isFile || expected <= 0L || !org.fossify.gallery.azu.AzuSafeWrite.decodes(backup)) {
+            // azu27 審查（Codex 第 4 項同類）：直接寫會先清空目前的照片，所以打開之前先確認留著的原圖是完整、解得開的
+            if (!backup.isFile || backup.length() <= 0L || !org.fossify.gallery.azu.AzuSafeWrite.decodes(backup)) {
                 org.fossify.commons.helpers.AzuTakenKeep.forget(listOf(path))
                 toast(R.string.image_editing_failed)
                 return@ensureBackgroundThread
             }
-            runOnUiThread { azuRevertBySafWrite(path, backup, expected, revertTime, takenOp, dates) }
+            // azu27 第五輪（Codex 第 2 項）：打開之前先存一份現在的（編輯後的）版本，寫壞了可以放回去；存不下來就不寫
+            val before = org.fossify.gallery.azu.AzuSafeWrite.keepBefore(azuRescueDir(), path.getFilenameFromPath(), true) { getFileInputStreamSync(path) }
+            if (before == null) {
+                org.fossify.commons.helpers.AzuTakenKeep.forget(listOf(path))
+                toast(R.string.image_editing_failed)
+                return@ensureBackgroundThread
+            }
+            runOnUiThread { azuRevertBySafWrite(path, backup, before, revertTime, takenOp, dates) }
         }
     }
 
-    private fun azuRevertBySafWrite(path: String, backup: File, expected: Long, revertTime: Long, takenOp: Long, dates: AzuOriginals.Dates?) {
+    private fun azuRescueDir() = File(filesDir, org.fossify.gallery.azu.AzuSafeWrite.RESCUE_DIR)
+
+    private fun azuRevertBySafWrite(
+        path: String, backup: File, before: org.fossify.gallery.azu.AzuSafeWrite.Before, revertTime: Long, takenOp: Long, dates: AzuOriginals.Dates?
+    ) {
         run {
             getFileOutputStream(FileDirItem(path, path.getFilenameFromPath()), true) { out ->
-                if (out == null) {
-                    org.fossify.commons.helpers.AzuTakenKeep.forget(listOf(path))
-                    toast(R.string.image_editing_failed)
-                    return@getFileOutputStream
-                }
                 ensureBackgroundThread {
                     try {
-                        out.use { o -> backup.inputStream().use { it.copyTo(o) }; o.flush() }
-                        val got = File(path).takeIf { it.isFile }?.length()
-                        if (got != null && got != expected) {
+                        // azu27 第五輪（Codex 第 2 項）：抄完重新讀照片逐位元組比對原圖（讀不回來也算失敗，原本讀不到長度就當成功、
+                        // 還把原圖備份刪掉）；失敗就把編輯後的版本寫回去，寫不回去兩份都留在 App 裡。原圖備份不管怎樣都不刪，除非確認成功
+                        val r = org.fossify.gallery.azu.AzuSafeWrite.commitDirect(
+                            backup, out, before, azuRescueDir(),
+                            read = { getFileInputStreamSync(path) },
+                            reopen = { getFileOutputStreamSync(path, path.getMimeType()) },
+                            keepStage = true,
+                        )
+                        if (r != org.fossify.gallery.azu.AzuSafeWrite.Direct.OK) {
                             org.fossify.commons.helpers.AzuTakenKeep.forget(listOf(path))
-                            toast(R.string.image_editing_failed)
+                            if (r == org.fossify.gallery.azu.AzuSafeWrite.Direct.RESCUED) {
+                                toast(R.string.azu_direct_rescued, Toast.LENGTH_LONG)
+                            } else {
+                                toast(R.string.image_editing_failed)
+                            }
                             return@ensureBackgroundThread
                         }
                         org.fossify.commons.helpers.AzuTakenKeep.commit(path, takenOp)

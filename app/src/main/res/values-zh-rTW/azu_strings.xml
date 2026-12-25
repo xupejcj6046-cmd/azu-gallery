@@ -392,4 +392,6 @@
     <string name="azu_edit_taken_unknown">系統暫時讀不到這張的拍攝日期，這次沒存，編輯內容還在，等幾秒再按一次儲存</string>
     <!-- azu27 第五輪：Android 11 以上手動修正拍攝日期只改阿梓相簿自己的日期表 -->
     <string name="azu_dates_fixed_app_only">已修正阿梓相簿裡顯示的日期。Android 11 以上系統不讓 App 改照片本身的拍攝日期，其他 App 看到的不變</string>
+    <!-- azu27 第五輪：直接寫進照片失敗、也放不回去的時候 -->
+    <string name="azu_direct_rescued">這次沒寫成功，照片可能不完整。寫入前的版本和這次的結果都留在 App 裡沒刪；照片有原圖備份的話，可以在看圖頁按「復原成原始照片」</string>
 </resources>

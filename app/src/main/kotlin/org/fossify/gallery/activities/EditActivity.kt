@@ -37,6 +37,11 @@ import org.fossify.commons.extensions.beVisibleIf
 import org.fossify.commons.extensions.checkAppSideloading
 import org.fossify.commons.extensions.getCompressionFormat
 import org.fossify.commons.extensions.getFileOutputStream
+import org.fossify.commons.extensions.getFileOutputStreamSync
+import org.fossify.commons.extensions.getFileInputStreamSync
+import org.fossify.commons.extensions.getDoesFilePathExist
+import org.fossify.commons.extensions.getMimeType
+import org.fossify.commons.extensions.tryFastDocumentDelete
 import org.fossify.commons.extensions.getFilenameFromPath
 import org.fossify.commons.extensions.getProperBackgroundColor
 import org.fossify.commons.extensions.getProperPrimaryColor
@@ -1397,15 +1402,16 @@ class EditActivity : BaseCropActivity() {
                         // 換不上（檔案系統不支援改名）：照原本的方式直接寫（要蓋掉的檔上面已經備份）。
                         // 先在暫存區壓好、抄好 EXIF 並確認，才打開目標檔（打開就會清空），抄不進去就不碰目標檔
                         val encoded = azuEncodeWithExif(mustKeepDates = !isCropIntent) { azuCompressTo(bitmap, file, it) }
-                        if (encoded != null) {
+                        // azu27 第五輪（Codex 第 2 項，Claude 第 7 項）：打開目標（會清空）之前先存一份寫入前的版本，存不下來就不寫
+                        val before = if (encoded == null) null else
+                            AzuSafeWrite.keepBefore(azuRescueDir(), file.name, getDoesFilePathExist(path)) { getFileInputStreamSync(path) }
+                        if (encoded != null && before == null) {
+                            encoded.delete()
+                            toast(R.string.image_editing_failed)
+                        } else if (encoded != null && before != null) {
                             val fileDirItem = FileDirItem(path, path.getFilenameFromPath())
                             getFileOutputStream(fileDirItem, true) {
-                                if (it != null) {
-                                    saveEncodedToFile(file, encoded, it)
-                                } else {
-                                    encoded.delete()
-                                    toast(R.string.image_editing_failed)
-                                }
+                                saveEncodedToFile(file, encoded, it, before)
                             }
                         }
                         }
@@ -1431,12 +1437,23 @@ class EditActivity : BaseCropActivity() {
 
     private fun azuSourceFile(): File? = azuSourceUri?.takeIf { it.scheme == "file" }?.path?.let { File(it) }?.takeIf { it.isFile }
 
-    /** 把已經壓好、抄好 EXIF 的暫存檔整份寫進目標（直接寫，換不上暫存檔時用） */
-    private fun saveEncodedToFile(file: File, encoded: File, out: OutputStream) {
-        // 抄完對長度（讀不到檔案大小的位置不比）；不管成功與否都刪掉暫存檔
-        val ok = AzuSafeWrite.commitDirect(encoded, out) { file.takeIf { it.isFile }?.length() }
-        if (!ok) {
-            toast(R.string.image_editing_failed)
+    private fun azuRescueDir() = File(filesDir, AzuSafeWrite.RESCUE_DIR)
+
+    /**
+     * 把已經壓好、抄好 EXIF 的暫存檔整份寫進目標（直接寫，換不上暫存檔時用；[out] null = 打不開，目標沒動）。
+     * azu27 第五輪（Codex 第 2 項，Claude 第 7 項）：抄完重新讀目標逐位元組比對（讀不回來也算失敗，原本讀不到長度就當成功）；
+     * 失敗用寫入前的版本 [before] 寫回去，寫不回去兩份都留在 App 裡、提示使用者。編輯畫面不關，內容還在
+     */
+    private fun saveEncodedToFile(file: File, encoded: File, out: OutputStream?, before: AzuSafeWrite.Before) {
+        val path = file.absolutePath
+        val r = AzuSafeWrite.commitDirect(
+            encoded, out, before, azuRescueDir(),
+            read = { getFileInputStreamSync(path) },
+            reopen = { getFileOutputStreamSync(path, path.getMimeType()) },
+            discard = { if (!file.delete() && file.exists()) tryFastDocumentDelete(path, false) },
+        )
+        if (r != AzuSafeWrite.Direct.OK) {
+            if (r == AzuSafeWrite.Direct.RESCUED) toast(R.string.azu_direct_rescued, android.widget.Toast.LENGTH_LONG) else toast(R.string.image_editing_failed)
             return
         }
         // Azu 相簿：直接寫進原檔（換不上暫存檔時）一樣要換縮圖鍵，不然回到相簿看到的還是舊圖（走 AzuSafeWrite 的已經換過）
@@ -1463,7 +1480,6 @@ class EditActivity : BaseCropActivity() {
         }
 
         ensureBackgroundThread {
-            var out: OutputStream? = null
             var encoded: File? = null
             try {
                 // Codex 審查 12/25 第 5 項：先在暫存區壓好、抄好 EXIF 並確認，才打開目標（"wt" 一打開就清空）。
@@ -1473,9 +1489,48 @@ class EditActivity : BaseCropActivity() {
                     ?: return@ensureBackgroundThread
                 // azu27 審查（Codex 第 16 項）：內容換過的修改時間 = 寫入前「這個目標」的時間 + 1 秒，打開（清空）之前讀
                 val azuTargetBefore = if (!isCropCommit && !isCropIntent && uri == azuSourceUri) AzuKeepDates.sourceTime(this, uri) else 0L
-                out = contentResolver.openOutputStream(uri, "wt")
-                    ?: contentResolver.openOutputStream(uri)
+                // azu27 第五輪（Codex 第 2 項同類）：存回別的 App 給的網址也是直接寫（沒有原圖備份）。打開之前先存一份寫入前的版本，
+                // 寫完讀回逐位元組比對，失敗就放回去。寫回正在編輯的這張時一定要存得下來，不然不寫；
+                // 別的 App 指定的輸出位置原本是空的（或讀不到）就當成原本沒有
+                val read = { contentResolver.openInputStream(uri) }
+                val before = AzuSafeWrite.keepBefore(
+                    azuRescueDir(), getFilenameFromContentUri(uri) ?: uri.lastPathSegment ?: "",
+                    targetExists = uri == azuSourceUri || azuUriHasContent(uri), read = read,
+                )
+                if (before == null) {
+                    toast(R.string.image_editing_failed)
+                    return@ensureBackgroundThread
+                }
+                val open = {
+                    contentResolver.openOutputStream(uri, "wt")
+                        ?: contentResolver.openOutputStream(uri)
+                }
+                var openError: Exception? = null
+                val out = try {
+                    open()
+                } catch (e: Exception) {
+                    openError = e
+                    null
+                }
+                val staged: File = encoded ?: return@ensureBackgroundThread
+                encoded = null // 交給 commitDirect 處理（成功、失敗都會清掉）
+                val r = AzuSafeWrite.commitDirect(staged, out, before, azuRescueDir(), read = read, reopen = {
+                    try {
+                        open()
+                    } catch (_: Exception) {
+                        null
+                    }
+                })
+                if (r == AzuSafeWrite.Direct.RESCUED) {
+                    toast(R.string.azu_direct_rescued, android.widget.Toast.LENGTH_LONG)
+                    return@ensureBackgroundThread
+                }
                 if (out == null) {
+                    // 打不開（目標確認過沒被動到）：跟原本一樣，打不開的丟例外就顯示錯誤，回傳空的就改問要不要另存
+                    if (openError != null) {
+                        showErrorToast(openError)
+                        return@ensureBackgroundThread
+                    }
                     val (path, append) = proposeNewFilePath(uri)
                     runOnUiThread {
                         SaveAsDialog(this, path, append) { path ->
@@ -1484,13 +1539,12 @@ class EditActivity : BaseCropActivity() {
                     }
                     return@ensureBackgroundThread
                 }
-
-                encoded.inputStream().use { it.copyTo(out) }
-                out.flush()
+                if (r != AzuSafeWrite.Direct.OK) {
+                    toast(R.string.image_editing_failed)
+                    return@ensureBackgroundThread
+                }
                 // Azu 相簿：存回原本那張（不是別的 App 指定的輸出位置）時，把修改時間改回原檔的
                 if (!isCropCommit && !isCropIntent && uri == azuSourceUri) {
-                    out.close()
-                    out = null
                     // 內容換過：寫入前的時間再加 1 秒（Google 相簿才會換新圖，見 AzuMediaDates.afterContentChange）
                     AzuKeepDates.restoreContentUri(this, uri, org.fossify.gallery.azu.AzuMediaDates.afterContentChange(azuTargetBefore))
                     // 存回原本那張：修改時間改回原本的，縮圖鍵要換（見 AzuThumbKeys.contentChanged）
@@ -1512,10 +1566,16 @@ class EditActivity : BaseCropActivity() {
             } catch (e: Exception) {
                 showErrorToast(e)
             } finally {
-                try { out?.close() } catch (_: Exception) {}
                 encoded?.delete()
             }
         }
+    }
+
+    /** 這個網址現在有沒有內容（讀得到至少 1 個位元組）；讀不到也當沒有 */
+    private fun azuUriHasContent(uri: Uri): Boolean = try {
+        contentResolver.openInputStream(uri)?.use { it.read() >= 0 } ?: false
+    } catch (_: Exception) {
+        false
     }
 
     /**
