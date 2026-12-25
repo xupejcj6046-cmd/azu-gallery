@@ -38,17 +38,26 @@ class AzuCopyMoveTest {
     @Test
     fun protectedMovesWaitForTheSystemAnswer() {
         val task = src("org/fossify/commons/asynctasks/CopyMoveTask.kt")
-        val post = task.substringAfter("override fun onPostExecute(success: Boolean) {").substringBefore("\n    }\n")
+        // 做完（onPostExecute，萬一被取消也一樣）都走 finishTask
+        assertTrue(task.substringAfter("override fun onPostExecute(success: Boolean) {").substringBefore("\n    }\n").contains("finishTask(success)"))
+        assertTrue(task.substringAfter("override fun onCancelled(result: Boolean?) {").substringBefore("\n    }\n").contains("finishTask(result == true)"))
+        val post = task.substringAfter("private fun finishTask(success: Boolean) {").substringBefore("\n    }\n")
         // 先等受保護原檔的刪除結果，才回報（原本先叫系統確認框、馬上就回報搬移成功）
         assertTrue(post.contains("deleteProtectedFiles { report(success) }"))
         assertFalse(post.contains("copySucceededWithResults("))
         assertFalse(post.contains("copyFailed("))
+        // azu27 第五輪（Codex 第 19 項）：畫面關掉了也結算（原本直接 return），只是不跳系統確認框；進度跑滿不再取消工作
+        assertTrue(post.contains("if (activity.isFinishing || activity.isDestroyed) {\n            report(success)\n        } else {"))
+        assertFalse(task.contains("cancel(true)"))
         val protectedDel = task.substringAfter("private fun deleteProtectedFiles(done: () -> Unit) {").substringBefore("\n    companion object")
         assertTrue(protectedDel.contains("if (mFileDirItemsToDelete.isEmpty()) {\n            done()\n            return\n        }"))
-        // 網址在背景查（Codex 第 18 項），確認框在主執行緒跳
-        assertTrue(protectedDel.indexOf("ensureBackgroundThread {") in 0 until protectedDel.indexOf("getFileUrisFromFileDirItems(items)"))
-        assertTrue(protectedDel.indexOf("getFileUrisFromFileDirItems(items)") < protectedDel.indexOf("activity.runOnUiThread {"))
+        // 網址在背景查（Codex 第 18 項），確認框在主執行緒跳；只送媒體庫裡路徑對得上的（第五輪 Codex 第 11 項）
+        assertFalse(protectedDel.contains("getFileUrisFromFileDirItems("))
+        assertTrue(protectedDel.indexOf("ensureBackgroundThread {") in 0 until protectedDel.indexOf("getUrisPathsFromFileDirItems(items).second"))
+        assertTrue(protectedDel.indexOf("getUrisPathsFromFileDirItems(items).second") < protectedDel.indexOf("activity.runOnUiThread {"))
         assertTrue(protectedDel.indexOf("activity.runOnUiThread {") < protectedDel.indexOf("activity.deleteSDK30Uris(fileUris)"))
+        // 一個網址都沒有、畫面關掉了：不問，照樣往下結算（原本畫面關掉就停在這裡，永遠不回報）
+        assertTrue(protectedDel.contains("if (fileUris.isEmpty() || activity.isFinishing || activity.isDestroyed) {\n                    done()\n                    return@runOnUiThread\n                }"))
         // 系統回覆之後（不管允許、取消）：只清真的刪掉的媒體庫紀錄，再往下走
         val answer = protectedDel.substringAfter("activity.deleteSDK30Uris(fileUris) { _ ->")
         assertTrue(answer.contains("if (!activity.getDoesFilePathExist(it.path)) activity.deleteFromMediaStore(it.path)"))
@@ -59,10 +68,19 @@ class AzuCopyMoveTest {
         assertTrue(report.contains("if (success || results.isNotEmpty()) {"))
         assertTrue(report.contains("mListener.copySucceededWithResults(copyOnly, copiedAll, mDestinationPath, oneFile, results, kept)"))
         assertTrue(report.contains("val copiedAll = success && !transferFailed && mTransferredFiles.size >= mFileCountToCopy"))
-        // 一般（不受保護）的原檔：刪掉了才清媒體庫紀錄
+        assertFalse("畫面關掉了也要交回去（Codex 第 19 項）", report.contains("return@runOnUiThread"))
+        // azu27 第五輪（Codex 第 11 項）：每一條刪原檔的路都有結果：已經刪掉、排隊一次問系統、或等 deleteFileBg 回報（行為見 AzuSourceDeleteTest）
         val delSource = task.substringAfter("private fun deleteSourceFile(source: FileDirItem) {").substringBefore("\n    }\n")
-        assertTrue(delSource.contains("if (!activity.getDoesFilePathExist(source.path)) activity.deleteFromMediaStore(source.path)"))
-        assertFalse(delSource.contains("            activity.deleteFromMediaStore(source.path)\n"))
+        assertTrue(delSource.contains("AzuSourceDelete.Way.DELETED -> activity.deleteFromMediaStore(path)"))
+        assertTrue(delSource.contains("AzuSourceDelete.Way.ASK_SYSTEM -> mFileDirItemsToDelete.add(source)"))
+        assertTrue(delSource.contains("activity.deleteFileBg(source, isDeletingMultipleFiles = false) { done.countDown() }"))
+        assertTrue(delSource.indexOf("done.await(DELETE_WAIT_SECONDS, TimeUnit.SECONDS)") > delSource.indexOf("activity.deleteFileBg("))
+        // 等完才看原檔還在不在：刪掉了才清媒體庫紀錄（刪失敗的原檔要留在相簿裡）
+        assertTrue(delSource.indexOf("if (!activity.getDoesFilePathExist(path)) activity.deleteFromMediaStore(path)") > delSource.indexOf("done.await("))
+        assertEquals(2, Regex("""deleteFromMediaStore\(""").findAll(delSource).count())
+        // 抄好、核對好才記結果，刪原檔在記完之後（刪不掉的結算時當複製）
+        val copyFile = task.substringAfter("private fun copyFile(").substringBefore("private fun updateLastModifiedValues(")
+        assertTrue(copyFile.indexOf("mResults.add(source.path to destination.path)") in 0 until copyFile.indexOf("deleteSourceFile(source)"))
     }
 
     @Test
@@ -78,6 +96,25 @@ class AzuCopyMoveTest {
         assertTrue(failed.indexOf("funAfterSdk30Action = null") < failed.indexOf("callback(false)"))
         val listener = src("org/fossify/commons/interfaces/CopyMoveListener.kt")
         assertTrue(listener.contains("keptSources: Set<String> = emptySet()"))
+    }
+
+    @Test
+    fun failuresAreSummedUpInOneLocalizedMessage() {
+        // azu27 第五輪（Claude 第 11 項）：沒做成的不再一張跳一個寫死的中文提示，最後合成一句（字串資源，英文介面也看得懂）
+        val task = src("org/fossify/commons/asynctasks/CopyMoveTask.kt")
+        val copyFile = task.substringAfter("private fun copyFile(").substringBefore("private fun updateLastModifiedValues(")
+        assertFalse(copyFile.contains("showErrorToast("))
+        assertFalse(Regex("""IOException\("[^"]*[\u4e00-\u9fff]""").containsMatchIn(task))
+        assertEquals(4, Regex("""throw Failure\(R\.string\.azu_""").findAll(task).count())
+        val report = task.substringAfter("private fun report(success: Boolean) {").substringBefore("\n    }\n")
+        assertTrue(report.contains("activity.toast(activity.getString(R.string.azu_taken_unknown_skipped, unknownTaken), Toast.LENGTH_LONG)"))
+        assertTrue(report.contains("val text = if (copyOnly) R.string.azu_copy_some_failed else R.string.azu_move_some_failed"))
+        val res = listOf(File("src/main/res"), File("commons/src/main/res"), File("commons/commons/src/main/res")).first { it.isDirectory }
+        listOf("values", "values-zh-rTW").forEach { dir ->
+            val xml = File(res, "$dir/azu_commons.xml").readText()
+            listOf("azu_copy_some_failed", "azu_move_some_failed", "azu_copy_target_exists", "azu_copy_target_missing", "azu_move_source_changed", "azu_move_date_not_kept")
+                .forEach { assertTrue("$dir $it", xml.contains("name=\"$it\"")) }
+        }
     }
 
     // ---------------- Codex 第 13 項 ----------------

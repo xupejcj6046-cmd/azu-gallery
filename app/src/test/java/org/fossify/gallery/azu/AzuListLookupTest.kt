@@ -28,7 +28,8 @@ class AzuListLookupTest {
         assertFalse(media.contains("media.firstOrNull { (it as? Medium)?.path?.let { p -> pathKey(p) } == key }"))
         val update = media.substringAfter("fun updateMedia(").substringBefore("\n    }\n")
         assertTrue(update.indexOf("media = thumbnailItems") in 0 until update.indexOf("retainPathKeys("))
-        assertTrue(update.indexOf("retainPathKeys(") < update.indexOf("finishActMode()"))
+        // azu27 第五輪（Codex 第 26 項）：結束多選之後才收回選取編號（原本先收，被選著、已經不在清單裡的會多留一輪）
+        assertTrue(update.indexOf("finishActMode()") in 0 until update.indexOf("retainPathKeys("))
 
         val dirs = code("adapters/DirectoryAdapter.kt")
         val keyPos = dirs.substringAfter("override fun getItemKeyPosition(key: Int): Int {").substringBefore("\n    }\n")
@@ -76,6 +77,11 @@ class AzuListLookupTest {
         val read = setup.indexOf("val textToSearch = searchText ?: binding.mainMenu.getCurrentQuery()")
         assertTrue(hop in 0 until read)
         assertTrue(setup.indexOf("if (Looper.myLooper() != Looper.getMainLooper()) {") in 0 until read)
+        // azu27 第五輪（Codex 第 23 項）：重建清單（第一次、換顯示方式）和更新清單都先照搜尋文字過濾
+        val body = main.substringAfter("private fun setupAdapter(").substringBefore("private fun setupScrollDirection()")
+        val filter = body.indexOf(".filter { it.name.contains(textToSearch, true) }")
+        assertEquals(1, Regex("""\.filter \{ it\.name\.contains\(textToSearch, true\) \}""").findAll(body).count())
+        assertTrue(filter in body.indexOf("val textToSearch = searchText ?: binding.mainMenu.getCurrentQuery()") until body.indexOf("if (currAdapter == null || forceRecreate) {"))
     }
 
     @Test

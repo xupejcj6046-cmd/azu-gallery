@@ -745,12 +745,10 @@ class DirectoryAdapter(
         }
 
         val fileDirItems = paths.map { FileDirItem(it, it.getFilenameFromPath()) } as ArrayList<FileDirItem>
-        activity.tryCopyMoveFilesTo(fileDirItems, isCopyOperation) { _, results, sourceDates ->
+        activity.tryCopyMoveFilesTo(fileDirItems, isCopyOperation) { _, _ ->
             // Azu 相簿（12/25）：不再跑 fixDateTaken；拍攝時間由 rescanPaths 放回來源原本的值。
-            // 用實際的目的路徑（保留兩者改過名的）：App 日期表、收藏、標籤跟著走（原本搬移時收藏沒跟著搬）
-            // azu27 審查（Claude 第 1 項）：用動作前讀好的來源日期紀錄（搬的過程中別的重新整理可能先清掉）
-            org.fossify.gallery.azu.AzuDateTakenKeep.afterCopyMove(activity, results, isCopyOperation, sourceDates)
-
+            // App 日期表、收藏、標籤跟著實際的目的路徑走（原本搬移時收藏沒跟著搬）：都在 tryCopyMoveFilesTo 裡做
+            // （azu27 第五輪 Codex 第 19 項：畫面關掉了也照做），這裡只重新整理畫面
             config.tempFolderPath = ""
             listener?.refreshItems()
             finishActMode()
@@ -976,6 +974,9 @@ class DirectoryAdapter(
             fillLockedFolders()
             pinnedFolders = config.pinnedFolders
             azuRebuildRows()
+            // azu27 第五輪（Codex 第 26 項）：清單換掉了，位置對照表放掉舊清單
+            azuDirPositions.invalidate()
+            azuRowPositions.invalidate()
             notifyDataSetChanged()
             // Azu 相簿 12/25：背景重新整理（例如漫畫檔封面做好了）不要把正在多選的取消掉；拖曳排序中照舊結束
             if (isDragAndDropping) finishActMode() else keepSelectionAfterDataChange()

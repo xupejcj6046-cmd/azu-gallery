@@ -346,11 +346,12 @@ class AzuTakenKeepTest {
     @Test
     fun sdCardRenameAlsoKeepsTheDate() {
         // azu27 審查（Codex 第 14 項）：記憶卡（Android 8～10 走 SAF）改名：改名前查好，確定新名字在了才登記，再掃描
+        // （azu27 第五輪 Codex 第 20 項：「新名字在了」改成核對真的改成要的名字、是同一張，見 AzuRenameCheckTest）
         val act = src("org/fossify/commons/extensions/Activity.kt")
         val saf = act.substringAfter("} else if (needsStupidWritePermissions(newPath)) {").substringBefore("} else renameCasually(")
         val before = saf.indexOf("AzuTakenKeep.before(applicationContext, oldPath)")
         val rename = saf.indexOf("DocumentsContract.renameDocument(")
-        val exists = saf.indexOf("if (azuIsFile && !getDoesFilePathExist(newPath)) {")
+        val exists = saf.indexOf("if (!org.fossify.commons.helpers.AzuRenameCheck.renamedAsAsked(azuNewName, azuActualName, azuNewExists, azuNewSize, azuSizeBefore, azuOldGone)) {")
         val keep = saf.indexOf("AzuTakenKeep.keepCommitted(newPath, takenBefore, source = oldPath)")
         val scan = saf.indexOf("rescanPaths(arrayListOf(oldPath, newPath))")
         assertTrue(before in 0 until rename)
@@ -366,7 +367,7 @@ class AzuTakenKeepTest {
         val copyFile = task.substringAfter("private fun copyFile(").substringBefore("private fun updateLastModifiedValues(")
         // 來源的值在複製（搬移會刪來源）之前查，確定目的檔在了才登記
         assertTrue(copyFile.indexOf("AzuTakenKeep.before(") in 0 until copyFile.indexOf("AzuTransfer.copy("))
-        assertTrue(copyFile.indexOf("AzuTakenKeep.keepCommitted(") > copyFile.indexOf("throw IOException(\"找不到目的檔案"))
+        assertTrue(copyFile.indexOf("AzuTakenKeep.keepCommitted(") > copyFile.indexOf("throw Failure(R.string.azu_copy_target_missing)"))
         assertTrue(copyFile.indexOf("AzuTakenKeep.keepCommitted(") < copyFile.indexOf("deleteSourceFile(source)"))
         // 交回實際的目的路徑（保留兩者改過名的）
         assertTrue(copyFile.contains("mResults.add(source.path to destination.path)"))

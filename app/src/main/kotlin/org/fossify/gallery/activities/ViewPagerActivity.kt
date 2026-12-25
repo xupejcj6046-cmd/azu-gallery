@@ -1053,12 +1053,10 @@ class ViewPagerActivity : BaseViewerActivity(), ViewPager.OnPageChangeListener, 
         }
 
         val fileDirItems = arrayListOf(FileDirItem(currPath, currPath.getFilenameFromPath()))
-        tryCopyMoveFilesTo(fileDirItems, isCopyOperation) { _, results, sourceDates ->
+        tryCopyMoveFilesTo(fileDirItems, isCopyOperation) { _, _ ->
             // Azu 相簿（12/25）：不再跑 fixDateTaken；拍攝時間由 rescanPaths 放回來源原本的值。
-            // 用實際的目的路徑（保留兩者改過名的）：App 日期表、收藏、標籤跟著走（AzuDateTakenKeep.afterCopyMove）
-            // azu27 審查（Claude 第 1 項）：用動作前讀好的來源日期紀錄（搬的過程中別的重新整理可能先清掉）
-            AzuDateTakenKeep.afterCopyMove(this, results, isCopyOperation, sourceDates)
-
+            // App 日期表、收藏、標籤跟著實際的目的路徑走（保留兩者改過名的），用動作前讀好的來源日期紀錄：
+            // 都在 tryCopyMoveFilesTo 裡做（azu27 第五輪 Codex 第 19 項：畫面關掉了也照做），這裡只重新整理畫面
             config.tempFolderPath = ""
             if (!isCopyOperation) {
                 refreshViewPager()

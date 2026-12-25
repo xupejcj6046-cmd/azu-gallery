@@ -37,20 +37,51 @@ class AzuDateTakenFlowsTest {
         assertTrue(manual.contains("AzuTakenKeep.forget(paths)"))
         val adapter = code("adapters/MediaAdapter.kt")
         assertTrue(adapter.contains("R.id.cab_fix_date_taken -> fixDateTaken()"))
-        assertTrue(adapter.substringAfter("private fun fixDateTaken() {").substringBefore("private fun ").contains("activity.fixDateTakenByUser(getSelectedPaths(), true)"))
+        // azu27 第五輪（Claude 第 9 項）：選了哪些在畫面執行緒先取好，才到背景去修
+        val fix = adapter.substringAfter("private fun fixDateTaken() {").substringBefore("private fun ")
+        assertTrue(fix.indexOf("val paths = getSelectedPaths()") in 0 until fix.indexOf("ensureBackgroundThread {"))
+        assertTrue(fix.contains("activity.fixDateTakenByUser(paths, true)"))
+    }
+
+    @Test
+    fun batchRenameRollbackMovesTheMediaRowBack() {
+        // azu27 第五輪（Claude 第 8 項）：批次改名中途失敗、從暫時名改回原名時，Android 8～10 媒體庫那筆也改回原名
+        // （原本只改檔名，媒體庫還指向暫時名字，之後系統掃描原路徑會重算拍攝時間、可能差 8 小時）
+        val rollback = code("azu/AzuBatchRename.kt").substringAfter("tracker.stuck().forEach { (temp, original) ->").substringBefore("stuck.add(")
+        val back = rollback.indexOf("tempFile.renameTo(File(original))")
+        val row = rollback.indexOf("records.execute { if (!isRPlus()) app.updateInMediaStoreSync(temp, original) }")
+        assertTrue(back >= 0)
+        assertTrue(row > back)
+        assertTrue(row < rollback.indexOf("afterStep(temp, original, original)"))
+    }
+
+    @Test
+    fun selectionIsTakenOnTheMainThread() {
+        // azu27 第五輪（Claude 第 9 項）：隱藏、加入最愛也一樣，選了哪些在畫面執行緒先取好
+        val adapter = code("adapters/MediaAdapter.kt")
+        listOf("private fun toggleFileVisibility(hide: Boolean) {", "private fun toggleFavorites(add: Boolean) {").forEach { start ->
+            val fn = adapter.substringAfter(start).substringBefore("\n    }\n")
+            assertTrue(start, fn.indexOf("val selected = getSelectedItems()") in 0 until fn.indexOf("ensureBackgroundThread {"))
+            assertFalse(start, fn.substringAfter("ensureBackgroundThread {").contains("getSelectedItems()"))
+        }
+        // 清單換掉時位置對照表放掉舊清單（Codex 第 26 項）
+        assertTrue(adapter.substringAfter("fun updateMedia(").substringBefore("\n    fun ").contains("azuPositions.invalidate()"))
+        val dirs = code("adapters/DirectoryAdapter.kt").substringAfter("fun updateDirs(").substringBefore("\n    fun ")
+        assertTrue(dirs.contains("azuDirPositions.invalidate()"))
+        assertTrue(dirs.contains("azuRowPositions.invalidate()"))
     }
 
     @Test
     fun copyAndMoveUseTheActualDestinations() {
         listOf("activities/ViewPagerActivity.kt", "adapters/DirectoryAdapter.kt", "adapters/MediaAdapter.kt").forEach { f ->
             val c = code(f)
-            val copy = c.substringAfter("tryCopyMoveFilesTo(fileDirItems, isCopyOperation) {").substringBefore("\n    }\n")
-            assertTrue(f, copy.contains("results, sourceDates ->"))
-            // azu27 審查（Claude 第 1 項）：用動作前讀好的來源 App 日期紀錄
-            assertTrue(f, copy.contains("AzuDateTakenKeep.afterCopyMove(activity, results, isCopyOperation, sourceDates)") || copy.contains("AzuDateTakenKeep.afterCopyMove(this, results, isCopyOperation, sourceDates)"))
-            // 重新整理資料夾（會清掉「快取有、資料夾已沒有」的日期紀錄）要等日期表搬好才做：只能在 afterCopyMove 的回呼裡
+            val copy = c.substringAfter("tryCopyMoveFilesTo(fileDirItems, isCopyOperation").substringBefore("\n    }\n")
+            // azu27 第五輪（Codex 第 19 項）：日期表、收藏、標籤由 tryCopyMoveFilesTo 自己搬（畫面關掉了也照做），呼叫的地方不再搬一次
+            assertTrue(f, copy.contains("{ _, _ ->"))
+            assertFalse(f, copy.contains("afterCopyMove("))
+            // 重新整理資料夾（會清掉「快取有、資料夾已沒有」的日期紀錄）要等日期表搬好才做：只能放在 afterData（afterCopyMove 的回呼）
             val firstRescan = copy.indexOf("rescanFolderMedia(")
-            if (firstRescan >= 0) assertTrue(f, firstRescan > copy.indexOf("AzuDateTakenKeep.afterCopyMove("))
+            if (firstRescan >= 0) assertTrue(f, firstRescan in copy.indexOf("afterData = { destinationPath ->") until copy.indexOf("{ _, _ ->"))
             // 不再用「目的資料夾/原檔名」猜（保留兩者時是 A(1).jpg）
             assertFalse(f, copy.contains("/\${it.name}\""))
             assertFalse(f, copy.contains("/\${currPath.getFilenameFromPath()}\""))
@@ -62,13 +93,17 @@ class AzuDateTakenFlowsTest {
         assertTrue(tryCopy.contains("{ dest, results, keptSources ->"))
         assertTrue(tryCopy.contains("val (moved, copied) = AzuDateTakenKeep.splitKept(results, keptSources)"))
         assertTrue(tryCopy.contains("if (copied.isNotEmpty()) AzuDateTakenKeep.afterCopyMove(applicationContext, copied, isCopy = true, sourceDates)"))
-        assertTrue(tryCopy.contains("callback(dest, moved, sourceDates)"))
+        // azu27 審查（Claude 第 1 項）：用動作前讀好的來源 App 日期紀錄；azu27 第五輪（Codex 第 19 項）：畫面關掉了也搬，
+        // 畫面的回呼只在畫面還在時叫、在日期表交出去之後
+        assertTrue(tryCopy.contains("AzuDateTakenKeep.afterCopyMove(applicationContext, moved, isCopyOperation, sourceDates) { afterData?.invoke(dest) }"))
+        assertTrue(tryCopy.contains("if (!isFinishing && !isDestroyed) callback(dest, moved)"))
+        assertTrue(tryCopy.indexOf("afterCopyMove(applicationContext, moved") < tryCopy.indexOf("callback(dest, moved)"))
         assertFalse(tryCopy.contains("copyMoveResults"))
         // 來源的 App 日期紀錄在背景、動作開始之前讀
         assertTrue(tryCopy.indexOf("ensureBackgroundThread {") in 0 until tryCopy.indexOf("AzuDateTakenKeep.readAppDates("))
         assertTrue(tryCopy.indexOf("AzuDateTakenKeep.readAppDates(") < tryCopy.indexOf("copyMoveFilesTo(fileDirItems"))
-        val media = code("adapters/MediaAdapter.kt").substringAfter("tryCopyMoveFilesTo(fileDirItems, isCopyOperation) {").substringBefore("\n    }\n")
-        val callback = media.substringAfter("AzuDateTakenKeep.afterCopyMove(activity, results, isCopyOperation, sourceDates) {")
+        val media = code("adapters/MediaAdapter.kt").substringAfter("tryCopyMoveFilesTo(fileDirItems, isCopyOperation").substringBefore("\n    }\n")
+        val callback = media.substringAfter("afterData = { destinationPath ->").substringBefore("{ _, _ ->")
         assertTrue(callback.contains("app.rescanFolderMedia(destinationPath)"))
         assertTrue(callback.contains("app.rescanFolderMedia(sourceFolder)"))
         val keep = code("azu/AzuDateTakenKeep.kt")

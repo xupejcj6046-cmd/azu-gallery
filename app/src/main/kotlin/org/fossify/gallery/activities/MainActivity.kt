@@ -1700,6 +1700,14 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
             allDirs = mDirs,
             currentPathPrefix = mCurrentPathPrefix
         ).clone() as ArrayList<Directory>
+        // azu27 第五輪（Codex 第 23 項）：搜尋中的過濾放在建立、更新清單共用的地方
+        // （原本只有更新時過濾，重建清單時搜尋框有字也顯示全部資料夾）
+        if (textToSearch.isNotEmpty()) {
+            dirsToShow = dirsToShow
+                .filter { it.name.contains(textToSearch, true) }
+                .sortedBy { !it.name.startsWith(textToSearch, true) }
+                .toMutableList() as ArrayList
+        }
 
         if (currAdapter == null || forceRecreate) {
             initZoomListener()
@@ -1725,6 +1733,7 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
             }.apply {
                 setupZoomListener(mZoomListener)
                 azuSectionsAllowed = textToSearch.isEmpty() // Azu 相簿：搜尋中不分區
+                if (textToSearch.isNotEmpty()) checkPlaceholderVisibility(dirsToShow)
                 runOnUiThread {
                     binding.directoriesGrid.adapter = this
                     setupScrollDirection()
@@ -1736,12 +1745,6 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
             }
         } else {
             runOnUiThread {
-                if (textToSearch.isNotEmpty()) {
-                    dirsToShow = dirsToShow
-                        .filter { it.name.contains(textToSearch, true) }
-                        .sortedBy { !it.name.startsWith(textToSearch, true) }
-                        .toMutableList() as ArrayList
-                }
                 checkPlaceholderVisibility(dirsToShow)
 
                 (binding.directoriesGrid.adapter as? DirectoryAdapter)?.apply {

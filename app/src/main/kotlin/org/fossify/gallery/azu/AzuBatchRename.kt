@@ -10,6 +10,7 @@ import org.fossify.commons.extensions.isExternalStorageManager
 import org.fossify.commons.extensions.renameFile
 import org.fossify.commons.extensions.setupDialogStuff
 import org.fossify.commons.extensions.toast
+import org.fossify.commons.extensions.updateInMediaStoreSync
 import org.fossify.commons.helpers.ensureBackgroundThread
 import org.fossify.commons.helpers.isRPlus
 import org.fossify.commons.views.MyTextView
@@ -130,6 +131,9 @@ object AzuBatchRename {
                 if (!tempFile.exists()) return@forEach
                 if (!File(original).exists() && tempFile.renameTo(File(original))) {
                     org.fossify.commons.helpers.AzuRenameJournal.end(journals.remove(temp))
+                    // azu27 第五輪（Claude 第 8 項）：Android 8～10 媒體庫那筆也改回原名（直接改路徑，拍攝時間不動）。原本只改檔名，
+                    // 媒體庫還指向暫時名字、原路徑沒有紀錄，之後系統掃描會重算拍攝時間（可能差 8 小時）。Android 11 以上系統改名時自己會更新
+                    records.execute { if (!isRPlus()) app.updateInMediaStoreSync(temp, original) }
                     afterStep(temp, original, original)
                     return@forEach
                 }

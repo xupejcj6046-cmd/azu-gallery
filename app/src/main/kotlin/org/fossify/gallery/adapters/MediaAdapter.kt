@@ -410,8 +410,10 @@ class MediaAdapter(
     }
 
     private fun toggleFileVisibility(hide: Boolean) {
+        // azu27 第五輪（Claude 第 9 項）：選了哪些在畫面執行緒先取好（清單、位置對照表在畫面執行緒換，背景去查可能撞上）
+        val selected = getSelectedItems()
         ensureBackgroundThread {
-            getSelectedItems().forEach {
+            selected.forEach {
                 activity.toggleFileVisibility(it.path, hide)
             }
             activity.runOnUiThread {
@@ -422,8 +424,10 @@ class MediaAdapter(
     }
 
     private fun toggleFavorites(add: Boolean) {
+        // azu27 第五輪（Claude 第 9 項）：選了哪些在畫面執行緒先取好
+        val selected = getSelectedItems()
         ensureBackgroundThread {
-            getSelectedItems().forEach {
+            selected.forEach {
                 it.isFavorite = add
                 activity.updateFavorite(it.path, add)
             }
@@ -528,19 +532,16 @@ class MediaAdapter(
             return
         }
 
-        activity.tryCopyMoveFilesTo(fileDirItems, isCopyOperation) { destinationPath, results, sourceDates ->
+        val app = activity.applicationContext
+        val sourceFolder = fileDirItems.first().getParentPath()
+        // Azu 相簿（12/25）：不再跑 fixDateTaken；拍攝時間由 rescanPaths 放回來源原本的值。
+        // App 日期表、收藏、標籤跟著實際的目的路徑走：在 tryCopyMoveFilesTo 裡做（azu27 第五輪 Codex 第 19 項：畫面關掉了也照做）。
+        // azu27 審查（Claude 第 1 項）：兩邊資料夾的重新整理等日期表搬好了才做（afterData；原本同時跑，重新整理可能先把來源的日期紀錄清掉）
+        activity.tryCopyMoveFilesTo(fileDirItems, isCopyOperation, afterData = { destinationPath ->
+            app.rescanFolderMedia(destinationPath)
+            app.rescanFolderMedia(sourceFolder)
+        }) { _, _ ->
             config.tempFolderPath = ""
-            val app = activity.applicationContext
-            val sourceFolder = fileDirItems.first().getParentPath()
-
-            // Azu 相簿（12/25）：不再跑 fixDateTaken；拍攝時間由 rescanPaths 放回來源原本的值。
-            // 用實際的目的路徑（保留兩者改過名的）：App 日期表、收藏、標籤跟著走（AzuDateTakenKeep.afterCopyMove）。
-            // azu27 審查（Claude 第 1 項）：兩邊資料夾的重新整理等日期表搬好了才做（原本同時跑，重新整理可能先把來源的日期紀錄清掉）
-            org.fossify.gallery.azu.AzuDateTakenKeep.afterCopyMove(activity, results, isCopyOperation, sourceDates) {
-                app.rescanFolderMedia(destinationPath)
-                app.rescanFolderMedia(sourceFolder)
-            }
-
             if (!isCopyOperation) {
                 listener?.refreshItems()
             }
@@ -574,8 +575,10 @@ class MediaAdapter(
     }
 
     private fun fixDateTaken() {
+        // azu27 第五輪（Claude 第 9 項）：選了哪些在畫面執行緒先取好
+        val paths = getSelectedPaths()
         ensureBackgroundThread {
-            activity.fixDateTakenByUser(getSelectedPaths(), true) {
+            activity.fixDateTakenByUser(paths, true) {
                 listener?.refreshItems()
                 finishActMode()
             }
@@ -699,10 +702,12 @@ class MediaAdapter(
             currentMediaHash = thumbnailItems.hashCode()
             azuThumbKeysGen = keysGen
             media = thumbnailItems
-            // azu27 審查（Codex 第 24 項）：不在清單裡、也沒被選著的選取編號收回
-            retainPathKeys(thumbnailItems.mapNotNullTo(HashSet()) { (it as? Medium)?.path })
+            // azu27 第五輪（Codex 第 26 項）：清單換掉了，位置對照表放掉舊清單
+            azuPositions.invalidate()
             notifyDataSetChanged()
             finishActMode()
+            // azu27 審查（Codex 第 24 項）：不在清單裡的選取編號收回（第五輪 Codex 第 26 項：結束多選之後才收，原本先收、被選著的會多留一輪）
+            retainPathKeys(thumbnailItems.mapNotNullTo(HashSet()) { (it as? Medium)?.path })
         }
     }
 

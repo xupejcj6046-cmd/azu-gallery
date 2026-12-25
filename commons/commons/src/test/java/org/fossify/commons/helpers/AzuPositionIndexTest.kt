@@ -1,8 +1,10 @@
 package org.fossify.commons.helpers
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.atomic.AtomicInteger
 
 /** azu27 審查（Claude 第 4 項）：選取編號 → 位置用對照表查，結果要跟原本的 indexOfFirst 一樣 */
 class AzuPositionIndexTest {
@@ -39,6 +41,41 @@ class AzuPositionIndexTest {
         assertEquals(-1, index.positionOf(other, "d"))
         // 再回到舊清單也對
         assertEquals(0, index.positionOf(list, "c"))
+    }
+
+    @Test
+    fun invalidateDropsTheOldList() {
+        // azu27 第五輪（Codex 第 26 項）：清單換掉時放掉舊清單（大相簿切換後不再拿著上一份）
+        val list = arrayListOf<String?>("a", "b")
+        val index = index()
+        assertEquals(1, index.positionOf(list, "b"))
+        assertTrue(index.holds(list))
+        index.invalidate()
+        assertFalse(index.holds(list))
+        assertEquals(1, index.positionOf(list, "b"))
+    }
+
+    @Test
+    fun lookupsFromTwoThreadsStayCorrect() {
+        // azu27 第五輪（Claude 第 9 項）：背景執行緒取選取項目的同時，畫面執行緒用另一份清單查：不能丟例外、結果要對
+        val a = (1..2000).map<Int, String?> { "/a/$it.jpg" }
+        val b = (1..2000).map<Int, String?> { "/b/$it.jpg" }
+        val index = index()
+        val wrong = AtomicInteger()
+        val threads = listOf(a, b).map { list ->
+            Thread {
+                try {
+                    repeat(300) { i ->
+                        val at = (i * 7) % 2000
+                        if (index.positionOf(list, list[at]!!) != at) wrong.incrementAndGet()
+                    }
+                } catch (e: Exception) {
+                    wrong.incrementAndGet()
+                }
+            }.apply { start() }
+        }
+        threads.forEach { it.join(30_000) }
+        assertEquals(0, wrong.get())
     }
 
     @Test

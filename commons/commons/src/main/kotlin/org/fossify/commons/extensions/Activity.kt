@@ -1088,23 +1088,46 @@ fun BaseSimpleActivity.renameFile(
                     if (takenBefore != null && org.fossify.commons.helpers.AzuTakenKeep.mustStop(takenBefore)) {
                         // 重試過還是查不到原本的值：改了就放不回去，先不改（照片原封不動）
                         toast(getString(R.string.azu_taken_unknown_skipped, 1))
-                        callback?.invoke(false, Android30RenameFormat.NONE)
+                        // azu27 第五輪（Codex 第 20 項）：回呼一律在主執行緒（原本失敗的在背景執行緒、成功的在主執行緒）
+                        runOnUiThread { callback?.invoke(false, Android30RenameFormat.NONE) }
                         return@ensureBackgroundThread
                     }
-                    try {
-                        DocumentsContract.renameDocument(applicationContext.contentResolver, document.uri, newPath.getFilenameFromPath())
+                    val azuNewName = newPath.getFilenameFromPath()
+                    val azuSizeBefore = if (azuIsFile) File(oldPath).length() else 0L
+                    val azuRenamed = try {
+                        DocumentsContract.renameDocument(applicationContext.contentResolver, document.uri, azuNewName)
                     } catch (ignored: FileNotFoundException) {
                         // FileNotFoundException is thrown in some weird cases, but renaming works just fine
+                        null
                     } catch (e: Exception) {
                         showErrorToast(e)
-                        callback?.invoke(false, Android30RenameFormat.NONE)
+                        runOnUiThread { callback?.invoke(false, Android30RenameFormat.NONE) }
                         return@ensureBackgroundThread
                     }
-                    if (azuIsFile && !getDoesFilePathExist(newPath)) {
-                        // 系統回報成功（或丟 FileNotFoundException）但新名字不在：當作沒改成，不登記、不刪舊紀錄
-                        toast(R.string.unknown_error_occurred)
-                        callback?.invoke(false, Android30RenameFormat.NONE)
-                        return@ensureBackgroundThread
+                    if (azuIsFile) {
+                        // azu27 第五輪（Codex 第 20 項）：核對真的改成這個名字、是同一張（見 AzuRenameCheck；原本只看新名字在不在）。
+                        // 系統自己換成別的名字的改回原名；沒改成就不登記、不動媒體庫
+                        val azuActualName = azuRenamed?.let { uri ->
+                            try {
+                                androidx.documentfile.provider.DocumentFile.fromSingleUri(applicationContext, uri)?.name
+                            } catch (e: Exception) {
+                                null
+                            }
+                        }
+                        val azuOldGone = oldPath.equals(newPath, ignoreCase = true) || !getDoesFilePathExist(oldPath)
+                        val azuNewExists = getDoesFilePathExist(newPath)
+                        val azuNewSize = if (azuNewExists) File(newPath).length() else 0L
+                        if (!org.fossify.commons.helpers.AzuRenameCheck.renamedAsAsked(azuNewName, azuActualName, azuNewExists, azuNewSize, azuSizeBefore, azuOldGone)) {
+                            if (azuRenamed != null && azuActualName != null && azuActualName != azuNewName) {
+                                try {
+                                    DocumentsContract.renameDocument(applicationContext.contentResolver, azuRenamed, oldPath.getFilenameFromPath())
+                                } catch (e: Exception) {
+                                }
+                            }
+                            toast(R.string.unknown_error_occurred)
+                            runOnUiThread { callback?.invoke(false, Android30RenameFormat.NONE) }
+                            return@ensureBackgroundThread
+                        }
                     }
                     if (takenBefore != null) org.fossify.commons.helpers.AzuTakenKeep.keepCommitted(newPath, takenBefore, source = oldPath)
 

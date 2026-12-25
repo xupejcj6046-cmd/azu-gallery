@@ -316,13 +316,16 @@ fun BaseSimpleActivity.toggleFileVisibility(oldPath: String, hide: Boolean, call
 }
 
 /**
- * Azu 相簿（12/25，azu27 審查第 5 項）：callback 多帶「來源 → 實際目的路徑」（保留兩者改過名的是新名字，跳過和失敗的不在裡面），
- * 拍攝日期、收藏、標籤、掃描都用這份（交給 AzuDateTakenKeep.afterCopyMove），不要再用「目的資料夾/原檔名」猜。
- * azu27 審查（Claude 第 1 項）：再多帶 [sourceDates]：動作前在背景讀好的來源 App 日期表紀錄（見 AzuDateTakenKeep.readAppDates）。
+ * Azu 相簿（12/25，azu27 審查第 5 項）：用「來源 → 實際目的路徑」（保留兩者改過名的是新名字，跳過和失敗的不在裡面）
+ * 搬拍攝日期、收藏、標籤、掃描（交給 [AzuDateTakenKeep.afterCopyMove]），不要再用「目的資料夾/原檔名」猜；
+ * 來源 App 日期表紀錄動作前在背景讀好（azu27 審查 Claude 第 1 項，見 AzuDateTakenKeep.readAppDates）。
+ * azu27 第五輪（Codex 第 19 項）：這些都在這裡做，畫面關掉了也照做；[afterData] 等這些都搬好才叫（重新整理資料夾的快取）；
+ * [callback]（畫面的重新整理）只在畫面還在時叫，拿到真的搬走的（原檔沒刪掉的算複製，不在裡面）
  */
 fun BaseSimpleActivity.tryCopyMoveFilesTo(
     fileDirItems: ArrayList<FileDirItem>, isCopyOperation: Boolean,
-    callback: (destinationPath: String, results: List<Pair<String, String>>, sourceDates: Map<String, Long?>?) -> Unit
+    afterData: ((destinationPath: String) -> Unit)? = null,
+    callback: (destinationPath: String, results: List<Pair<String, String>>) -> Unit
 ) {
     if (fileDirItems.isEmpty()) {
         toast(org.fossify.commons.R.string.unknown_error_occurred)
@@ -340,10 +343,13 @@ fun BaseSimpleActivity.tryCopyMoveFilesTo(
                     runOnUiThread {
                         copyMoveFilesTo(fileDirItems, source.trimEnd('/'), destination, isCopyOperation, true, config.shouldShowHidden) { dest, results, keptSources ->
                             // azu27 審查（Codex 第 12 項）：搬移時原檔最後沒刪掉的（系統刪除確認按取消等）只算複製：
-                            // 收藏、標籤、日期留在原檔，目的檔抄一份日期；真的搬走的才交給呼叫的地方當搬移處理
+                            // 收藏、標籤、日期留在原檔，目的檔抄一份日期；真的搬走的當搬移處理
                             val (moved, copied) = AzuDateTakenKeep.splitKept(results, keptSources)
                             if (copied.isNotEmpty()) AzuDateTakenKeep.afterCopyMove(applicationContext, copied, isCopy = true, sourceDates)
-                            callback(dest, moved, sourceDates)
+                            // azu27 第五輪（Codex 第 19 項）：真的搬走（或複製）的也在這裡搬日期表、收藏、標籤（用 applicationContext），
+                            // 畫面關掉了也照做（原本由呼叫的地方在畫面的回呼裡做）；畫面的重新整理只在畫面還在時做
+                            AzuDateTakenKeep.afterCopyMove(applicationContext, moved, isCopyOperation, sourceDates) { afterData?.invoke(dest) }
+                            if (!isFinishing && !isDestroyed) callback(dest, moved)
                         }
                     }
                 }

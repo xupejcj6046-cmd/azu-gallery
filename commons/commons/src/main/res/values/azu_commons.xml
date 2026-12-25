@@ -39,4 +39,11 @@
     <string name="azu_taken_unknown_skipped">Could not read the original date taken of %1$d item(s), so they were left untouched</string>
     <!-- azu27 審查（Codex 第 12 項）：搬移時原檔沒刪掉（系統刪除確認按取消等），只算複製 -->
     <string name="azu_move_kept_sources">%1$d item(s) were copied, but the originals were not deleted, so both copies are kept</string>
+    <!-- azu27 第五輪（Claude 第 11 項）：複製／搬移沒做成的合成一句提示；%2$s 是第一個的原因 -->
+    <string name="azu_copy_some_failed">%1$d item(s) could not be copied, the originals are untouched (%2$s)</string>
+    <string name="azu_move_some_failed">%1$d item(s) could not be moved, the originals are untouched (%2$s)</string>
+    <string name="azu_copy_target_exists">a file with the same name is already there, it was not overwritten</string>
+    <string name="azu_copy_target_missing">the copied file could not be found</string>
+    <string name="azu_move_source_changed">the original changed while it was being moved</string>
+    <string name="azu_move_date_not_kept">could not keep the date on the copied file</string>
 </resources>
