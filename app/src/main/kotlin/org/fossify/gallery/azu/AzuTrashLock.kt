@@ -18,37 +18,27 @@ object AzuTrashLock {
     fun <T> withLock(block: () -> T): T = lock.withLock(block)
 
     /**
-     * azu27 第五輪（Codex 第 3 項）：「抄進回收桶了、原檔還沒刪完」的那幾份（回收桶裡的路徑 → 標記的時間）。
-     * 刪原檔可能要等系統刪除確認框，這段時間鎖已經放開；清空、還原、從回收桶永久刪除都要跳過這幾份，
-     * 免得回收桶那份先被清掉、原檔接著又被刪，兩份都沒了。結算完（[clearPending]）就拿掉。
-     * 只記在記憶體：App 中途被關掉的話原檔沒刪、回收桶多一份，照片不會少。
-     * 保險：超過 [PENDING_MAX_MS] 還沒結算（等的回呼丟了）就不再擋，免得那幾張永遠救不回來。
+     * azu27 第五輪（Codex 第 3 項）：「抄進回收桶了、原檔還沒刪完」的那幾份。刪原檔可能要等系統刪除確認框，這段時間鎖已經放開；
+     * 清空、還原、從回收桶永久刪除、同名照片再丟進來都要跳過這幾份，免得回收桶那份先被清掉、原檔接著又被刪，兩份都沒了。
+     * azu27 第六輪（Codex 第 2、3 項，原則 2）：改成記在 [AzuTrashJournal]（檔案）：
+     * - 不再因為時間到就解除（原本 30 分鐘就不擋了，系統確認框可能還開著）；App 重開也還在。
+     * - 結果收不到的（UNKNOWN）照樣受保護，等 [AzuTrashReconcile] 照實際檔案狀態結算才拿掉。
      */
-    private val pending = HashMap<String, Long>()
-    const val PENDING_MAX_MS = 30 * 60 * 1000L
+    fun markPending(entry: AzuTrashJournal.Entry): Boolean = AzuTrashJournal.put(entry)
 
-    private fun keyOf(path: String) = File(path).path
+    /** 結算完：拿掉這一次（[op]）的紀錄；別次丟進來的同名照片不受影響 */
+    fun clearPending(op: String) = AzuTrashJournal.remove(op)
 
-    fun markPending(trashPath: String, now: Long = System.currentTimeMillis()) {
-        synchronized(pending) { pending[keyOf(trashPath)] = now }
-    }
+    /** 結果收不到：留著保護，標成「結果不明」 */
+    fun markUnsure(op: String) = AzuTrashJournal.setState(op, AzuTrashJournal.State.UNKNOWN)
 
-    fun clearPending(trashPath: String) {
-        synchronized(pending) { pending.remove(keyOf(trashPath)) }
-    }
+    fun isPending(trashPath: String): Boolean = AzuTrashJournal.protects(trashPath)
 
-    fun isPending(trashPath: String, now: Long = System.currentTimeMillis()): Boolean = synchronized(pending) {
-        val at = pending[keyOf(trashPath)] ?: return false
-        if (now - at > PENDING_MAX_MS) {
-            pending.remove(keyOf(trashPath))
-            false
-        } else true
-    }
+    fun pendingCount(): Int = AzuTrashJournal.count()
 
-    fun pendingCount(now: Long = System.currentTimeMillis()): Int = synchronized(pending) {
-        pending.entries.removeAll { now - it.value > PENDING_MAX_MS }
-        pending.size
-    }
+    /** 這一次（[op]）還擁有回收桶的 [trashPath] 那份嗎（結算時撤回、改紀錄之前要確認，Codex 第 2 項） */
+    fun owns(op: String, trashPath: String): Boolean =
+        AzuTrashJournal.get(op)?.let { File(it.trash).path == File(trashPath).path } == true
 
     /**
      * 自動清理刪檔前（鎖裡面）重新核對：這個回收桶路徑「現在」那一筆的刪除時間還是過期的嗎？
@@ -64,11 +54,14 @@ object AzuTrashLock {
     fun shouldForgetAppDate(path: String, binPath: String, exists: (String) -> Boolean = { File(it).exists() }): Boolean =
         !path.startsWith(binPath) && !exists(path)
 
-    /** [makeRoom] 的結果：位置本來就空著／舊檔改名到 [Moved.to] 了／舊檔移不開（這一張不能放進來） */
+    /** [makeRoom] 的結果：位置本來就空著／舊檔改名到 [Moved.to] 了／舊檔移不開、還在處理中（這一張不能放進來） */
     sealed class Room {
         object Free : Room()
         class Moved(val to: File) : Room()
         object Blocked : Room()
+
+        /** 同一路徑上一份還在處理中（等刪原檔、或結果不明） */
+        object Busy : Room()
     }
 
     /**
@@ -76,7 +69,15 @@ object AzuTrashLock {
      * 有同一路徑的舊檔就改名成 [alternative] 給的名字（例如「名稱(1).jpg」）留著；改名失敗（檔名太長…）、
      * 新名字已經有檔、那裡是資料夾，都回傳 [Room.Blocked]，呼叫的地方就不放這一張（絕不蓋掉舊檔）。
      */
-    fun makeRoom(trashFile: File, alternative: (File) -> File, rename: (File, File) -> Boolean = { a, b -> a.renameTo(b) }): Room {
+    fun makeRoom(
+        trashFile: File,
+        alternative: (File) -> File,
+        rename: (File, File) -> Boolean = { a, b -> a.renameTo(b) },
+        pending: (File) -> Boolean = { isPending(it.path) },
+    ): Room {
+        // azu27 第六輪（Codex 第 2 項）：同一路徑上一份還在處理中（原檔還在等刪）：不能把它改名移走
+        // （保護跟著舊路徑、改了名就沒人保護，清空回收桶會刪到它）。這一張這次不放進來
+        if (pending(trashFile)) return Room.Busy
         if (!trashFile.exists()) return Room.Free
         if (trashFile.isDirectory) return Room.Blocked
         val renamed = try {

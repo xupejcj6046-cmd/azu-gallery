@@ -20,8 +20,35 @@ object AzuTempFiles {
 
     fun cleanupInBackground(context: Context) {
         AzuSafeWrite.init(context.applicationContext.filesDir, context.applicationContext.noBackupFilesDir)
-        val cache = context.applicationContext.cacheDir ?: return
+        // azu27 第六輪（原則 2）：丟回收桶「處理中」的紀錄（幾個小檔，啟動時讀進來；回收桶那幾份馬上受保護）
+        try {
+            AzuTrashJournal.init(File(context.applicationContext.noBackupFilesDir, "azu_trash_pending"))
+        } catch (ignored: Exception) {
+        }
+        // azu27 第六輪（原則 4）：直接寫進照片（打開就清空）的處理中紀錄；寫壞了放不回去時，寫入前的版本匯出到看得到的資料夾
+        val app = context.applicationContext
+        try {
+            AzuDirectJournal.init(File(app.noBackupFilesDir, "azu_direct_pending"))
+        } catch (ignored: Exception) {
+        }
+        AzuSafeWrite.exporter = { f, name -> AzuRescueExport.export(app, f, name) }
+        val cache = app.cacheDir ?: return
         Thread {
+            // 上次直接寫到一半被砍掉的：先照紀錄放回或匯出（要用暫存區的檔比對，所以在清暫存區之前做）
+            try {
+                val done = AzuDirectRecover.run(app)
+                val parts = ArrayList<String>()
+                if (done.restored > 0) parts.add(app.getString(org.fossify.gallery.R.string.azu_direct_recovered_restored, done.restored))
+                if (done.exported > 0) {
+                    parts.add(app.getString(org.fossify.gallery.R.string.azu_direct_recovered_exported, done.exported, done.exportedTo ?: AzuRescueExport.shownPath))
+                }
+                if (parts.isNotEmpty()) {
+                    android.os.Handler(android.os.Looper.getMainLooper()).post {
+                        android.widget.Toast.makeText(app, parts.joinToString("\n"), android.widget.Toast.LENGTH_LONG).show()
+                    }
+                }
+            } catch (ignored: Exception) {
+            }
             try {
                 File(cache, "azu_edit_chain").deleteRecursively()
                 val now = System.currentTimeMillis()

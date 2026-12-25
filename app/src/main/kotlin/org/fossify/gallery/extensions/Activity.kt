@@ -25,6 +25,7 @@ import org.fossify.gallery.azu.AzuMediaDates
 import org.fossify.gallery.azu.AzuDateTakenKeep
 import org.fossify.gallery.azu.AzuOriginals
 import org.fossify.gallery.azu.AzuSafeWrite
+import org.fossify.gallery.azu.azuDirectTarget
 import com.bumptech.glide.Glide
 import com.bumptech.glide.load.DecodeFormat
 import com.bumptech.glide.load.engine.DiskCacheStrategy
@@ -365,7 +366,8 @@ fun BaseSimpleActivity.tryDeleteFileDirItem(
     deleteFile(fileDirItem, allowDeleteFolder, isDeletingMultipleFiles = false) {
         if (deleteFromDatabase) {
             ensureBackgroundThread {
-                deleteDBPath(fileDirItem.path)
+                // azu27 第六輪：檔案真的不在了才清資料庫紀錄（原本刪不掉也清，回收桶、最愛的紀錄跟檔案對不上）
+                if (it || !getDoesFilePathExist(fileDirItem.path)) deleteDBPath(fileDirItem.path)
                 runOnUiThread {
                     callback?.invoke(it)
                 }
@@ -397,24 +399,34 @@ fun BaseSimpleActivity.azuTrashPaths(paths: List<String>, onDone: (gone: List<St
             org.fossify.gallery.azu.AzuTrashBatch.Result(emptyList(), 0, 0, paths.size)
         }
         val ready = org.fossify.gallery.azu.AzuTrashBatch.toDelete(result, { azuStatOf(it, OTGPath) }, { azuStatOf(it, "") })
+        val readyBySource = ready.associateBy { it.source }
+        // azu27 第六輪（原則 3；Codex 第 4 項）：刪每一張之前最後一刻再核對（直接刪的核對完馬上刪；要等系統確認的，輪到它、送出前一刻）：
+        // 原檔還是抄的那一份（大小、修改時間）、回收桶那份還在而且還歸這一次管、兩份逐位元組一樣、比完原檔還是沒變。不過就不刪
+        val sameBytes: (org.fossify.gallery.azu.AzuTrashBatch.Copied) -> Boolean = { c ->
+            org.fossify.gallery.azu.AzuSameBytes.same({ getFileInputStreamSync(c.source) }, { File(c.trash).inputStream() })
+        }
+        val watch = org.fossify.commons.helpers.AzuDeleteWatch { path ->
+            val c = readyBySource[path] ?: return@AzuDeleteWatch false
+            org.fossify.gallery.azu.AzuTrashBatch.stillSameBeforeDelete(c, { azuStatOf(it, OTGPath) }, { azuStatOf(it, "") }, sameBytes)
+        }
         // 刪除的回呼只結算一次（萬一被叫兩次，第二次不重算、不重複提示）
         val once = java.util.concurrent.atomic.AtomicBoolean(false)
         val settle: (Boolean) -> Unit = { _ ->
             if (once.compareAndSet(false, true)) ensureBackgroundThread {
-                val gone = org.fossify.gallery.azu.AzuTrashBatch.settle(
+                // azu27 第六輪（原則 2；Codex 第 1、2 項，Claude 必修 1）：系統刪除確認結果收不到的，原檔還在也不撤回（兩份都留、繼續受保護）
+                val (gone, outcomes) = org.fossify.gallery.azu.AzuTrashBatch.settleAfterDelete(
                     result.copied,
+                    unknown = HashSet(watch.unknown),
                     inLock = { org.fossify.gallery.azu.AzuTrashLock.withLock(it) },
-                    look = { c ->
-                        org.fossify.gallery.azu.AzuTrashBatch.after(
-                            c, getDoesFilePathExist(c.source, OTGPath), azuStatOf(c.source, OTGPath), File(c.trash).exists()
-                        ) { org.fossify.gallery.azu.AzuSameBytes.same({ getFileInputStreamSync(c.source) }, { File(c.trash).inputStream() }) }
-                    },
+                    sourceExists = { getDoesFilePathExist(it, OTGPath) },
+                    sourceStat = { azuStatOf(it, OTGPath) },
+                    trashExists = { File(it).exists() },
+                    sameBytes = sameBytes,
                     undo = { c -> azuUndoTrash(c) },
-                    done = { c -> org.fossify.gallery.azu.AzuTrashLock.clearPending(c.trash) },
                 )
                 // azu27 審查（Claude 第 2 項）：原檔確定刪掉了才清 App 日期表那筆（按取消、刪不掉的不清）
                 azuForgetAppDatesOfGone(gone)
-                val summary = org.fossify.gallery.azu.AzuTrashBatch.summary(result, gone.size)
+                val summary = org.fossify.gallery.azu.AzuTrashBatch.summary(result, outcomes)
                 val goneSet = gone.toHashSet()
                 val kept = paths.filter { it !in goneSet }
                 runOnUiThread {
@@ -426,7 +438,7 @@ fun BaseSimpleActivity.azuTrashPaths(paths: List<String>, onDone: (gone: List<St
         if (ready.isEmpty()) {
             settle(false)
         } else {
-            deleteFiles(ready.map { FileDirItem(it.source, it.source.getFilenameFromPath()) }, false, settle)
+            deleteFiles(ready.map { FileDirItem(it.source, it.source.getFilenameFromPath()) }, false, watch, settle)
         }
     }
 }
@@ -436,8 +448,12 @@ private fun android.content.Context.azuTrashKeptMessage(s: org.fossify.gallery.a
     val reasons = ArrayList<String>()
     if (s.unknownTaken > 0) reasons.add(getString(R.string.azu_bin_reason_taken, s.unknownTaken))
     if (s.keepFailed > 0) reasons.add(getString(R.string.azu_bin_reason_old, s.keepFailed))
+    if (s.busy > 0) reasons.add(getString(R.string.azu_bin_reason_busy, s.busy))
     if (s.failed > 0) reasons.add(getString(R.string.azu_bin_reason_copy, s.failed))
-    if (s.notDeleted > 0) reasons.add(getString(R.string.azu_bin_reason_kept, s.notDeleted))
+    if (s.undone > 0) reasons.add(getString(R.string.azu_bin_reason_kept, s.undone))
+    // azu27 第六輪（Codex 第 16 項、Claude 小問題 5）：兩份都留著的另外講（原本也算成「原檔沒刪掉」，使用者會以為回收桶裡沒有）
+    if (s.bothKept > 0) reasons.add(getString(R.string.azu_bin_reason_both, s.bothKept))
+    if (s.unsure > 0) reasons.add(getString(R.string.azu_bin_reason_unsure, s.unsure))
     return getString(R.string.azu_bin_partial, s.kept, reasons.joinToString("、"))
 }
 
@@ -459,7 +475,11 @@ private fun android.content.Context.azuStatOf(path: String, otgPath: String): or
  */
 private fun BaseSimpleActivity.azuUndoTrash(c: org.fossify.gallery.azu.AzuTrashBatch.Copied) {
     val trash = File(c.trash)
-    if (trash.exists() && !org.fossify.gallery.azu.AzuRestore.removeTrashCopy(trash, File(recycleBinPath), trash.length(), File(c.source))) return
+    // azu27 第六輪（Codex 第 16 項）：回收桶那份刪不掉＝兩份都留著（紀錄不動，那份照樣是回收桶裡一張正常的照片）；
+    // 丟例外讓結算算成「兩份都留」，提示才不會說成「只剩原處那張」
+    if (trash.exists() && !org.fossify.gallery.azu.AzuRestore.removeTrashCopy(trash, File(recycleBinPath), trash.length(), File(c.source))) {
+        throw java.io.IOException("回收桶那份刪不掉")
+    }
     try {
         mediaDB.updateDeleted(c.source, 0, "$RECYCLE_BIN${c.source}")
     } catch (ignored: Exception) {
@@ -480,8 +500,29 @@ private fun BaseSimpleActivity.movePathsInRecycleBin(paths: List<String>): org.f
     val takenBefore = org.fossify.commons.helpers.AzuTakenKeep.queryRows(applicationContext, paths)
     val copiedList = ArrayList<org.fossify.gallery.azu.AzuTrashBatch.Copied>()
     var keepFailed = 0
+    var busy = 0
     var unknownTaken = 0
     var failed = 0
+    // azu27 第六輪（原則 2）：抄好、驗證好就記一筆「處理中」到檔案（AzuTrashJournal），記不進去就不動原檔
+    fun journal(source: String, trash: String, size: Long, modified: Long, op: String) = org.fossify.gallery.azu.AzuTrashLock.markPending(
+        org.fossify.gallery.azu.AzuTrashJournal.Entry(
+            op, source, trash, size, modified, org.fossify.gallery.azu.AzuTrashJournal.State.WAITING,
+            org.fossify.gallery.azu.AzuSafeWrite.processToken, System.currentTimeMillis()
+        )
+    )
+    fun room(trashFile: File): Boolean = when (azuKeepOlderRecycleBinCopy(trashFile)) {
+        org.fossify.gallery.azu.AzuTrashLock.Room.Blocked -> {
+            keepFailed++
+            false
+        }
+
+        org.fossify.gallery.azu.AzuTrashLock.Room.Busy -> {
+            busy++
+            false
+        }
+
+        else -> true
+    }
     var firstError: Exception? = null
     fun saved(source: String, op: String) = org.fossify.gallery.azu.AzuTrashTaken.Saved(
         takenBefore.taken(source).takeIf { it is org.fossify.commons.helpers.AzuTakenKeep.Taken.Value || it == org.fossify.commons.helpers.AzuTakenKeep.Taken.Null },
@@ -509,11 +550,8 @@ private fun BaseSimpleActivity.movePathsInRecycleBin(paths: List<String>): org.f
                 var created = false
                 var recorded = false
                 try {
-                    // 回收桶裡同一路徑的舊檔移不開，就不放這一張（不准蓋掉舊檔）
-                    if (!azuKeepOlderRecycleBinCopy(File(destination))) {
-                        keepFailed++
-                        return@withLock null
-                    }
+                    // 回收桶裡同一路徑的舊檔移不開、上一份還在處理中，就不放這一張（不准蓋掉、移走舊檔）
+                    if (!room(File(destination))) return@withLock null
                     val fileDocument = getSomeDocumentFile(source)
                     inputStream = applicationContext.contentResolver.openInputStream(fileDocument?.uri!!)
                     out = getFileOutputStreamSync(destination, source.getMimeType())
@@ -535,12 +573,14 @@ private fun BaseSimpleActivity.movePathsInRecycleBin(paths: List<String>): org.f
                     val sourceTime = fileDocument.lastModified()
                     if (sourceTime > 0L) File(destination).setLastModified(sourceTime)
 
-                    // 原檔大小、回收桶那份實際的大小都要對（azu27 第五輪：多看回收桶那份實際寫了多少）
-                    if (fileDocument.getItemSize(true) == copiedSize && File(destination).length() == copiedSize && getDoesFilePathExist(destination)) {
+                    // 原檔大小、回收桶那份實際的大小都要對（azu27 第五輪：多看回收桶那份實際寫了多少）；
+                    // azu27 第六輪（Codex 第 4 項）：再把兩份逐位元組比一次（一樣長但內容不對的副本不能拿來刪原檔）
+                    val intactOtg = fileDocument.getItemSize(true) == copiedSize && File(destination).length() == copiedSize && getDoesFilePathExist(destination) &&
+                        org.fossify.gallery.azu.AzuSameBytes.same({ applicationContext.contentResolver.openInputStream(fileDocument.uri) }, { File(destination).inputStream() })
+                    if (intactOtg && journal(source, destination, copiedSize, sourceTime, op)) {
                         val deletedTs = System.currentTimeMillis()
                         mediaDB.updateDeleted("$RECYCLE_BIN$source", deletedTs, source)
                         recorded = true
-                        org.fossify.gallery.azu.AzuTrashLock.markPending(destination)
                         copiedList.add(org.fossify.gallery.azu.AzuTrashBatch.Copied(source, destination, copiedSize, sourceTime, op))
                         val s = saved(source, op)
                         org.fossify.gallery.azu.AzuTrashTaken.put(this, destination, s)
@@ -567,11 +607,8 @@ private fun BaseSimpleActivity.movePathsInRecycleBin(paths: List<String>): org.f
             val file = File(source)
             val internalFile = File(recycleBinPath, source)
             val error: Exception? = org.fossify.gallery.azu.AzuTrashLock.withLock {
-                // 回收桶裡同一路徑的舊檔移不開，就不放這一張（不准蓋掉舊檔）
-                if (!azuKeepOlderRecycleBinCopy(internalFile)) {
-                    keepFailed++
-                    return@withLock null
-                }
+                // 回收桶裡同一路徑的舊檔移不開、上一份還在處理中，就不放這一張（不准蓋掉、移走舊檔）
+                if (!room(internalFile)) return@withLock null
                 var recorded = false
                 try {
                     // 抄之前記下原檔的大小、修改時間：抄完再對一次（抄的時候被改過就不算），刪原檔前也拿來核對
@@ -585,13 +622,14 @@ private fun BaseSimpleActivity.movePathsInRecycleBin(paths: List<String>): org.f
                         if (e !is FileAlreadyExistsException) internalFile.takeIf { it.isFile }?.delete()
                         throw e
                     }
+                    // azu27 第六輪（Codex 第 4 項）：大小、修改時間之外，兩份逐位元組比一次（一樣長但內容不對的副本不能拿來刪原檔）
                     val intact = copied && internalFile.isFile && internalFile.length() == sizeBefore &&
+                        org.fossify.gallery.azu.AzuSameBytes.same(file, internalFile) &&
                         file.length() == sizeBefore && file.lastModified() == lastModified
-                    if (intact) {
+                    if (intact && journal(source, internalFile.path, sizeBefore, lastModified, op)) {
                         val deletedTs = System.currentTimeMillis()
                         mediaDB.updateDeleted("$RECYCLE_BIN$source", deletedTs, source)
                         recorded = true
-                        org.fossify.gallery.azu.AzuTrashLock.markPending(internalFile.path)
                         copiedList.add(org.fossify.gallery.azu.AzuTrashBatch.Copied(source, internalFile.path, sizeBefore, lastModified, op))
                         val s = saved(source, op)
                         org.fossify.gallery.azu.AzuTrashTaken.put(this, internalFile.path, s)
@@ -616,7 +654,7 @@ private fun BaseSimpleActivity.movePathsInRecycleBin(paths: List<String>): org.f
         }
     }
     firstError?.let { showErrorToast(it) }
-    return org.fossify.gallery.azu.AzuTrashBatch.Result(copiedList, unknownTaken, keepFailed, failed)
+    return org.fossify.gallery.azu.AzuTrashBatch.Result(copiedList, unknownTaken, keepFailed, failed, busy)
 }
 
 /**
@@ -644,25 +682,23 @@ private fun BaseSimpleActivity.azuEnsureTrashRow(trashFile: File, source: String
 /**
  * Azu 相簿：回收桶裡已經有同一個路徑的舊檔時（例如刪掉一張照片後，又刪了同名的新照片），
  * 原本會直接蓋掉舊檔。改成先把舊檔改名成「名稱(1).jpg」保留下來，資料庫紀錄跟著改，還原時會用新名字放回原資料夾。
- * azu27 審查（Codex 第 9 項）：回傳這個路徑現在空不空得出來；舊檔改名失敗（例如檔名太長）回傳 false，
- * 呼叫的地方就不放這一張（原本照樣用覆蓋模式抄進去，舊的那張就沒了）。要在 [org.fossify.gallery.azu.AzuTrashLock] 裡呼叫。
+ * azu27 審查（Codex 第 9 項）：回傳這個路徑現在空不空得出來；舊檔改名失敗（例如檔名太長）回傳 Blocked，
+ * 上一份還在處理中回傳 Busy（azu27 第六輪 Codex 第 2 項），呼叫的地方就不放這一張（原本照樣用覆蓋模式抄進去，舊的那張就沒了）。
+ * 要在 [org.fossify.gallery.azu.AzuTrashLock] 裡呼叫。
  */
-private fun BaseSimpleActivity.azuKeepOlderRecycleBinCopy(trashFile: File): Boolean {
-    return when (val room = org.fossify.gallery.azu.AzuTrashLock.makeRoom(trashFile, { getAlternativeFile(it) })) {
-        org.fossify.gallery.azu.AzuTrashLock.Room.Free -> true
-        org.fossify.gallery.azu.AzuTrashLock.Room.Blocked -> false
-        is org.fossify.gallery.azu.AzuTrashLock.Room.Moved -> {
-            val renamed = room.to
-            try {
-                org.fossify.gallery.azu.AzuTrashTaken.move(this, trashFile.path, renamed.path)
-                val oldDbPath = RECYCLE_BIN + trashFile.absolutePath.removePrefix(recycleBinPath)
-                val newDbPath = RECYCLE_BIN + renamed.absolutePath.removePrefix(recycleBinPath)
-                mediaDB.azuRenameDeleted(oldDbPath, renamed.name, newDbPath)
-            } catch (_: Exception) {
-            }
-            true
+private fun BaseSimpleActivity.azuKeepOlderRecycleBinCopy(trashFile: File): org.fossify.gallery.azu.AzuTrashLock.Room {
+    val room = org.fossify.gallery.azu.AzuTrashLock.makeRoom(trashFile, { getAlternativeFile(it) })
+    if (room is org.fossify.gallery.azu.AzuTrashLock.Room.Moved) {
+        val renamed = room.to
+        try {
+            org.fossify.gallery.azu.AzuTrashTaken.move(this, trashFile.path, renamed.path)
+            val oldDbPath = RECYCLE_BIN + trashFile.absolutePath.removePrefix(recycleBinPath)
+            val newDbPath = RECYCLE_BIN + renamed.absolutePath.removePrefix(recycleBinPath)
+            mediaDB.azuRenameDeleted(oldDbPath, renamed.name, newDbPath)
+        } catch (_: Exception) {
         }
     }
+    return room
 }
 
 fun BaseSimpleActivity.restoreRecycleBinPath(path: String, callback: () -> Unit) {
@@ -861,9 +897,12 @@ private fun BaseSimpleActivity.azuEmptyTheRecycleBin(disabling: Boolean, callbac
                 val rows = mediaDB.getDeletedMedia()
                 val bin = recycleBinPath
                 // Azu 相簿（12/25）：回收桶資料夾就是 filesDir，原本整個刪掉會連原圖備份（復原成原始照片用的）一起刪；只刪回收桶根
+                // azu27 第六輪（Codex 第 17 項）：正在處理的照樣不碰，但算在「還留著」裡（原本不算：只剩處理中的時候會說清空了、還把回收桶關掉）
+                val skipped = ArrayList<File>()
                 val left = org.fossify.gallery.azu.AzuTrashAdopt.emptyBin(
                     recycleBin, org.fossify.gallery.azu.AzuTrashAdopt.roots(rows.map { it.path }),
-                    skip = { org.fossify.gallery.azu.AzuTrashLock.isPending(it.path) }
+                    skip = { org.fossify.gallery.azu.AzuTrashLock.isPending(it.path) },
+                    skipped = skipped,
                 )
                 val rowFiles = rows.map { File(it.path.replaceFirst(RECYCLE_BIN, bin)) }
                 if (org.fossify.gallery.azu.AzuTrashAdopt.canClearAll(left, org.fossify.gallery.azu.AzuTrashLock.pendingCount(), rowFiles)) {
@@ -877,7 +916,7 @@ private fun BaseSimpleActivity.azuEmptyTheRecycleBin(disabling: Boolean, callbac
                     org.fossify.gallery.azu.AzuTrashTaken.removeMissing(this)
                     if (mediaDB.getDeletedMediaCount() == 0L) directoryDB.deleteRecycleBin()
                 }
-                left.size
+                left.size + skipped.size
             }
         } catch (e: Exception) {
             -1
@@ -963,8 +1002,6 @@ fun AppCompatActivity.fixDateTakenByUser(
         ensureBackgroundThread {
             // Azu 相簿（12/25）：使用者要照 EXIF 重算，之前動作記下的拍攝時間不准在之後的掃描又放回去
             org.fossify.commons.helpers.AzuTakenKeep.forget(paths)
-            // azu27 審查（Codex 第 3 項）：原圖備份時記的日期也作廢（之後「復原成原始照片」不會把修好的日期改回去）
-            org.fossify.gallery.azu.AzuOriginals.forgetDates(this, paths)
             // azu27 審查（Codex 第 2 項）：Android 11 以上不送出改媒體庫拍攝時間的請求（使用者規定；系統本來也會忽略），
             // 只改 App 自己的日期表（相簿顯示、排序用的）
             val writeStore = org.fossify.commons.helpers.AzuTakenKeep.mayWriteTaken()
@@ -1036,6 +1073,9 @@ fun AppCompatActivity.fixDateTakenByUser(
             if (hasRescanned || pathsToRescan.isEmpty()) {
                 if (dateTakens.isNotEmpty()) {
                     dateTakensDB.insertAll(dateTakens)
+                    // azu27 審查（Codex 第 3 項）：原圖備份時記的日期作廢（之後「復原成原始照片」不會把修好的日期改回去）。
+                    // azu27 第六輪（Codex 第 12 項）：只對真的修好的那幾張、寫好之後才作廢（原本一開始就對全部選到的作廢）
+                    org.fossify.gallery.azu.AzuOriginals.forgetDates(this, dateTakens.map { it.fullPath })
                 }
 
                 runOnUiThread {
@@ -1070,6 +1110,7 @@ fun BaseSimpleActivity.saveRotatedImageToFile(
     degrees: Int,
     showToasts: Boolean,
     onFailure: () -> Unit = {},
+    savedToast: Boolean = false,
     callback: () -> Unit
 ) {
     var newDegrees = degrees
@@ -1164,29 +1205,29 @@ fun BaseSimpleActivity.saveRotatedImageToFile(
                 }
             }, newFileTime = oldLastModified, stamp = stamp) { write(it) }
         }
-        var rescued = false
+        var directFail: AzuSafeWrite.DirectResult? = null
         if (result == AzuSafeWrite.Result.NO_DIRECT_ACCESS) {
             // 換不上（檔案系統不支援改名），只能直接打開目標檔寫（要蓋掉的檔上面已經備份）。
             // azu27 審查（Codex 第 4 項）：打開目標檔就會清空它；原地旋轉時來源就是目標檔，原本先打開再讀來源，讀到 0 位元組、照片就毀了。
-            // 改成先在 App 的暫存區讀好來源、轉好、抄好 EXIF 並確認解得開，才打開目標檔整份抄過去（見 AzuSafeWrite.writeDirect）。
-            // azu27 第五輪（Codex 第 2 項，Claude 第 7 項）：打開之前先存一份寫入前的版本；抄完重新讀目標逐位元組比對（讀不回來也算失敗），
-            // 失敗就用寫入前的版本寫回去，寫不回去兩份都留在 App 裡
-            val direct = AzuSafeWrite.writeDirect(
-                File(cacheDir, AzuSafeWrite.DIRECT_STAGE_DIR), File(filesDir, AzuSafeWrite.RESCUE_DIR), newPath.getFilenameFromPath(),
-                targetExists = getDoesFilePathExist(newPath),
-                open = { getFileOutputStreamSync(newPath, newPath.getMimeType()) },
-                read = { getFileInputStreamSync(newPath) },
-                discard = { azuDeletePartialRestore(newPath) },
+            // 改成先在 App 的暫存區讀好來源、轉好、抄好 EXIF 並確認解得開，才打開目標檔整份抄過去。
+            // azu27 第六輪（原則 4、5）：跟編輯、縮小、復原走同一個入口（AzuSafeWrite.direct）：在這張的寫入鎖裡查在不在、
+            // 存寫入前版本、記處理中紀錄（App 被砍掉下次開 App 放回或匯出）、打開、寫、讀回比對、改時間
+            val direct = AzuSafeWrite.direct(
+                azuDirectTarget(newPath),
+                File(cacheDir, AzuSafeWrite.DIRECT_STAGE_DIR), File(filesDir, AzuSafeWrite.RESCUE_DIR),
+                newFileTime = oldLastModified, stamp = stamp,
                 prepare = { tmp -> if (copyJpg) rotateTmp(tmp.path) else AzuKeepDates.writeExif(this, oldExif, tmp.path) },
-                target = File(newPath), newFileTime = oldLastModified, stamp = stamp,
-            ) { write(it) }
-            rescued = direct == AzuSafeWrite.Direct.RESCUED
-            result = if (direct == AzuSafeWrite.Direct.OK) AzuSafeWrite.Result.OK else AzuSafeWrite.Result.FAILED
+                write = { write(it) },
+            )
+            if (!direct.ok) directFail = direct
+            azuRescanAfterPutBack(newPath, direct)
+            result = if (direct.ok) AzuSafeWrite.Result.OK else AzuSafeWrite.Result.FAILED
         }
         if (result != AzuSafeWrite.Result.OK) {
             org.fossify.commons.helpers.AzuTakenKeep.forget(listOf(newPath))
             if (showToasts) {
-                if (rescued) toast(R.string.azu_direct_rescued, android.widget.Toast.LENGTH_LONG) else toast(R.string.image_editing_failed)
+                val r = directFail
+                if (r != null) toast(azuDirectFailMessage(r), android.widget.Toast.LENGTH_LONG) else toast(R.string.image_editing_failed)
             }
             onFailure()
             return
@@ -1197,6 +1238,8 @@ fun BaseSimpleActivity.saveRotatedImageToFile(
         fileRotatedSuccessfully(newPath, stamp, oldLastModified)
         // 掃描會照檔案時間重寫媒體庫日期；記憶卡上檔案時間改不了時，掃完再改媒體庫的（這張之後又被寫過就不改，見 AzuSafeWrite.restamp）
         rescanPaths(arrayListOf(newPath)) { AzuSafeWrite.restamp(newPath, stamp) { t -> AzuKeepDates.afterRescan(this, newPath, t) } }
+        // azu27 第六輪（Codex 第 9 項）：存好的提示由這裡說（修改時間沒改成要照實說，不說「已儲存」了事）
+        if (showToasts && (savedToast || (stamp.time > 0L && !stamp.applied))) toast(azuSavedMessage(stamp), android.widget.Toast.LENGTH_LONG)
         callback.invoke()
     } catch (e: OutOfMemoryError) {
         if (showToasts) {
@@ -1246,7 +1289,8 @@ fun Activity.tryRotateByExif(path: String, degrees: Int, showToasts: Boolean, ca
         rescanPaths(arrayListOf(path)) { AzuSafeWrite.restamp(path, stamp) { t -> AzuKeepDates.afterRescan(this, path, t) } }
         callback.invoke()
         if (showToasts) {
-            toast(org.fossify.commons.R.string.file_saved)
+            // azu27 第六輪（Codex 第 9 項）：修改時間沒改成（記憶卡這類不讓改）照實說
+            toast(azuSavedMessage(stamp))
         }
         true
     } catch (e: Exception) {
@@ -1292,11 +1336,16 @@ fun BaseSimpleActivity.copyFile(source: String, destination: String) {
     }
 }
 
-fun BaseSimpleActivity.ensureWriteAccess(path: String, callback: () -> Unit) {
+/**
+ * 寫 [path] 之前確定有寫入授權（要問的話排隊問，見 BaseSimpleActivity 的 AzuSystemAsk）。
+ * azu27 第六輪（Codex 第 14、15 項）：按取消、跳不出來、畫面關掉都叫 [onDenied]（原本直接 return，等結果的地方永遠等不到）
+ */
+fun BaseSimpleActivity.ensureWriteAccess(path: String, onDenied: () -> Unit = {}, callback: () -> Unit) {
     when {
         isRestrictedSAFOnlyRoot(path) -> {
             handleAndroidSAFDialog(path) {
                 if (!it) {
+                    onDenied()
                     return@handleAndroidSAFDialog
                 }
                 callback.invoke()
@@ -1306,6 +1355,7 @@ fun BaseSimpleActivity.ensureWriteAccess(path: String, callback: () -> Unit) {
         needsStupidWritePermissions(path) -> {
             handleSAFDialog(path) {
                 if (!it) {
+                    onDenied()
                     return@handleSAFDialog
                 }
                 callback()
@@ -1315,6 +1365,7 @@ fun BaseSimpleActivity.ensureWriteAccess(path: String, callback: () -> Unit) {
         isAccessibleWithSAFSdk30(path) -> {
             handleSAFDialogSdk30(path) {
                 if (!it) {
+                    onDenied()
                     return@handleSAFDialogSdk30
                 }
                 callback()
@@ -1326,6 +1377,74 @@ fun BaseSimpleActivity.ensureWriteAccess(path: String, callback: () -> Unit) {
         }
     }
 }
+
+/**
+ * azu27 第六輪（原則 4、5；Codex 第 8、14 項，Claude 建議 2）：直接寫進 [path]（打開就清空）的入口。
+ * 先在主執行緒排隊問寫入授權（拒絕、取消、跳不出來也一定回來，[staged] 這時刪掉）；拿到了才到背景，
+ * 在這張的寫入鎖裡從頭做到尾（查在不在、讀寫入前的時間、存寫入前版本、記紀錄、打開、寫、比對、改時間，見 AzuSafeWrite.direct）。
+ * 原本先存寫入前版本才問授權，按取消那份就一直留在 App 裡；打開輸出也在鎖外面。[done] 在背景執行緒叫。
+ */
+fun BaseSimpleActivity.azuDirectWrite(
+    path: String,
+    newFileTime: Long,
+    stamp: AzuSafeWrite.Stamp?,
+    staged: File? = null,
+    keepStage: Boolean = false,
+    prepare: (File) -> Boolean = { true },
+    write: ((OutputStream) -> Boolean)? = null,
+    done: (AzuSafeWrite.DirectResult) -> Unit,
+) {
+    runOnUiThread {
+        ensureWriteAccess(path, onDenied = {
+            if (!keepStage) staged?.delete()
+            ensureBackgroundThread { done(AzuSafeWrite.DirectResult(AzuSafeWrite.Direct.FAILED, AzuSafeWrite.Why.DENIED)) }
+        }) {
+            ensureBackgroundThread {
+                val r = try {
+                    AzuSafeWrite.direct(
+                        azuDirectTarget(path),
+                        File(cacheDir, AzuSafeWrite.DIRECT_STAGE_DIR), File(filesDir, AzuSafeWrite.RESCUE_DIR),
+                        newFileTime, stamp, staged, keepStage, prepare = prepare, write = write,
+                    )
+                } catch (e: OutOfMemoryError) {
+                    if (!keepStage) staged?.delete()
+                    AzuSafeWrite.DirectResult(AzuSafeWrite.Direct.FAILED, AzuSafeWrite.Why.NO_STAGE)
+                }
+                azuRescanAfterPutBack(path, r)
+                done(r)
+            }
+        }
+    }
+}
+
+/**
+ * azu27 第六輪（Codex 第 13 項，Claude 建議修 3）：直接寫沒寫成、內容和修改時間已經放回原樣之後，Android 11 以上
+ * 系統在關檔時已經照「當下」的修改時間重新整理過媒體庫（修改時間、沒寫時區的照片推算拍攝時間都會用到它）：再掃一次，
+ * 讓媒體庫照放回的修改時間重算回原本的值。Android 8～10 直接寫檔不會觸發系統掃描，媒體庫沒動過，不掃
+ * （掃了反而可能重算拍攝時間）。
+ */
+fun android.content.Context.azuRescanAfterPutBack(path: String, r: AzuSafeWrite.DirectResult) {
+    if (r.putBack && org.fossify.commons.helpers.isRPlus()) rescanPaths(arrayListOf(path))
+}
+
+/** 直接寫沒寫成的提示（照原因說；寫壞了放不回去要說寫入前的版本在哪） */
+fun android.content.Context.azuDirectFailMessage(r: AzuSafeWrite.DirectResult): String = when {
+    r.direct == AzuSafeWrite.Direct.RESCUED ->
+        r.exportedTo?.let { getString(R.string.azu_direct_rescued_to, it) } ?: getString(R.string.azu_direct_rescued)
+    r.why == AzuSafeWrite.Why.TARGET_UNKNOWN -> getString(R.string.azu_direct_unknown_target)
+    r.why == AzuSafeWrite.Why.TIME_UNKNOWN -> getString(R.string.azu_direct_time_unknown)
+    r.why == AzuSafeWrite.Why.RESCUE_FULL -> getString(R.string.azu_direct_rescue_full)
+    r.why == AzuSafeWrite.Why.BLOCKED -> getString(R.string.azu_direct_blocked)
+    r.why == AzuSafeWrite.Why.DENIED -> getString(R.string.azu_direct_denied)
+    else -> getString(R.string.image_editing_failed)
+}
+
+/**
+ * azu27 第六輪（Codex 第 9 項，原則 5）：存好之後的提示。內容換過、該照「原本 + 1 秒」改修改時間卻沒改成（記憶卡這類不讓改），
+ * 照實說，不說「已儲存」了事
+ */
+fun android.content.Context.azuSavedMessage(stamp: AzuSafeWrite.Stamp?, saved: Int = org.fossify.commons.R.string.file_saved): String =
+    if (stamp != null && stamp.time > 0L && !stamp.applied) getString(R.string.azu_saved_time_not_kept) else getString(saved)
 
 fun BaseSimpleActivity.launchResizeMultipleImagesDialog(paths: List<String>, callback: (() -> Unit)? = null) {
     ensureBackgroundThread {
@@ -1359,7 +1478,8 @@ fun BaseSimpleActivity.launchResizeImageDialog(path: String, callback: (() -> Un
             try {
                 resizeImage(path, newPath, newSize, stamp = stamp) { success ->
                     if (success) {
-                        toast(org.fossify.commons.R.string.file_saved)
+                        // azu27 第六輪（Codex 第 9 項）：修改時間沒改成要照實說
+                        toast(azuSavedMessage(stamp))
 
                         val paths = arrayListOf(file.absolutePath)
                         rescanPathsAndUpdateLastModified(paths, stamps) {
@@ -1454,39 +1574,17 @@ fun BaseSimpleActivity.resizeImage(
             AzuSafeWrite.Result.OK -> done(true)
             AzuSafeWrite.Result.FAILED -> done(false)
             AzuSafeWrite.Result.NO_DIRECT_ACCESS -> {
-                // 只能直接打開目標檔寫（已先備份）。azu27 審查（Codex 第 4、5 項）：原本先打開（清空）目標檔才壓縮，
-                // 關檔後才抄 EXIF 而且不看結果。改成先在 App 的暫存區壓好、抄好 EXIF（失敗就停）、確認解得開，才整份抄過去
-                val stage = AzuSafeWrite.stageDirect(
-                    File(cacheDir, AzuSafeWrite.DIRECT_STAGE_DIR), newPath.getFilenameFromPath(),
+                // 只能直接打開目標檔寫（已先備份）。azu27 審查（Codex 第 4、5 項）：先在 App 的暫存區壓好、抄好 EXIF（失敗就停）、
+                // 確認解得開，才整份抄過去。azu27 第六輪（原則 4、5）：先問寫入授權（拒絕也會回來），拿到了才在這張的寫入鎖裡
+                // 存寫入前版本、記紀錄、打開、寫、讀回比對、改時間（見 azuDirectWrite）
+                azuDirectWrite(
+                    newPath, sourceTime, stamp,
                     prepare = { tmp -> AzuKeepDates.writeExif(this, oldExif, tmp.path) },
-                ) { newBitmap.compress(format, quality, it) }
-                // azu27 第五輪（Codex 第 2 項，Claude 第 7 項）：打開目標（會清空）之前先存一份寫入前的版本，存不下來就不寫
-                val rescueDir = File(filesDir, AzuSafeWrite.RESCUE_DIR)
-                // 寫入前的時間在打開（清空）目標之前讀（azu27 第五輪 Codex 第 10 項）
-                val existedBefore = getDoesFilePathExist(newPath)
-                val beforeTime = newFile.lastModified()
-                val before = if (stage == null) null else
-                    AzuSafeWrite.keepBefore(rescueDir, newPath.getFilenameFromPath(), existedBefore) { getFileInputStreamSync(newPath) }
-                if (stage == null || before == null) {
-                    stage?.delete()
-                    done(false)
-                } else {
-                    val newFileDirItem = FileDirItem(newPath, newPath.getFilenameFromPath())
-                    getFileOutputStream(newFileDirItem, true) { out ->
-                        // 抄完重新讀目標逐位元組比對（讀不回來也算失敗）；失敗用寫入前的版本寫回去，寫不回去兩份都留在 App 裡
-                        val r = AzuSafeWrite.commitDirect(
-                            stage, out, before, rescueDir,
-                            read = { getFileInputStreamSync(newPath) },
-                            reopen = { getFileOutputStreamSync(newPath, newPath.getMimeType()) },
-                            discard = { azuDeletePartialRestore(newPath) },
-                        )
-                        if (r == AzuSafeWrite.Direct.OK) {
-                            AzuSafeWrite.stampDirect(newFile, existedBefore, beforeTime, sourceTime, stamp)
-                            org.fossify.gallery.azu.AzuThumbKeys.contentChanged(newFile.absolutePath)
-                        }
-                        if (r == AzuSafeWrite.Direct.RESCUED && !quiet) toast(R.string.azu_direct_rescued, android.widget.Toast.LENGTH_LONG)
-                        done(r == AzuSafeWrite.Direct.OK)
-                    }
+                    write = { newBitmap.compress(format, quality, it) },
+                ) { r ->
+                    // 寫壞了放不回去：批次（quiet）也要說（寫入前的版本在哪）
+                    if (!r.ok && (!quiet || r.direct == AzuSafeWrite.Direct.RESCUED)) toast(azuDirectFailMessage(r), android.widget.Toast.LENGTH_LONG)
+                    done(r.ok)
                 }
             }
         }

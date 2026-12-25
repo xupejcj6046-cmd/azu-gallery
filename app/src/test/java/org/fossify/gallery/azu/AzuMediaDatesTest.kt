@@ -127,13 +127,21 @@ class AzuMediaDatesTest {
         // （寫入前的時間在鎖裡讀），上層不再自己先算（行為見 AzuWriteTimeTest）
         val safe = java.io.File(root, "azu/AzuSafeWrite.kt").readText().replace("\r\n", "\n")
         val replace = safe.substringAfter("    fun replace(\n").substringBefore("\n    private fun replaceLocked(")
-        assertTrue(replace.indexOf("synchronized(lockFor(target.absolutePath))") in 0 until replace.indexOf("AzuMediaDates.afterSave(existed, if (existed) target.lastModified() else 0L, newFileTime)"))
+        // azu27 第六輪（Claude 小 3）：基準是鎖裡讀到的實際時間；記憶卡上次沒改成時改用記下的（baseTime，行為見 AzuWriteTimeTest）
+        val lockAt = replace.indexOf("synchronized(lockFor(target.absolutePath))")
+        val readAt = replace.indexOf("val actual = if (existed) target.lastModified() else 0L")
+        assertTrue(lockAt in 0 until readAt)
+        assertTrue(readAt < replace.indexOf("AzuMediaDates.afterSave(existed, if (existed) baseTime(keyOf(target.absolutePath), actual) else 0L, newFileTime)"))
         val edit = java.io.File(root, "activities/EditActivity.kt").readText().replace("\r\n", "\n")
         assertFalse(edit.contains("azuTimeAfterSave"))
         assertFalse(edit.contains("AzuMediaDates.afterSave("))
-        // 存回別的 App 給的網址（不經過 AzuSafeWrite）：照舊在打開之前讀寫入前的時間
-        assertTrue(edit.contains("AzuMediaDates.afterContentChange(azuTargetBefore)"))
-        assertTrue(edit.indexOf("val azuTargetBefore =") < edit.indexOf("contentResolver.openOutputStream(uri, \"wt\")"))
+        // 存回別的 App 給的網址：azu27 第六輪（原則 5）起也走 AzuSafeWrite.direct，寫入前的時間在寫入鎖裡、打開之前讀
+        // （行為見 AzuWriteTimeTest.directWrite_usesTheTimeReadBeforeOpening），打開輸出只在 DirectTarget.open 裡
+        val toUri = edit.substringAfter("private fun saveBitmapToContentUri(").substringBefore("\n    private fun ")
+        assertTrue(toUri.indexOf("timeOf = { AzuKeepDates.sourceTime(this, uri) }") in 0 until toUri.indexOf("AzuSafeWrite.direct(target,"))
+        assertEquals(1, Regex("""contentResolver\.openOutputStream\(uri, "wt"\)""").findAll(edit).count())
+        assertTrue(toUri.contains("contentResolver.openOutputStream(uri, \"wt\")"))
+        assertFalse(edit.contains("azuTargetBefore"))
         val act = java.io.File(root, "extensions/Activity.kt").readText().replace("\r\n", "\n")
         assertEquals(0, Regex("AzuMediaDates\\.afterSave\\(|AzuMediaDates\\.afterContentChange\\(").findAll(act).count())
         val orig = java.io.File(root, "azu/AzuOriginals.kt").readText().replace("\r\n", "\n")

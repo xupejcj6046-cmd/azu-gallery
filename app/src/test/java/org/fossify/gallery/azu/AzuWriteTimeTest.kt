@@ -27,6 +27,15 @@ class AzuWriteTimeTest {
     @org.junit.Before
     fun initJournal() {
         AzuSafeWrite.init(tmp.newFolder("app_files"))
+        // azu27 第六輪：直接寫一定要先記處理中紀錄（記不下來就不寫）
+        AzuSafeWrite.resetDirectForTest()
+        AzuDirectJournal.resetForTest(tmp.newFolder("direct_pending"))
+    }
+
+    @org.junit.After
+    fun dropDirectJournal() {
+        AzuDirectJournal.resetForTest(null)
+        AzuSafeWrite.resetDirectForTest()
     }
 
     private fun photo(name: String = "IMG_T.jpg"): File = File(tmp.root, name).apply {
@@ -145,23 +154,172 @@ class AzuWriteTimeTest {
         assertFalse(AzuMediaDates.sameTime(t0 - 1000L, t0))
     }
 
+    /** 直接寫的目標（真的檔）：打開就清空，寫完關掉時修改時間變成「現在」（[now]，像真的系統一樣） */
+    private fun fileTarget(f: File, now: Long = t0 + 86_400_000L, setTime: (Long) -> Boolean = { AzuSafeWrite.setTimeChecked(f, it) }) =
+        AzuSafeWrite.DirectTarget(
+            file = f, uri = null, name = f.name,
+            presence = { if (f.exists()) AzuSafeWrite.Presence.HAS else AzuSafeWrite.Presence.NONE },
+            open = {
+                val o = FileOutputStream(f)
+                object : java.io.FilterOutputStream(o) {
+                    override fun write(b: ByteArray, off: Int, len: Int) = o.write(b, off, len)
+
+                    override fun close() {
+                        super.close()
+                        f.setLastModified(now)
+                    }
+                }
+            },
+            read = { if (f.isFile) f.inputStream() else null },
+            timeOf = { f.lastModified() },
+            setTime = setTime,
+            discard = { f.delete() },
+        )
+
+    private fun direct(t: AzuSafeWrite.DirectTarget, bytes: ByteArray, stamp: AzuSafeWrite.Stamp?, newFileTime: Long = 0L) = AzuSafeWrite.direct(
+        t, File(tmp.root, "stage"), File(tmp.root, "rescue"), newFileTime = newFileTime, stamp = stamp, verify = { true },
+    ) { it.write(bytes); true }
+
     @Test
     fun directWrite_usesTheTimeReadBeforeOpening() {
+        // azu27 第六輪（原則 5）：寫入前的時間在寫入鎖裡、打開（清空、時間變成現在）之前讀；寫完改成那個時間 + 1 秒
         val f = photo()
         val s = AzuSafeWrite.Stamp()
-        // 呼叫端在打開（清空）之前讀到 t0；直接寫完檔案是今天的時間，在鎖裡改成 t0 + 1 秒
-        f.writeBytes(byteArrayOf(5))
-        AzuSafeWrite.stampDirect(f, existed = true, beforeTime = t0, newFileTime = 0L, stamp = s)
+        val r = direct(fileTarget(f), byteArrayOf(5), s)
+        assertTrue(r.ok)
+        assertTrue(r.timeKept)
         assertEquals(t0 + 1000L, f.lastModified())
         assertEquals(t0 + 1000L, s.time)
+        assertTrue(s.applied)
         // 原本沒有的檔：照來源的時間
-        val g = File(tmp.root, "D.jpg").apply { writeBytes(byteArrayOf(1)) }
+        val g = File(tmp.root, "D.jpg")
         val s2 = AzuSafeWrite.Stamp()
-        AzuSafeWrite.stampDirect(g, existed = false, beforeTime = 0L, newFileTime = t0 - 1000L, stamp = s2)
+        assertTrue(direct(fileTarget(g), byteArrayOf(1), s2, newFileTime = t0 - 1000L).ok)
         assertEquals(t0 - 1000L, g.lastModified())
         // 之後又被一般存檔寫過：直接寫那次的補時間不做
         save(f, byteArrayOf(4), AzuSafeWrite.Stamp())
         assertFalse(AzuSafeWrite.restamp(f.path, s) { })
+    }
+
+    @Test
+    fun directWritesInARow_eachAddsOneSecond() {
+        val f = photo()
+        val s1 = AzuSafeWrite.Stamp()
+        val s2 = AzuSafeWrite.Stamp()
+        assertTrue(direct(fileTarget(f), byteArrayOf(9), s1).ok)
+        assertTrue(direct(fileTarget(f), byteArrayOf(8), s2).ok)
+        assertEquals(t0 + 1000L, s1.time)
+        assertEquals("第二次是第一次寫好的時間 + 1 秒", t0 + 2000L, s2.time)
+        assertEquals(t0 + 2000L, f.lastModified())
+        // 一般存檔和直接寫混著來也一樣（同一把寫入鎖、同一套時間）
+        val s3 = AzuSafeWrite.Stamp()
+        assertEquals(AzuSafeWrite.Result.OK, save(f, byteArrayOf(7), s3))
+        assertEquals(t0 + 3000L, s3.time)
+        assertFalse("舊的那次不能補", AzuSafeWrite.restamp(f.path, s2) { })
+    }
+
+    @Test
+    fun overlappingDirectWrites_endTwoSecondsLater() {
+        // 兩個直接寫幾乎同時開始（例如連按兩次縮小、旋轉）：整段在同一把寫入鎖裡，後拿到鎖的讀到先寫好的時間
+        val f = photo()
+        val start = CountDownLatch(1)
+        val stamps = List(2) { AzuSafeWrite.Stamp() }
+        val results = arrayOfNulls<AzuSafeWrite.DirectResult>(2)
+        val threads = stamps.mapIndexed { i, s ->
+            Thread {
+                start.await()
+                results[i] = AzuSafeWrite.direct(fileTarget(f), File(tmp.root, "stage"), File(tmp.root, "rescue"), stamp = s, verify = { true }) {
+                    Thread.sleep(80L)
+                    it.write(byteArrayOf(i.toByte(), 7))
+                    true
+                }
+            }.apply { start() }
+        }
+        start.countDown()
+        threads.forEach { it.join(TimeUnit.SECONDS.toMillis(10)) }
+        assertTrue(results.all { it?.ok == true })
+        assertEquals(setOf(t0 + 1000L, t0 + 2000L), stamps.map { it.time }.toSet())
+        assertEquals(t0 + 2000L, f.lastModified())
+        assertEquals(1, stamps.count { s -> AzuSafeWrite.restamp(f.path, s) { } })
+    }
+
+    @Test
+    fun failedDirectWrite_putsTheTimeBackToo() {
+        // Claude 建議 3：寫壞了用寫入前的版本放回去，內容放回原樣，修改時間也要放回原值（不然下一次變成「現在 + 1 秒」）
+        val f = photo()
+        val original = f.readBytes()
+        var opens = 0
+        val t = AzuSafeWrite.DirectTarget(
+            file = f, uri = null, name = f.name,
+            presence = { AzuSafeWrite.Presence.HAS },
+            open = {
+                opens++
+                f.setLastModified(t0 + 86_400_000L)
+                if (opens == 1) object : java.io.OutputStream() {
+                    val o = FileOutputStream(f)
+                    var n = 0
+                    override fun write(b: Int) {
+                        if (n++ < 1) o.write(b) else throw java.io.IOException("記憶卡被拔掉")
+                    }
+
+                    override fun close() = o.close()
+                } else FileOutputStream(f)
+            },
+            read = { f.inputStream() },
+            timeOf = { f.lastModified() },
+            setTime = { AzuSafeWrite.setTimeChecked(f, it) },
+        )
+        val s = AzuSafeWrite.Stamp()
+        val r = direct(t, byteArrayOf(9, 9, 9, 9), s)
+        assertEquals(AzuSafeWrite.Direct.FAILED, r.direct)
+        assertEquals(listOf<Byte>(1, 2, 3), f.readBytes().toList())
+        assertTrue(original.contentEquals(f.readBytes()))
+        assertEquals("修改時間放回寫入前的", t0, f.lastModified())
+        assertEquals(0L, s.time)
+        // 下一次存檔照原本的時間 + 1 秒
+        val s2 = AzuSafeWrite.Stamp()
+        assertTrue(direct(fileTarget(f), byteArrayOf(5), s2).ok)
+        assertEquals(t0 + 1000L, f.lastModified())
+    }
+
+    @Test
+    fun timeThatCannotBeSet_isReportedNotHidden() {
+        // Codex 第 9 項：內容寫好了、修改時間改不上去（記憶卡這類不讓改）：照實回報，不說存好了了事
+        val f = photo()
+        val s = AzuSafeWrite.Stamp()
+        val r = direct(fileTarget(f, setTime = { false }), byteArrayOf(5), s)
+        assertTrue("內容寫好了", r.ok)
+        assertFalse("時間沒改成要照實說", r.timeKept)
+        assertFalse(s.applied)
+        assertEquals("該有的時間記著（掃完改媒體庫用）", t0 + 1000L, s.time)
+        // 一般存檔也一樣：讀不到現在的修改時間（0）就不寫（算不出原本 + 1 秒）
+        val noTime = object : File(f.path) {
+            override fun lastModified(): Long = 0L
+        }
+        val before = f.readBytes()
+        assertEquals(AzuSafeWrite.Result.FAILED, save(noTime, byteArrayOf(1), AzuSafeWrite.Stamp()))
+        assertTrue("原檔沒動", before.contentEquals(f.readBytes()))
+        assertEquals(AzuSafeWrite.Why.TIME_UNKNOWN, direct(fileTarget(noTime), byteArrayOf(1), AzuSafeWrite.Stamp()).why)
+        assertTrue(before.contentEquals(f.readBytes()))
+    }
+
+    @Test
+    fun sdCardTimeCannotBeSet_nextSaveStillUsesTheIntendedBase() {
+        // Claude 小問題 3：檔案時間改不上去時，第一次寫完檔案是「現在」；第二次不能拿「現在 + 1 秒」，要接著第一次該有的時間
+        val f = photo()
+        val now = t0 + 86_400_000L
+        val s1 = AzuSafeWrite.Stamp()
+        val s2 = AzuSafeWrite.Stamp()
+        assertTrue(direct(fileTarget(f, now = now, setTime = { false }), byteArrayOf(5), s1).ok)
+        assertEquals(now, f.lastModified())
+        assertEquals(t0 + 1000L, s1.time)
+        assertTrue(direct(fileTarget(f, now = now, setTime = { false }), byteArrayOf(6), s2).ok)
+        assertEquals("接著第一次該有的時間 + 1 秒", t0 + 2000L, s2.time)
+        // 檔案被別人改過（時間不是我們寫完的那個）：照檔案現在的時間
+        f.setLastModified(now + 5000L)
+        val s3 = AzuSafeWrite.Stamp()
+        assertTrue(direct(fileTarget(f, now = now, setTime = { false }), byteArrayOf(7), s3).ok)
+        assertEquals(now + 6000L, s3.time)
     }
 
     @Test
@@ -199,12 +357,13 @@ class AzuWriteTimeTest {
 
     @Test
     fun upperLayersUseTheStampNotTheirOwnTime() {
-        // 旋轉、縮小、編輯器、復原：不再自己先算時間、寫完再改一次；補時間一律經過 restamp
+        // 旋轉、縮小、編輯器、復原：不再自己先算時間、寫完再改一次；直接寫的時間由 AzuSafeWrite.direct 在鎖裡讀、算、改
+        // （行為見上面 directWrite_* 幾個測試），這裡確認上層把時間交給它、補時間一律經過 restamp
         val act = code("extensions/Activity.kt")
         val rotate = act.substringAfter("fun BaseSimpleActivity.saveRotatedImageToFile(").substringBefore("\nfun ")
         assertFalse(rotate.contains("savedTime"))
         assertEquals(2, Regex("newFileTime = oldLastModified, stamp = stamp\\) \\{ write\\(it\\) \\}").findAll(rotate).count())
-        assertTrue(rotate.contains("target = File(newPath), newFileTime = oldLastModified, stamp = stamp,"))
+        assertTrue(rotate.contains("newFileTime = oldLastModified, stamp = stamp,\n"))
         assertTrue(rotate.contains("AzuSafeWrite.restamp(newPath, stamp) { t -> AzuKeepDates.afterRescan(this, newPath, t) }"))
         val byExif = act.substringAfter("fun Activity.tryRotateByExif(").substringBefore("\nfun ")
         assertFalse(byExif.contains("savedTime"))
@@ -215,8 +374,8 @@ class AzuWriteTimeTest {
         assertTrue(turned.contains("AzuSafeWrite.restamp(path, stamp) { t -> updateLastModified(path, t) }"))
         val resize = act.substringAfter("fun BaseSimpleActivity.resizeImage(").substringBefore("\nfun ")
         assertEquals(2, Regex("newFileTime = sourceTime, stamp = stamp\\)").findAll(resize).count())
-        assertTrue(resize.indexOf("val beforeTime = newFile.lastModified()") in 0 until resize.indexOf("getFileOutputStream(newFileDirItem"))
-        assertTrue(resize.contains("AzuSafeWrite.stampDirect(newFile, existedBefore, beforeTime, sourceTime, stamp)"))
+        assertTrue(resize.contains("azuDirectWrite(\n                    newPath, sourceTime, stamp,"))
+        assertFalse("不再自己在打開之前讀目標的時間", resize.contains("newFile.lastModified()"))
         val rescan = act.substringAfter("fun BaseSimpleActivity.rescanPathsAndUpdateLastModified(").substringBefore("\nfun ")
         assertFalse(rescan.contains("setLastModified("))
         assertTrue(rescan.contains("AzuSafeWrite.restamp(path, stamps[path]) { t -> AzuKeepDates.afterRescan(this, path, t) }"))
@@ -227,7 +386,8 @@ class AzuWriteTimeTest {
         assertFalse(edit.contains("private var azuTakenOp"))
         assertFalse(edit.contains("private var azuTakenBefore"))
         assertEquals(2, Regex("newFileTime = job\\.newFileTime, stamp = job\\.stamp\\)").findAll(edit).count())
-        assertTrue(edit.contains("AzuSafeWrite.stampDirect(file, existedBefore, beforeTime, job.newFileTime, job.stamp)"))
+        assertTrue(edit.contains("azuDirectWrite(path, job.newFileTime, job.stamp, staged = encoded)"))
+        assertFalse("存回網址不再自己算時間", edit.contains("afterContentChange(azuTargetBefore)"))
         assertTrue(edit.contains("AzuSafeWrite.restamp(path, job.stamp) { t -> AzuKeepDates.afterRescan(this, path, t) }"))
         // 復原成原始照片
         assertFalse(code("azu/AzuOriginals.kt").substringAfter("fun writeBack(").substringBefore("\n    fun ").contains("setLastModified("))
@@ -235,7 +395,18 @@ class AzuWriteTimeTest {
         assertFalse(pager.contains("revertTime"))
         assertFalse(pager.contains("setLastModified("))
         assertTrue(pager.contains("AzuOriginals.writeBack(backup, File(path), stamp)"))
-        assertTrue(pager.contains("org.fossify.gallery.azu.AzuSafeWrite.stampDirect(File(path), true, beforeTime, 0L, stamp)"))
+        assertTrue(pager.contains("azuDirectWrite(path, 0L, stamp, staged = backup, keepStage = true)"))
+    }
+
+    @Test
+    fun savedMessagesTellTheTruthAboutTheTime() {
+        // Codex 第 9 項：存好的提示看 stamp（時間沒改成就說，不說「已儲存」了事）——編輯器、旋轉、縮小、復原都一樣
+        val act = code("extensions/Activity.kt")
+        assertTrue(act.substringAfter("fun android.content.Context.azuSavedMessage(").substringBefore("\n\n").contains("stamp.time > 0L && !stamp.applied"))
+        assertTrue(code("activities/EditActivity.kt").contains("azuSavedMessage(job.stamp)"))
+        assertTrue(code("activities/ViewPagerActivity.kt").contains("azuSavedMessage(stamp, R.string.azu_reverted)"))
+        assertTrue(act.contains("toast(azuSavedMessage(stamp))"))
+        assertFalse("旋轉存好的提示不再寫死「已儲存」", code("activities/ViewPagerActivity.kt").contains("toast(org.fossify.commons.R.string.file_saved)\n                        getCurrentPhotoFragment()"))
     }
 
     @Test

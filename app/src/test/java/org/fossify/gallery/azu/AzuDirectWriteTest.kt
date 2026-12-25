@@ -29,6 +29,19 @@ class AzuDirectWriteTest {
 
     private val takenAt = "2019:05:01 10:00:00"
 
+    /** azu27 第六輪：直接寫一定要先記處理中紀錄（記不下來就不寫），跟 App 一樣先指定紀錄資料夾 */
+    @org.junit.Before
+    fun initDirectJournal() {
+        AzuSafeWrite.resetDirectForTest()
+        AzuDirectJournal.resetForTest(tmp.newFolder("direct_pending"))
+    }
+
+    @org.junit.After
+    fun dropDirectJournal() {
+        AzuDirectJournal.resetForTest(null)
+        AzuSafeWrite.resetDirectForTest()
+    }
+
     private fun stage() = File(tmp.root, "cache/" + AzuSafeWrite.DIRECT_STAGE_DIR)
 
     private fun rescue() = File(tmp.root, "files/" + AzuSafeWrite.RESCUE_DIR)
@@ -71,43 +84,53 @@ class AzuDirectWriteTest {
 
     private fun code(rel: String) = File(root, rel).readText().replace("\r\n", "\n").replace(Regex("""//.*"""), "")
 
-    /** 旋轉、縮小、編輯器、復原原圖的「直接寫」最後一招都接上先寫好再打開的做法（讀原始碼確認，免得之後改回去） */
+    private fun strip(text: String) = text.replace("\r\n", "\n").replace(Regex("""//.*"""), "")
+
+    /**
+     * 旋轉、縮小、編輯器（存到路徑、存回網址）、復原原圖的「直接寫」最後一招都走同一個入口（AzuSafeWrite.direct／azuDirectWrite），
+     * 不再各自拼 keepBefore／commitDirect（原本各拼各的：打開輸出、改時間在寫入鎖外面，也沒有處理中紀錄）。
+     * 入口本身的行為在 AzuDirectJournalTest、AzuDirectRecoverTest 用假的目標測；這裡只確認呼叫端沒有繞過它（讀原始碼，免得之後改回去）
+     */
     @Test
-    fun everyDirectFallbackStagesFirst() {
+    fun everyDirectFallbackGoesThroughOneEntry() {
+        // App 裡除了 AzuSafeWrite 自己，沒有人直接叫存寫入前版本／抄進目標／暫存區寫好這三步
+        val offenders = root.walkTopDown().filter { it.isFile && it.extension == "kt" && it.name != "AzuSafeWrite.kt" }
+            .filter { f -> strip(f.readText()).let { c -> listOf("keepBefore(", "commitDirect(", "stageDirect(", "stampDirect(").any { c.contains("AzuSafeWrite.$it") } } }
+            .map { it.name }.toList()
+        assertEquals("只能經過 AzuSafeWrite.direct", emptyList<String>(), offenders)
         val act = code("extensions/Activity.kt")
         val rotate = act.substringAfter("fun BaseSimpleActivity.saveRotatedImageToFile(").substringBefore("\nfun ")
-        assertTrue(rotate.contains("AzuSafeWrite.writeDirect("))
+        assertTrue(rotate.contains("AzuSafeWrite.direct("))
         assertFalse("不能再打開目標檔之後才讀來源", rotate.contains("out.use { write(it) }"))
         assertTrue("EXIF 讀取失敗要停手", rotate.contains("AzuKeepDates.ExifRead.Failed ->"))
         val byExif = act.substringAfter("fun Activity.tryRotateByExif(").substringBefore("\nfun ")
         assertFalse("沒備份就不能直接在原檔上改方向", byExif.contains("saveImageRotation(path, degrees)"))
         assertTrue(byExif.contains("if (safe != AzuSafeWrite.Result.OK) return false"))
         val resize = act.substringAfter("fun BaseSimpleActivity.resizeImage(").substringBefore("\nfun ")
-        assertTrue(resize.contains("AzuSafeWrite.stageDirect("))
-        assertTrue(resize.contains("AzuSafeWrite.commitDirect("))
-        // azu27 第五輪（Codex 第 2 項）：打開目標（會清空）之前先存寫入前的版本
-        assertTrue(resize.indexOf("AzuSafeWrite.keepBefore(") in 0 until resize.indexOf("getFileOutputStream(newFileDirItem"))
+        assertTrue(resize.contains("azuDirectWrite("))
+        assertFalse("縮小不能自己打開目標（寫入鎖外面）", resize.contains("getFileOutputStream("))
         assertTrue(resize.contains("AzuKeepDates.ExifRead.Failed ->"))
         assertFalse("縮小不能直接壓進目標檔", resize.contains("out.use { newBitmap.compress"))
+        // 直接寫的入口：先問授權（拒絕也回來）、拿到了才到背景整段在鎖裡做
+        val entry = act.substringAfter("fun BaseSimpleActivity.azuDirectWrite(").substringBefore("\nfun ")
+        assertTrue(entry.indexOf("ensureWriteAccess(path, onDenied = {") in 0 until entry.indexOf("AzuSafeWrite.direct("))
         val edit = code("activities/EditActivity.kt")
         assertTrue(edit.substringAfter("private fun azuEncodeWithExif(").substringBefore("private fun ").contains("AzuSafeWrite.decodes(tmp)"))
-        assertTrue(edit.substringAfter("private fun saveEncodedToFile(").substringBefore("private fun ").contains("AzuSafeWrite.commitDirect("))
         val editSave = edit.substringAfter("private fun saveBitmapToPath(").substringBefore("\n    private fun ")
-        assertTrue(editSave.indexOf("AzuSafeWrite.keepBefore(") in 0 until editSave.indexOf("getFileOutputStream(fileDirItem"))
-        // 存回別的 App 給的網址（"wt" 一打開就清空，也沒有原圖備份）：一樣先存寫入前的版本、讀回比對
+        assertTrue(editSave.contains("azuDirectWrite(path, job.newFileTime, job.stamp, staged = encoded)"))
+        assertFalse(editSave.contains("getFileOutputStream("))
+        // 存回別的 App 給的網址（"wt" 一打開就清空，也沒有原圖備份）：一樣走入口（存寫入前版本、讀回比對、失敗放回）
         val toUri = edit.substringAfter("private fun saveBitmapToContentUri(").substringBefore("\n    private fun ")
-        assertTrue(toUri.indexOf("AzuSafeWrite.keepBefore(") in 0 until toUri.indexOf("openOutputStream(uri, \"wt\")"))
-        assertTrue(toUri.contains("AzuSafeWrite.commitDirect("))
+        assertTrue(toUri.contains("AzuSafeWrite.direct(target,"))
         assertFalse("不能再直接抄進去不比對", toUri.contains("encoded.inputStream().use { it.copyTo(out) }"))
+        assertFalse("讀不到的輸出位置不能再當成沒有內容（Codex 第 10 項）", edit.contains("azuUriHasContent"))
         val pager = code("activities/ViewPagerActivity.kt")
-        val revert = pager.substringAfter("private fun azuRevertBySaf(").substringBefore("override fun onActivityResult(")
-        assertTrue("打開目前的照片之前先確認原圖備份解得開", revert.indexOf("AzuSafeWrite.decodes(backup)") in 0 until revert.indexOf("getFileOutputStream("))
-        // azu27 第五輪（Codex 第 2 項）：先存編輯後的版本、讀回逐位元組比對；原圖備份是寫進去的內容本身，不能被刪（keepStage），
-        // 沒確認成功不准刪原圖備份（原本讀不到長度就當成功、把備份刪了）
-        assertTrue(revert.indexOf("AzuSafeWrite.keepBefore(") in 0 until revert.indexOf("getFileOutputStream("))
-        assertTrue(revert.contains("keepStage = true"))
-        val notOk = revert.indexOf("if (r != org.fossify.gallery.azu.AzuSafeWrite.Direct.OK) {")
-        assertTrue(notOk in 0 until revert.indexOf("AzuOriginals.forget(this, path)"))
+        val revert = pager.substringAfter("private fun azuRevertDirect(").substringBefore("override fun onActivityResult(")
+        assertTrue("打開目前的照片之前先確認原圖備份解得開", revert.indexOf("AzuSafeWrite.decodes(backup)") in 0 until revert.indexOf("azuDirectWrite("))
+        // 原圖備份是寫進去的內容本身，不能被刪（keepStage）；沒確認成功不准忘掉原圖備份
+        assertTrue(revert.contains("staged = backup, keepStage = true"))
+        assertTrue(revert.indexOf("if (!r.ok) {") in 0 until revert.indexOf("done()"))
+        assertFalse(pager.contains("azuRevertBySafWrite"))
         assertFalse(revert.contains("got != expected"))
     }
 

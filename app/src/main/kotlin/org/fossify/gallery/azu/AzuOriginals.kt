@@ -123,20 +123,63 @@ object AzuOriginals {
     /**
      * 復原前呼叫（背景執行緒，寫回之前）：媒體庫的拍攝時間要放回哪個值，登記成這次操作（寫完要 commit），回傳操作編號。
      * - 備份時記到有值或 NULL：放回記的值。
-     * - 備份時記的是不知道（查詢失敗、沒有這一筆、0、舊版的「-」）或舊版備份沒有記：照舊保留現在的值（[current] 查現在的值）；
-     *   Android 8～10 查不到（重試過）回傳 null，呼叫的地方停手（Codex 第 7 項）。
-     *   azu27 第五輪（Claude 第 3 項）：原本記的是「不知道」就不放回任何值、交給系統掃描，EXIF 沒寫時區的照片會差 8 小時。
-     *   現在 Android 8～10 查不到原圖的拍攝時間就不備份（見 [backupOrWhy]），新的備份不會再記到「查詢失敗」。
+     * - azu27 第六輪（原則 6；Codex 第 11 項）：備份時記到 0（1970 年的壞資料）或媒體庫沒有這一筆：原圖本來就沒有能用的
+     *   拍攝日期。0 不寫成 1970（第五輪的規則），改放回 NULL（一樣是「沒有日期」）；不再借用現在這張的值
+     *   （原本照舊保留現在的值：被別張蓋過的話，復原後的原圖會拿到別張的日期）。
+     * - 不知道原本是什麼（舊版備份沒有記、舊版的「-」、查詢失敗）：Android 8～10 先查現在的值（[current]，查不到停手），
+     *   再核對它是這張原圖自己的（[identity]，見 [sameAsBackup]），對得上才保留，對不上就回傳 null（呼叫的地方停手、原圖留著）。
+     *   Android 11 以上本來就不寫，照做。
      */
-    fun keepForRevert(path: String, dates: Dates?, sdk: Int = android.os.Build.VERSION.SDK_INT, current: () -> Taken): Long? {
-        val store = dates?.store
-        if (store != null && (store is Taken.Value || store == Taken.Null)) {
-            return AzuTakenKeep.newOp().also { AzuTakenKeep.keep(path, store, it) }
+    fun keepForRevert(
+        path: String, dates: Dates?, sdk: Int = android.os.Build.VERSION.SDK_INT,
+        identity: (Taken) -> Boolean = { false }, current: () -> Taken,
+    ): Long? {
+        val recorded: Taken? = when (val store = dates?.store) {
+            is Taken.Value, Taken.Null -> store
+            Taken.Zero, Taken.Absent -> Taken.Null
+            else -> null
         }
+        if (recorded != null) return AzuTakenKeep.newOp().also { AzuTakenKeep.keep(path, recorded, it) }
         val now = current()
         if (AzuTakenKeep.mustStop(now, sdk)) return null
+        if (AzuTakenKeep.mayWriteTaken(sdk) && !identity(now)) return null
         return AzuTakenKeep.newOp().also { AzuTakenKeep.keep(path, now, it) }
     }
+
+    /** 系統掃描、手動修正算出來的拍攝時間，跟 EXIF 寫的時間最多差多少（時區 ±14 小時、掃描改用檔案時間的 1 天，再留一點餘裕） */
+    internal const val SAME_PHOTO_WINDOW_MS = 2 * 24 * 60 * 60 * 1000L
+
+    /** EXIF 讀得到嗎、拍攝時間是多少（沒寫是 null） */
+    data class ExifTaken(val readable: Boolean, val millis: Long?)
+
+    /**
+     * 舊版備份（沒記拍攝日期）復原前的核對：媒體庫現在的值 [now] 是不是這張原圖自己的。
+     * - 原圖的 EXIF 讀不到：沒辦法確定，不算。
+     * - 原圖有拍攝時間：現在的值要在它前後 [SAME_PHOTO_WINDOW_MS] 內（系統照 GPS、UTC、檔案時間算的都在這範圍裡；
+     *   別張照片的日期通常差更遠）。
+     * - 原圖沒有拍攝時間（截圖這類）：現在（編輯後）這張也要沒有；現在這張有的話，多半是別張蓋過來的，不算。
+     */
+    internal fun sameAsBackup(backup: ExifTaken, current: ExifTaken, now: Taken): Boolean = when {
+        !backup.readable -> false
+        backup.millis != null -> now is Taken.Value && kotlin.math.abs(now.millis - backup.millis) <= SAME_PHOTO_WINDOW_MS
+        else -> current.readable && current.millis == null
+    }
+
+    /** 讀 EXIF 的拍攝時間（原始拍攝時間優先，照 EXIF 寫的時區算） */
+    fun exifTaken(file: File): ExifTaken = try {
+        val exif = androidx.exifinterface.media.ExifInterface(file.absolutePath)
+        val original = exif.getAttribute(androidx.exifinterface.media.ExifInterface.TAG_DATETIME_ORIGINAL)
+        val dateTime = original ?: exif.getAttribute(androidx.exifinterface.media.ExifInterface.TAG_DATETIME)
+        val offset = exif.getAttribute(
+            if (original != null) androidx.exifinterface.media.ExifInterface.TAG_OFFSET_TIME_ORIGINAL else androidx.exifinterface.media.ExifInterface.TAG_OFFSET_TIME
+        )
+        ExifTaken(true, dateTime?.let { AzuDateTaken.parse(it, offset) })
+    } catch (e: Exception) {
+        ExifTaken(false, null)
+    }
+
+    /** 給 [keepForRevert] 用的核對（只有要核對時才讀 EXIF） */
+    fun identityForRevert(backup: File, current: File): (Taken) -> Boolean = { now -> sameAsBackup(exifTaken(backup), exifTaken(current), now) }
 
     /** 復原寫好之後呼叫（背景執行緒）：App 日期表放回備份時的樣子（備份時沒有紀錄就刪掉；沒查成功、舊版備份不動） */
     fun restoreAppDate(context: Context, path: String, dates: Dates?) {
@@ -146,7 +189,10 @@ object AzuOriginals {
         )
     }
 
-    /** 使用者手動「修正拍攝日期」之後呼叫：備份時記的日期作廢（之後復原不會把修好的日期改回去） */
+    /**
+     * 使用者手動「修正拍攝日期」真的修好之後呼叫，只給修好的那幾張：備份時記的日期作廢（之後復原不會把修好的日期改回去）。
+     * azu27 第六輪（Codex 第 12 項）：原本一開始就對全部選到的作廢，讀不到 EXIF、沒修成的也丟了原圖的日期快照
+     */
     fun forgetDates(context: Context, paths: Collection<String>) = lock.withLock {
         val prefs = prefs(context)
         val editor = datesPrefs(context).edit()

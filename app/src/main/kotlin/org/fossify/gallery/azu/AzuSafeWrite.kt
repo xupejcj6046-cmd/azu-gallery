@@ -57,9 +57,25 @@ object AzuSafeWrite {
         path
     }
 
-    private fun lockFor(path: String): Any {
-        val key = keyOf(path)
-        return synchronized(locks) { locks.getOrPut(key) { Any() } }
+    private fun lockFor(path: String): Any = lockForKey(keyOf(path))
+
+    private fun lockForKey(key: String): Any = synchronized(locks) { locks.getOrPut(key) { Any() } }
+
+    /**
+     * azu27 第六輪（Claude 小問題 3）：檔案時間改不上去（記憶卡）時記下「這次該有的時間」和改完後檔案實際的時間。
+     * 下一次寫同一張時，檔案時間還是那個實際時間（沒被別人改過）就用記下的當「寫入前的時間」，
+     * 不然第二次會用第一次寫入的當下 + 1 秒（媒體庫的日期跳到第一次改的那天）。只記在這次 App 開著的期間。
+     */
+    private val intendedTimes = HashMap<String, Pair<Long, Long>>()
+
+    private fun baseTime(key: String, actual: Long): Long = synchronized(intendedTimes) {
+        intendedTimes[key]?.takeIf { AzuMediaDates.sameTime(it.first, actual) }?.second ?: actual
+    }
+
+    private fun rememberIntended(key: String, actualAfter: Long, intended: Long, applied: Boolean) {
+        synchronized(intendedTimes) {
+            if (applied || intended <= 0L || actualAfter <= 0L) intendedTimes.remove(key) else intendedTimes[key] = actualAfter to intended
+        }
     }
 
     /**
@@ -94,6 +110,7 @@ object AzuSafeWrite {
         val key = keyOf(target.absolutePath)
         val gen = synchronized(writeGens) { (++writeGenCounter).also { writeGens[key] = it } }
         val applied = setTimeChecked(target, time)
+        rememberIntended(key, try { target.lastModified() } catch (_: Exception) { 0L }, time, applied)
         stamp?.let {
             it.time = if (time > 0L) time else 0L
             it.applied = applied
@@ -125,13 +142,6 @@ object AzuSafeWrite {
             latest
         }
     }
-
-    /**
-     * 直接寫（[writeDirect] 以外的呼叫端自己打開目標寫的，見 [commitDirect]）成功之後呼叫：寫入前的時間是打開目標之前讀的
-     * [beforeTime]（[existed] 那時候在不在），在寫入鎖裡記一次寫入、改時間（見 [stampWritten]）
-     */
-    fun stampDirect(target: File, existed: Boolean, beforeTime: Long, newFileTime: Long, stamp: Stamp?) =
-        synchronized(lockFor(target.absolutePath)) { stampWritten(target, AzuMediaDates.afterSave(existed, beforeTime, newFileTime), stamp) }
 
     /**
      * 這次開 App 的代號，寫進「抄進原檔」的紀錄。下次開 App（換了代號）看到別的代號，就知道那筆是上次閃退留下的，
@@ -468,7 +478,10 @@ object AzuSafeWrite {
         write: (OutputStream) -> Boolean,
     ): Result = synchronized(lockFor(target.absolutePath)) {
         val existed = target.exists()
-        val time = AzuMediaDates.afterSave(existed, if (existed) target.lastModified() else 0L, newFileTime)
+        val actual = if (existed) target.lastModified() else 0L
+        // azu27 第六輪（Codex 第 9 項）：已經存在的檔讀不到修改時間，算不出「原本 + 1 秒」：不寫
+        if (existed && actual <= 0L) return@synchronized Result.FAILED
+        val time = AzuMediaDates.afterSave(existed, if (existed) baseTime(keyOf(target.absolutePath), actual) else 0L, newFileTime)
         replaceLocked(target, verify, prepare, allowCopyFallback, write).also {
             if (it == Result.OK) {
                 stampWritten(target, time, stamp)
@@ -647,18 +660,26 @@ object AzuSafeWrite {
     fun keepBefore(rescueDir: File, targetName: String, targetExists: Boolean, read: () -> java.io.InputStream?): Before? {
         if (!targetExists) return Before.None
         val ext = extensionOf(targetName).let { if (it.isEmpty()) "" else ".$it" }
-        val f = File(rescueDir, "before-" + java.lang.Long.toHexString(tmpCounter.incrementAndGet()) + ext)
+        // azu27 第六輪（Codex 第 20 項）：檔名用 UUID、排他建立（不會跟別的寫入、別的行程撞名蓋掉），一定要確定寫到儲存裝置上（fsync 失敗就不算）
+        val f = File(rescueDir, "before-" + java.util.UUID.randomUUID().toString() + ext)
         try {
             rescueDir.mkdirs()
-            val input = read() ?: return null
-            input.use { i ->
-                FileOutputStream(f).use { o ->
-                    i.copyTo(o)
-                    o.flush()
-                    try { o.fd.sync() } catch (_: Exception) {}
+            if (!f.createNewFile()) return null
+        } catch (_: Exception) {
+            return null
+        }
+        try {
+            val input = read()
+            if (input != null) {
+                input.use { i ->
+                    FileOutputStream(f).use { o ->
+                        i.copyTo(o)
+                        o.flush()
+                        o.fd.sync()
+                    }
                 }
+                if (f.length() > 0L && AzuSameBytes.same(read, { f.inputStream() })) return Before.Kept(f)
             }
-            if (f.length() > 0L && AzuSameBytes.same(read, { f.inputStream() })) return Before.Kept(f)
         } catch (_: Throwable) {
         }
         f.delete()
@@ -748,9 +769,261 @@ object AzuSafeWrite {
         return Direct.RESCUED
     }
 
+    // ---------------------------------------------------------------- 直接寫：一個入口、整段在寫入鎖裡、有紀錄（azu27 第六輪）
+
+    /** 目標現在有沒有內容：沒有／有／看不出來（讀不到，可能有內容） */
+    enum class Presence { NONE, HAS, UNKNOWN }
+
     /**
-     * [stageDirect] + [keepBefore] + [commitDirect]（目標輸出可以同步打開時用；[open] 回傳 null 或丟例外當失敗）。
-     * 寫入前版本存不下來就不寫（回傳 FAILED，目標沒動）。
+     * [direct] 的目標：檔案路徑（[file]）或 content:// 網址（[uri]）。
+     * [lockPath]：寫入鎖用的實際路徑（網址對得回實際路徑時給，跟用路徑寫同一張的拿同一把鎖；都沒有就用網址當鍵）。
+     * [timeRule]：這個目標要照「內容換過 = 寫入前 + 1 秒」（相簿裡的照片都要；別的 App 指定的裁切輸出不用）。
+     * 這幾個函式都在寫入鎖裡叫；[open] 打開就清空目標，丟例外或回傳 null 都當打不開（目標沒動）。
+     */
+    class DirectTarget(
+        val file: File?,
+        val uri: String?,
+        val name: String,
+        val presence: () -> Presence,
+        val open: () -> OutputStream?,
+        val read: () -> java.io.InputStream?,
+        val timeOf: () -> Long,
+        val setTime: (Long) -> Boolean,
+        val discard: () -> Unit = {},
+        val lockPath: String? = file?.absolutePath,
+        val timeRule: Boolean = true,
+    )
+
+    /** 沒寫的原因（給呼叫端選提示） */
+    enum class Why { NONE, TARGET_UNKNOWN, TIME_UNKNOWN, RESCUE_FULL, BLOCKED, NO_BEFORE, NO_JOURNAL, NO_STAGE, DENIED }
+
+    /**
+     * [direct] 的結果。[timeKept]：修改時間有照規則改上去而且讀回對得上（false = 內容寫好了、時間沒改成，要照實說，Codex 第 9 項）。
+     * [exportedTo]：寫壞了放不回去時，寫入前的版本匯出到哪裡（null = 還留在 App 裡，下次開 App 再匯出）。
+     */
+    class DirectResult(val direct: Direct, val why: Why = Why.NONE, val timeKept: Boolean = true, val exportedTo: String? = null) {
+        val ok: Boolean get() = direct == Direct.OK
+
+        /** 打開寫過、沒寫成，內容（和修改時間）已經放回原樣 */
+        val putBack: Boolean get() = direct == Direct.FAILED && why == Why.NONE
+    }
+
+    /** 救援資料夾的上限：超過就不再直接寫（App 裡的救援檔不會越積越多，Codex 第 20 項） */
+    const val RESCUE_CAP = 1024L * 1024 * 1024
+
+    /** 實際用的上限（單元測試調小） */
+    @Volatile
+    internal var rescueCap: Long = RESCUE_CAP
+
+    /** 這個行程裡寫壞過、放不回去的目標：不再直接寫，提示改用另存（Claude 小問題 4） */
+    private val rescuedKeys = HashSet<String>()
+
+    /** 把寫入前的版本匯出到看得到的資料夾（[AzuTempFiles] 設定；回傳位置，失敗 null） */
+    @Volatile
+    var exporter: ((File, String) -> String?)? = null
+
+    private fun dirSize(dir: File): Long = dir.listFiles()?.sumOf { if (it.isFile) it.length() else 0L } ?: 0L
+
+    /**
+     * azu27 第六輪（原則 4、5；Codex 第 7、8、9、10、13、20 項，Claude 建議 1、3，小問題 1、4）：
+     * 所有「直接打開目標寫」（編輯存檔、縮小、復原原圖、旋轉、存回網址）都走這一個，整段在目標的寫入鎖裡：
+     * 1. 看目標現在在不在（看不出來就不寫，Codex 第 10 項）、讀寫入前的修改時間（檔案讀不到就不寫，Codex 第 9 項）
+     * 2. 新內容先在 App 的暫存區寫好、確認好（[staged] 已經寫好的就直接用）
+     * 3. 把目標現在的內容存一份到救援資料夾（讀回比對、確定寫到儲存裝置上），存不下來就不寫
+     * 4. 記一筆處理中紀錄（[AzuDirectJournal]），記不下來就不寫——App 被砍掉，下次開 App 照紀錄放回或匯出
+     * 5. 打開（清空）、寫、讀回逐位元組比對；失敗用寫入前的版本放回，內容和修改時間都放回原值（Claude 建議 3）
+     * 6. 成功：修改時間改成寫入前 + 1 秒（新檔是 [newFileTime]）並讀回確認，記到 [stamp]；改不上去照實回報（[DirectResult.timeKept]）
+     * 7. 放不回去：寫入前的版本匯出到看得到的資料夾，這個目標這次 App 開著的期間不再直接寫
+     */
+    fun direct(
+        t: DirectTarget,
+        stageDir: File,
+        rescueDir: File,
+        newFileTime: Long = 0L,
+        stamp: Stamp? = null,
+        staged: File? = null,
+        keepStage: Boolean = false,
+        verify: (File) -> Boolean = ::decodes,
+        prepare: (File) -> Boolean = { true },
+        write: ((OutputStream) -> Boolean)? = null,
+    ): DirectResult {
+        val key = directKey(t.lockPath, t.uri)
+        return synchronized(lockForKey(key)) { directLocked(key, t, stageDir, rescueDir, newFileTime, stamp, staged, keepStage, verify, prepare, write) }
+    }
+
+    /** 直接寫的寫入鎖鍵：實際路徑 > 網址；都沒有（單元測試的舊寫法）每次一把新的 */
+    internal fun directKey(lockPath: String?, uri: String?): String =
+        lockPath?.let { keyOf(it) } ?: uri?.let { "uri:$it" } ?: ("anon:" + java.util.UUID.randomUUID())
+
+    /** 開 App 救回直接寫到一半的（[AzuDirectRecover]）也在同一把寫入鎖裡做 */
+    internal fun <T> withDirectLock(key: String, block: () -> T): T = synchronized(lockForKey(key)) { block() }
+
+    /** 單元測試用：忘掉這次 App 開著期間寫壞過的目標、記憶卡記下的時間 */
+    internal fun resetDirectForTest() {
+        synchronized(rescuedKeys) { rescuedKeys.clear() }
+        synchronized(intendedTimes) { intendedTimes.clear() }
+        rescueCap = RESCUE_CAP
+        exporter = null
+    }
+
+    private fun directLocked(
+        key: String,
+        t: DirectTarget,
+        stageDir: File,
+        rescueDir: File,
+        newFileTime: Long,
+        stamp: Stamp?,
+        staged: File?,
+        keepStage: Boolean,
+        verify: (File) -> Boolean,
+        prepare: (File) -> Boolean,
+        write: ((OutputStream) -> Boolean)?,
+    ): DirectResult {
+        fun drop(s: File?) {
+            if (s != null && !keepStage) s.delete()
+        }
+        if (synchronized(rescuedKeys) { key in rescuedKeys }) {
+            drop(staged)
+            return DirectResult(Direct.FAILED, Why.BLOCKED)
+        }
+        // 1. 目標現在的樣子
+        val presence = try {
+            t.presence()
+        } catch (_: Exception) {
+            Presence.UNKNOWN
+        }
+        if (presence == Presence.UNKNOWN) {
+            drop(staged)
+            return DirectResult(Direct.FAILED, Why.TARGET_UNKNOWN)
+        }
+        val existed = presence == Presence.HAS
+        val beforeTime = if (existed) try {
+            t.timeOf()
+        } catch (_: Exception) {
+            0L
+        } else 0L
+        if (existed && t.file != null && beforeTime <= 0L) {
+            drop(staged)
+            return DirectResult(Direct.FAILED, Why.TIME_UNKNOWN)
+        }
+        // 「原本 + 1 秒」的原本：記憶卡上次改不上去時用記下的（見 [baseTime]）；失敗放回用的是檔案實際的 [beforeTime]
+        val base = if (existed && beforeTime > 0L) baseTime(key, beforeTime) else beforeTime
+        // 2. 新內容
+        val stage = staged ?: write?.let { stageDirect(stageDir, t.name, verify, prepare, it) }
+            ?: return DirectResult(Direct.FAILED, Why.NO_STAGE)
+        // 3. 寫入前版本（救援資料夾滿了就不寫）
+        if (existed && dirSize(rescueDir) >= rescueCap) {
+            drop(stage)
+            return DirectResult(Direct.FAILED, Why.RESCUE_FULL)
+        }
+        val before = keepBefore(rescueDir, t.name, existed, t.read)
+        if (before == null) {
+            drop(stage)
+            return DirectResult(Direct.FAILED, Why.NO_BEFORE)
+        }
+        val beforeFile = (before as? Before.Kept)?.file
+        // 4. 處理中紀錄（打開目標之前寫好）
+        val newTime = if (t.timeRule) AzuMediaDates.afterSave(existed, base, newFileTime) else 0L
+        val op = java.util.UUID.randomUUID().toString()
+        val recorded = try {
+            AzuDirectJournal.put(
+                AzuDirectJournal.Entry(
+                    op, t.file?.absolutePath ?: (t.uri ?: ""), t.file == null, t.name,
+                    beforeFile?.path ?: "", beforeFile?.length() ?: 0L, beforeFile?.let { sha256(it) } ?: "", beforeTime,
+                    stage.path, keepStage, stage.length(), sha256(stage), newTime, processToken, System.currentTimeMillis(),
+                )
+            )
+        } catch (_: Exception) {
+            false
+        }
+        if (!recorded) {
+            beforeFile?.delete()
+            drop(stage)
+            return DirectResult(Direct.FAILED, Why.NO_JOURNAL)
+        }
+        // 5. 打開（清空）、寫、讀回比對；失敗放回
+        val out = try {
+            t.open()
+        } catch (_: Exception) {
+            null
+        }
+        val r = commitDirect(stage, out, before, rescueDir, t.read, reopen = {
+            try {
+                t.open()
+            } catch (_: Exception) {
+                null
+            }
+        }, discard = t.discard, keepStage = keepStage)
+        return when (r) {
+            Direct.OK -> {
+                // 6. 修改時間（在鎖裡改、讀回確認）。紀錄等時間改完才拿掉：改到一半被砍掉，下次開 App 照紀錄補上
+                val gen = synchronized(writeGens) { (++writeGenCounter).also { writeGens[key] = it } }
+                val applied = newTime > 0L && try {
+                    t.setTime(newTime)
+                } catch (_: Exception) {
+                    false
+                }
+                stamp?.let {
+                    it.time = if (newTime > 0L) newTime else 0L
+                    it.applied = applied
+                    it.gen = gen
+                    it.key = key
+                }
+                if (t.file != null && newTime > 0L) rememberIntended(key, try { t.timeOf() } catch (_: Exception) { 0L }, newTime, applied)
+                // 要照規則、而且這次該有時間（覆蓋已有的檔，或新檔知道來源的時間）卻沒改成：照實回報
+                val timeKept = !t.timeRule || (newTime <= 0L && !existed) || applied
+                AzuDirectJournal.remove(op)
+                if (existed && t.file != null) AzuThumbKeys.contentChanged(t.file.absolutePath)
+                DirectResult(Direct.OK, timeKept = timeKept)
+            }
+            Direct.FAILED -> {
+                // 內容放回原樣（或根本沒動到）：修改時間也放回寫入前的（重新打開、寫回都會改掉它）
+                if (existed && beforeTime > 0L) try {
+                    if (!AzuMediaDates.sameTime(t.timeOf(), beforeTime)) t.setTime(beforeTime)
+                } catch (_: Exception) {
+                }
+                AzuDirectJournal.remove(op)
+                DirectResult(Direct.FAILED)
+            }
+            Direct.RESCUED -> {
+                synchronized(rescuedKeys) { rescuedKeys.add(key) }
+                // 7. 寫入前的版本匯出到看得到的資料夾：成功才清掉 App 裡的、拿掉紀錄；失敗留著，下次開 App 再匯出
+                val to = beforeFile?.let { f ->
+                    try {
+                        exporter?.invoke(f, t.name)
+                    } catch (_: Exception) {
+                        null
+                    }
+                }
+                if (to != null) {
+                    beforeFile?.delete()
+                    if (!keepStage) File(rescueDir, "after-" + stage.name).delete()
+                    AzuDirectJournal.remove(op)
+                }
+                DirectResult(Direct.RESCUED, exportedTo = to)
+            }
+        }
+    }
+
+    /** 檔案路徑的直接寫目標（[open]／[read] 用 App 的讀寫函式，記憶卡、網址都能開） */
+    fun fileTarget(
+        path: String,
+        exists: () -> Boolean,
+        open: () -> OutputStream?,
+        read: () -> java.io.InputStream?,
+        discard: () -> Unit = {},
+    ): DirectTarget = DirectTarget(
+        file = File(path), uri = null, name = File(path).name,
+        presence = { if (exists()) Presence.HAS else Presence.NONE },
+        open = open, read = read,
+        timeOf = { File(path).lastModified() },
+        setTime = { setTimeChecked(File(path), it) },
+        discard = discard,
+    )
+
+    /**
+     * [direct] 的舊寫法（目標在不在由呼叫的人先查好 [targetExists]）。給了 [target] 才照「原本 + 1 秒」改時間、記到 [stamp]；
+     * 新的呼叫端用 [direct] + [fileTarget]（在不在也在寫入鎖裡查）。
      */
     fun writeDirect(
         stageDir: File,
@@ -766,56 +1039,23 @@ object AzuSafeWrite {
         newFileTime: Long = 0L,
         stamp: Stamp? = null,
         write: (OutputStream) -> Boolean,
-    ): Direct {
-        // azu27 第五輪（Codex 第 10 項）：給了 [target] 就整段在它的寫入鎖裡做（不跟別的寫入交錯），
-        // 寫好之後修改時間 = 打開之前讀的時間 + 1 秒（新檔是 [newFileTime]），記到 [stamp]
-        if (target == null) return writeDirectLocked(stageDir, rescueDir, targetName, targetExists, open, read, discard, verify, prepare, null, 0L, null, write)
-        return synchronized(lockFor(target.absolutePath)) {
-            writeDirectLocked(stageDir, rescueDir, targetName, targetExists, open, read, discard, verify, prepare, target, newFileTime, stamp, write)
-        }
-    }
-
-    private fun writeDirectLocked(
-        stageDir: File,
-        rescueDir: File,
-        targetName: String,
-        targetExists: Boolean,
-        open: () -> OutputStream?,
-        read: () -> java.io.InputStream?,
-        discard: () -> Unit,
-        verify: (File) -> Boolean,
-        prepare: (File) -> Boolean,
-        target: File?,
-        newFileTime: Long,
-        stamp: Stamp?,
-        write: (OutputStream) -> Boolean,
-    ): Direct {
-        val stage = stageDirect(stageDir, targetName, verify, prepare, write) ?: return Direct.FAILED
-        val before = keepBefore(rescueDir, targetName, targetExists, read)
-        if (before == null) {
-            stage.delete()
-            return Direct.FAILED
-        }
-        val beforeTime = if (targetExists) target?.lastModified() ?: 0L else 0L
-        val out = try {
-            open()
-        } catch (_: Exception) {
-            null
-        }
-        val r = commitDirect(stage, out, before, rescueDir, read, reopen = {
-            try {
-                open()
-            } catch (_: Exception) {
-                null
-            }
-        }, discard = discard)
-        if (r == Direct.OK && target != null) stampWritten(target, AzuMediaDates.afterSave(targetExists, beforeTime, newFileTime), stamp)
-        return r
-    }
+    ): Direct = direct(
+        DirectTarget(
+            file = target, uri = null, name = targetName,
+            presence = { if (targetExists) Presence.HAS else Presence.NONE },
+            open = open, read = read,
+            timeOf = { target?.lastModified() ?: 0L },
+            setTime = { t -> target != null && setTimeChecked(target, t) },
+            discard = discard,
+            timeRule = target != null,
+        ),
+        stageDir, rescueDir, newFileTime, stamp, verify = verify, prepare = prepare, write = write,
+    ).direct
 
     /** 開 App 時：上次直接寫到一半被砍掉留下的暫存檔（超過 1 小時的）清掉 */
     fun cleanupDirectStage(stageDir: File, now: Long = System.currentTimeMillis()) {
-        stageDir.listFiles()?.forEach { if (now - it.lastModified() > 60 * 60 * 1000L) it.delete() }
+        // 還有直接寫紀錄要用的（下次開 App 比對用）不刪
+        stageDir.listFiles()?.forEach { if (now - it.lastModified() > 60 * 60 * 1000L && !AzuDirectJournal.uses(it)) it.delete() }
     }
 
     // ---------------------------------------------------------------- 記憶卡（SAF）
@@ -840,7 +1080,9 @@ object AzuSafeWrite {
         // azu27 第五輪（Codex 第 10 項）：寫入前的時間在鎖裡讀、算（見 [replace]）；記憶卡上檔案時間通常改不了（applied = false），
         // 上層用 [restamp] 改媒體庫的
         val existed = target.exists()
-        val time = AzuMediaDates.afterSave(existed, if (existed) target.lastModified() else 0L, newFileTime)
+        val actual = if (existed) target.lastModified() else 0L
+        if (existed && actual <= 0L) return@synchronized Result.FAILED
+        val time = AzuMediaDates.afterSave(existed, if (existed) baseTime(keyOf(target.absolutePath), actual) else 0L, newFileTime)
         val names = AzuDocSwap.Names.forTarget(target.name, java.lang.Long.toHexString(tmpCounter.incrementAndGet()))
         val journal = safJournalDir()?.let { File(it, Integer.toHexString((parentPath + names.tmp).hashCode()) + ".txt") }
         try {

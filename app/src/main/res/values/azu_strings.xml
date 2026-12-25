@@ -381,11 +381,15 @@
     <string name="azu_empty_bin_partial">%1$d item(s) could not be deleted and are still in the recycle bin</string>
     <string name="azu_bin_keep_old_failed">An older copy with the same name is in the recycle bin and could not be kept aside, so %1$d item(s) were not moved</string>
     <!-- azu27 第五輪：丟回收桶、還原、清空的結果（原因分開講、數字對得上） -->
-    <string name="azu_bin_partial">%1$d item(s) were not moved to the recycle bin and are still in place: %2$s</string>
+    <string name="azu_bin_partial">%1$d original(s) are still in place: %2$s</string>
     <string name="azu_bin_reason_taken">%1$d could not read the original date taken (try again in a few seconds)</string>
     <string name="azu_bin_reason_old">%1$d have an older file with the same name in the recycle bin that could not be kept aside</string>
     <string name="azu_bin_reason_copy">%1$d could not be copied into the recycle bin</string>
     <string name="azu_bin_reason_kept">%1$d originals were not deleted (cancelled or not allowed)</string>
+    <string name="azu_bin_reason_both">%1$d were changed meanwhile, so both copies are kept (in place and in the recycle bin)</string>
+    <string name="azu_bin_reason_unsure">%1$d could not be confirmed as deleted, so both copies are kept for now</string>
+    <string name="azu_bin_reason_busy">%1$d have a photo with the same name that is still being moved to the recycle bin</string>
+    <string name="azu_bin_unsure_settled">%1$d photo(s) were not confirmed as deleted earlier: the original is still in place and the recycle bin also has a copy. You can delete the extra copy from the recycle bin.</string>
     <string name="azu_restore_need_permission">%1$d item(s) were not put back yet: storage access is needed. Allow it, then tap Restore again</string>
     <string name="azu_restore_trash_left">%1$d item(s) were put back, but their copies in the recycle bin could not be deleted. You can remove them from the recycle bin later</string>
     <string name="azu_empty_bin_partial_not_disabled">%1$d item(s) could not be deleted, so the recycle bin stays on (turning it off would hide them)</string>
@@ -395,5 +399,17 @@
     <!-- azu27 第五輪：Android 11 以上手動修正拍攝日期只改阿梓相簿自己的日期表 -->
     <string name="azu_dates_fixed_app_only">Fixed the dates shown in Azu Gallery. On Android 11 and later the system doesn\'t let apps change a photo\'s own date taken, so other apps still show the old date</string>
     <!-- azu27 第五輪：直接寫進照片失敗、也放不回去的時候 -->
-    <string name="azu_direct_rescued">Saving didn\'t complete and the photo may be incomplete. The version from before saving and this result are both kept inside the app. If the photo has a backed-up original, you can use Revert to original in the viewer</string>
+    <string name="azu_direct_rescued">Saving didn\'t complete and the photo may be incomplete. The version from before saving is kept inside the app and will be saved to Pictures/阿梓相簿救回 the next time you open the app</string>
+    <string name="azu_direct_rescued_to">Saving didn\'t complete and the photo may be incomplete. The version from before saving was saved to %1$s</string>
+    <string name="azu_direct_unknown_target">Couldn\'t read what is currently at the destination, so nothing was saved to avoid overwriting it</string>
+    <string name="azu_direct_time_unknown">Couldn\'t read this photo\'s current modification time, so nothing was saved</string>
+    <string name="azu_direct_rescue_full">The app\'s rescue folder is full, so nothing was saved. When the app is opened again it will try to move the rescued copies to Pictures/阿梓相簿救回</string>
+    <string name="azu_direct_blocked">Saving into this photo failed a moment ago, so the app won\'t write into it again for now. Please use Save as</string>
+    <string name="azu_direct_denied">No permission to write here, so nothing was saved</string>
+    <string name="azu_saved_time_not_kept">Saved, but this location doesn\'t let the app set the modification time (it isn\'t the original time + 1 second)</string>
+    <string name="azu_resized_time_not_kept">%1$d photo(s) were resized, but this location doesn\'t let the app set their modification time</string>
+    <string name="azu_direct_recovered_restored">%1$d photo(s) whose saving was interrupted last time were put back the way they were</string>
+    <string name="azu_direct_recovered_exported">%1$d photo(s) whose saving was interrupted last time: the version from before saving was saved to %2$s</string>
+    <string name="azu_revert_date_unsure">This original was backed up by an older version without its date taken, and the current date can\'t be confirmed as its own. To keep the date taken unchanged, it was not restored (the original is still kept)</string>
+    <string name="azu_delete_forever_kept">%1$d item(s) could not be deleted and are still here</string>
 </resources>

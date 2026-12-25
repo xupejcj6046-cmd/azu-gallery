@@ -67,6 +67,8 @@ open class SimpleActivity : BaseSimpleActivity() {
         if (this !is VideoPlayerActivity && this !is VideoActivity) {
             org.fossify.gallery.azu.AzuRefreshRate.apply(this)
         }
+        // azu27 第六輪（原則 2）：丟回收桶結果不明的（上次被砍掉、系統確認結果收不到），照實際檔案狀態結算（不刪任何一份）
+        org.fossify.gallery.azu.AzuTrashReconcile.onResume(this) { getDoesFilePathExist(it) }
     }
 
     override fun getRepositoryName() = "Gallery"

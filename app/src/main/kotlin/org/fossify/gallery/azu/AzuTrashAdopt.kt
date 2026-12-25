@@ -131,6 +131,7 @@ object AzuTrashAdopt {
      * azu27 第五輪：
      * - Codex 第 17 項：列不出內容的資料夾（權限、讀取錯誤）也算刪不掉（原本當成空的，呼叫的地方會以為全部刪乾淨、把紀錄全清掉）。
      * - Codex 第 3 項：[skip] 的檔（剛抄進來、原檔還在等刪的）不碰、也不算刪不掉。
+     * azu27 第六輪（Codex 第 17 項）：跳過的另外放進 [skipped]，呼叫的地方算在「還留著」裡（不能說清空了、不能關回收桶）。
      */
     fun emptyBin(
         bin: File,
@@ -138,6 +139,7 @@ object AzuTrashAdopt {
         skip: (File) -> Boolean = { false },
         list: (File) -> Array<File>? = { it.listFiles() },
         delete: (File) -> Boolean = { it.delete() },
+        skipped: MutableList<File>? = null,
     ): List<File> {
         val left = ArrayList<File>()
         fun clear(dir: File) {
@@ -150,7 +152,9 @@ object AzuTrashAdopt {
             children.forEach { f ->
                 if (f.isDirectory) {
                     clear(f)
-                } else if (!skip(f) && !delete(f) && f.exists()) {
+                } else if (skip(f)) {
+                    skipped?.add(f)
+                } else if (!delete(f) && f.exists()) {
                     left.add(f)
                 }
             }
@@ -160,7 +164,9 @@ object AzuTrashAdopt {
             val dir = File(bin, r)
             if (dir.isDirectory) {
                 clear(dir)
-            } else if (dir.exists() && !skip(dir) && !delete(dir) && dir.exists()) {
+            } else if (dir.exists() && skip(dir)) {
+                skipped?.add(dir)
+            } else if (dir.exists() && !delete(dir) && dir.exists()) {
                 left.add(dir)
             }
         }

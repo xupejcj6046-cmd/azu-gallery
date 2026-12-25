@@ -49,8 +49,8 @@ class AzuTrashSafetyTest {
     fun makeRoom_renameFails_blockedAndOldKept() {
         // 檔名太長之類改名失敗：不能放新照片進來（原本會用覆蓋模式蓋掉舊的）
         val old = tmp.newFile("a.jpg").apply { writeBytes(byteArrayOf(9, 9)) }
-        assertTrue(AzuTrashLock.makeRoom(old, ::alt) { _, _ -> false } is AzuTrashLock.Room.Blocked)
-        assertTrue(AzuTrashLock.makeRoom(old, ::alt) { _, _ -> throw SecurityException() } is AzuTrashLock.Room.Blocked)
+        assertTrue(AzuTrashLock.makeRoom(old, ::alt, rename = { _, _ -> false }) is AzuTrashLock.Room.Blocked)
+        assertTrue(AzuTrashLock.makeRoom(old, ::alt, rename = { _, _ -> throw SecurityException() }) is AzuTrashLock.Room.Blocked)
         assertTrue(AzuTrashLock.makeRoom(old, { throw IllegalStateException("名字太長") }) is AzuTrashLock.Room.Blocked)
         assertArrayEquals(byteArrayOf(9, 9), old.readBytes())
     }
@@ -70,8 +70,10 @@ class AzuTrashSafetyTest {
         val move = act.substringAfter("fun BaseSimpleActivity.movePathsInRecycleBin(").substringBefore("\n}\n")
         assertFalse("不准用覆蓋模式抄進回收桶", move.contains("copyRecursively(internalFile, true)"))
         assertTrue(move.contains("copyRecursively(internalFile, false)"))
-        assertEquals("兩個分支（OTG、一般）都要先確定舊檔移開了", 2, Regex("""if \(!azuKeepOlderRecycleBinCopy\(""").findAll(move).count())
-        assertTrue(act.contains("private fun BaseSimpleActivity.azuKeepOlderRecycleBinCopy(trashFile: File): Boolean"))
+        // azu27 第六輪（Codex 第 2 項）：上一份還在處理中也不放（Busy，行為見 AzuTrashBatchTest.sameNameTrashedAgainWhilePending_isBusyAndTheFirstCopyStaysPut）
+        assertEquals("兩個分支（OTG、一般）都要先確定舊檔移開了", 2, Regex("""if \(!room\(""").findAll(move).count())
+        assertTrue(act.contains("private fun BaseSimpleActivity.azuKeepOlderRecycleBinCopy(trashFile: File): org.fossify.gallery.azu.AzuTrashLock.Room"))
+        assertTrue(move.contains("org.fossify.gallery.azu.AzuTrashLock.Room.Busy -> {"))
         // Claude 第 5 項：抄到一半失敗的半份刪掉
         assertTrue(move.contains("internalFile.takeIf { it.isFile }?.delete()"))
         assertTrue(move.contains("if (created && !recorded) File(destination).delete()"))
@@ -145,7 +147,7 @@ class AzuTrashSafetyTest {
         val gone = File(bin, "storage/emulated/0/DCIM/gone.jpg").apply { writeBytes(ByteArray(5)) }
         val other = File(bin, "storage/emulated/0/Movies/v.mp4").apply { parentFile!!.mkdirs(); writeBytes(ByteArray(5)) }
         val own = File(bin, "azu_originals/keep.jpg").apply { parentFile!!.mkdirs(); writeBytes(ByteArray(5)) }
-        val left = AzuTrashAdopt.emptyBin(bin, AzuTrashAdopt.roots(emptyList())) { f -> if (f.name == "stuck.jpg") false else f.delete() }
+        val left = AzuTrashAdopt.emptyBin(bin, AzuTrashAdopt.roots(emptyList()), delete = { f -> if (f.name == "stuck.jpg") false else f.delete() })
         assertEquals(listOf(stuck.path), left.map { it.path })
         assertTrue("刪不掉的還在", stuck.isFile)
         assertFalse(gone.exists())
@@ -210,7 +212,9 @@ class AzuTrashSafetyTest {
         assertTrue(forget.contains("AzuTrashLock.shouldForgetAppDate(p, bin)"))
         // azu27 第五輪：「丟進回收桶再刪原檔」收成一個共用的 azuTrashPaths，刪完逐張核對、只對原檔確定不在的叫
         val share = act.substringAfter("fun BaseSimpleActivity.azuTrashPaths(").substringBefore("\n}\n")
-        assertTrue(share.indexOf("azuForgetAppDatesOfGone(gone)") > share.indexOf("AzuTrashBatch.settle("))
+        val settleAt = share.indexOf("AzuTrashBatch.settleAfterDelete(")
+        assertTrue(settleAt >= 0)
+        assertTrue(share.indexOf("azuForgetAppDatesOfGone(gone)") > settleAt)
         // 每個入口都走它（不能自己抄、自己猜哪些抄好了）
         for (rel in listOf("activities/MediaActivity.kt", "activities/SearchActivity.kt", "activities/MainActivity.kt", "activities/ViewPagerActivity.kt", "azu/AzuTidyActivity.kt")) {
             val c = code(rel)
@@ -251,5 +255,19 @@ class AzuTrashSafetyTest {
         assertFalse(AzuTrashLock.shouldForgetAppDate(kept, bin))
         assertTrue(AzuTrashLock.shouldForgetAppDate(gone, bin))
         assertFalse(AzuTrashLock.shouldForgetAppDate("$bin/storage/emulated/0/a.jpg", bin) { false })
+    }
+
+    @Test
+    fun foreverDeleteThatFailsPutsThePhotoBack() {
+        // azu27 第六輪（第五輪 Codex 第 14 項剩下的）：看圖頁永久刪除沒成功，照片放回畫面、照實說；資料庫紀錄只在檔案真的不在了才清
+        // （code() 會拿掉 // 註解）
+        val del = code("activities/ViewPagerActivity.kt").substringAfter("private fun handleDeletion(").substringBefore("\n    private fun ")
+        assertTrue(del.indexOf("val before = ArrayList(mMediaFiles)") in 0 until del.indexOf("tryDeleteFileDirItem(fileDirItem, false, true) { ok ->"))
+        val failed = del.substringAfter("if (!ok && getDoesFilePathExist(fileDirItem.path)) {").substringBefore("return@tryDeleteFileDirItem")
+        assertTrue(failed.contains("azuPutBack(fileDirItem.path, before)"))
+        assertTrue(failed.contains("R.string.azu_delete_forever_kept"))
+        val tryDel = code("extensions/Activity.kt").substringAfter("fun BaseSimpleActivity.tryDeleteFileDirItem(").substringBefore("\n}\n")
+        assertTrue(tryDel.contains("if (it || !getDoesFilePathExist(fileDirItem.path)) deleteDBPath(fileDirItem.path)"))
+        assertEquals(1, Regex("""deleteDBPath\(""").findAll(tryDel).count())
     }
 }

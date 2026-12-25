@@ -207,11 +207,11 @@ class AzuDateTakenFlowsTest {
         assertTrue(rescanUpdate.indexOf("rescanPaths(paths) {") in 0 until rescanUpdate.indexOf("callback()"))
         // 復原成原始照片（azu27 審查 Codex 第 3 項：登記的是備份原圖當下記的值，見 AzuDateRulesTest）
         val pager = code("activities/ViewPagerActivity.kt")
-        val revert = pager.substringAfter("ensureBackgroundThread {\n                // Azu 相簿（12/25）：寫回原圖前").substringBefore("private fun azuRevertBySaf(")
+        val revert = pager.substringAfter("ensureBackgroundThread {\n                // Azu 相簿（12/25）：寫回原圖前").substringBefore("private fun azuRevertDirect(")
         assertTrue(revert.length > 200)
-        assertTrue(revert.indexOf("AzuOriginals.keepForRevert(path, dates)") in 0 until revert.indexOf("AzuOriginals.writeBack("))
+        assertTrue(revert.indexOf("AzuOriginals.keepForRevert(path, dates, identity = ") in 0 until revert.indexOf("AzuOriginals.writeBack("))
         assertTrue(revert.indexOf("AzuTakenKeep.commit(path, takenOp)") in revert.indexOf("when (safe)") until revert.indexOf("afterWritten()\n"))
-        assertTrue(pager.substringAfter("private fun azuRevertBySaf(").contains("AzuTakenKeep.commit(path, takenOp)"))
+        assertTrue(pager.substringAfter("private fun azuRevertDirect(").substringBefore("\n    override fun ").contains("AzuTakenKeep.commit(path, takenOp)"))
     }
 
     @Test
