@@ -422,7 +422,8 @@ class AzuTrashBatchTest {
         val watch = org.fossify.commons.helpers.AzuDeleteWatch()
         val owner = Any()
         var settled: Pair<List<String>, List<AzuTrashBatch.After>>? = null
-        org.fossify.commons.helpers.AzuSystemAsk.submit(owner, org.fossify.commons.helpers.AzuSystemAsk.Kind.DELETE, { ask ->
+        // azu27 第七輪（原則 2）：系統結果只認編號，所以這裡記下這個要求（斷言不變）
+        val deleteAsk = org.fossify.commons.helpers.AzuSystemAsk.submit(owner, org.fossify.commons.helpers.AzuSystemAsk.Kind.DELETE, { ask ->
             org.fossify.commons.helpers.AzuSystemAsk.markSent(ask) // 系統刪除確認框打開了
         }) { answer ->
             if (answer == org.fossify.commons.helpers.AzuSystemAsk.Answer.UNKNOWN) watch.markUnknown(listOf(b.path))
@@ -436,7 +437,7 @@ class AzuTrashBatchTest {
 
         // 使用者這時候才按「允許」：系統刪掉原檔，結果送回來
         b.delete()
-        org.fossify.commons.helpers.AzuSystemAsk.answer(owner, setOf(org.fossify.commons.helpers.AzuSystemAsk.Kind.DELETE), org.fossify.commons.helpers.AzuSystemAsk.Answer.YES)
+        assertTrue(org.fossify.commons.helpers.AzuSystemAsk.answer(deleteAsk.id, org.fossify.commons.helpers.AzuSystemAsk.Answer.YES))
         assertEquals(listOf(b.path), settled!!.first)
         assertArrayEquals("回收桶那份完整", bytes, File(c.trash).readBytes())
         assertTrue(undone.isEmpty())

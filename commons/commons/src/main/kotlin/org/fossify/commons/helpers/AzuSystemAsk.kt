@@ -1,31 +1,54 @@
 package org.fossify.commons.helpers
 
+import java.util.Collections
+import java.util.IdentityHashMap
+import java.util.concurrent.atomic.AtomicInteger
+
 /**
- * azu27 第六輪（原則 1；Codex 第 1、3、14 項，Claude 必修 1）：要等系統確認的動作（刪除確認框、資料夾授權、建立文件、
- * 丟系統垃圾桶、寫入請求）整個 App 同一時間只送一個：排隊，前一個有結果了才送下一個。
+ * 要等系統確認的動作（刪除確認框、資料夾授權、建立文件、丟系統垃圾桶、寫入請求、媒體管理權限）排隊送出。
  *
- * 原本這些共用一兩格回呼，新的要求進來就把舊的換掉、並通知舊的「沒成」。可是舊的系統確認框其實還開著，
- * 使用者之後按「允許」系統照樣刪原檔；App 卻已經當成沒刪，把回收桶那份刪了——兩份都沒了。
- * 現在不再有「換掉舊的」這件事：第二個要求排在後面，第一個的結果回來（或它的畫面被關掉）才輪到它。
+ * azu27 第六輪（原則 1）：這些動作原本共用一兩格回呼，新的要求進來就把舊的換掉、並通知舊的「沒成」，
+ * 可是舊的系統確認框其實還開著，使用者之後按「允許」系統照樣刪原檔。改成排隊，前一個有結果才送下一個。
+ *
+ * azu27 第七輪（原則 2；Codex 第 2、18、19、20 項，Claude 建議 3）：
+ * - **每個要求有自己的編號**（[Ask.id]）。系統畫面用這個編號當請求碼送出，結果回來只認編號（[answer]）：
+ *   編號對不上進行中的要求（那個要求早就當成結果不明結束了）就不叫任何回呼，改走 [late]
+ *   （只給「照編號記著這個請求」的人看，例如回收桶的處理中紀錄）。原本只比「哪個畫面、哪一種」，
+ *   上一個要求晚到的結果會被當成下一個同種要求的結果。
+ * - **不在前面的畫面不卡別人**：輪到的要求如果畫面不在前面，先讓位（[giveWay]），讓畫面在前面的要求先走；
+ *   它的畫面回到前面時從頭再輪一次（送出前的核對也重做）。已經送出、系統畫面還開著的要求，只卡它自己的畫面。
+ * - **等太久就當結果不明**（[tick]）。畫面在前面卻一直輪不到的、開始了卻一直沒送出也沒結束的、
+ *   送出後系統畫面根本沒跳出來的，都當成 [Answer.UNKNOWN] 結束（刪除類兩份都留），隊伍繼續往下走。
+ *   畫面不在前面的要求不算逾時（使用者回來時重新核對再送）；系統畫面開著、使用者還在看的也不算。
  *
  * 結果三種：
  * - [Answer.YES]：系統／使用者同意了。
  * - [Answer.NO]：確定沒做（按取消、選錯資料夾、確認框跳不出來、還沒送出就因為畫面關掉而取消）。
- * - [Answer.UNKNOWN]：已經送給系統，但結果收不到了（送出要求的畫面被關掉）。刪除類的動作遇到它要當成
+ * - [Answer.UNKNOWN]：結果收不到了（送出後畫面被關掉、結果丟了、等太久）。刪除類的動作遇到它要當成
  *   「可能刪了、也可能沒刪」：兩份都留，之後照實際檔案狀態結算，絕不能當成「沒刪」去撤回。
  *
- * 執行緒：[submit]、[answer]、[finish]、[ownerGone] 哪個執行緒叫都可以；開始動作和結果回呼一律交給 [post]
- * （App 裡是主執行緒的 Handler，單元測試是直接執行），而且不在鎖裡叫，回呼裡可以再送新的要求。
+ * 執行緒：哪個執行緒叫都可以；開始動作和結果回呼一律交給 [post]（App 裡是主執行緒的 Handler，單元測試是直接執行），
+ * 而且不在鎖裡叫，回呼裡可以再送新的要求。
  */
 object AzuSystemAsk {
-    enum class Kind { SAF, SAF_SDK30, CREATE_DOCUMENT, DELETE, TRASH, WRITE, RECOVERABLE }
+    enum class Kind { SAF, SAF_SDK30, CREATE_DOCUMENT, DELETE, TRASH, WRITE, RECOVERABLE, MANAGE_MEDIA }
 
     enum class Answer { YES, NO, UNKNOWN }
 
-    /** 一個排隊中的要求。[owner] 是送出它的畫面（Activity）；結果只會回報一次 */
+    /** 畫面在前面、卻等了這麼久都輪不到（這段時間隊伍完全沒有進展）：當成結果不明結束，不讓它一直等 */
+    const val QUEUE_TIMEOUT_MS = 120_000L
+
+    /** 送出後過了這麼久，送出的畫面一直在前面、沒被蓋住過：系統畫面根本沒跳出來，當成結果不明結束 */
+    const val SENT_UNCOVERED_TIMEOUT_MS = 20_000L
+
+    /** 開始了卻這麼久都沒送出、沒結束、也沒有任何動靜（[beat]）：卡住了，當成結果不明結束，後面的才輪得到 */
+    const val STUCK_TIMEOUT_MS = 600_000L
+
+    /** 一個排隊中的要求。[owner] 是送出它的畫面（Activity）；[id] 是它自己的編號；結果只會回報一次 */
     class Ask internal constructor(
         val owner: Any,
         val kind: Kind,
+        val id: Int,
         internal val start: (Ask) -> Unit,
         internal val done: (Answer) -> Unit,
     ) {
@@ -42,34 +65,109 @@ object AzuSystemAsk {
         /** 送出之後，送出的畫面被蓋住過（系統畫面跳出來了）；之後畫面回來卻沒有結果，就是結果丟了 */
         @Volatile
         internal var pausedSinceSent = false
+
+        /** 開始等的時間：排進來、讓位後畫面回到前面、開始執行的時候都重新算 */
+        @Volatile
+        internal var since = 0L
+
+        @Volatile
+        internal var sentAt = 0L
+
+        val isFinished: Boolean get() = finished
+        val wasSent: Boolean get() = sent
     }
 
     private val lock = Any()
-    private val queue = ArrayDeque<Ask>()
-    private var active: Ask? = null
+
+    /** 還沒開始的（含讓位後放回來的），照送進來的順序 */
+    private val queue = ArrayList<Ask>()
+
+    /** 開始了、還沒結束的。畫面在前面的最多一個；畫面不在前面的（系統畫面還開著、說明框還開著）不擋別的畫面 */
+    private val running = ArrayList<Ask>()
+
+    /** 不在前面的畫面（onPause 之後、onResume 之前；輪到時發現不在前面的也算） */
+    private val away: MutableSet<Any> = Collections.newSetFromMap(IdentityHashMap())
+
+    /** 隊伍上一次有進展的時間（有要求開始、送出、結束，或進行中的要求回報還在做事）；逾時結束的不算進展 */
+    private var lastProgress = 0L
+
+    /** 進行中的要求上一次回報「還在做事」的時間（[beat]） */
+    private var lastBeat = 0L
+
+    /** 已經排好的下一次逾時檢查的時間（0 = 沒排） */
+    private var nextTickAt = 0L
 
     /** 開始動作、送結果用的執行方式（App 啟動時換成「丟給主執行緒」，見 BaseSimpleActivity） */
     @Volatile
     var post: (() -> Unit) -> Unit = { it() }
 
+    /** 現在的時間（毫秒，只拿來算等了多久）；單元測試換成假的 */
+    @Volatile
+    var clock: () -> Long = { System.nanoTime() / 1_000_000L }
+
+    /** 過 [delayMs] 毫秒之後做一件事（App 裡是主執行緒的 postDelayed；單元測試不排，自己叫 [tick]） */
+    @Volatile
+    var later: (delayMs: Long, run: () -> Unit) -> Unit = { _, _ -> }
+
+    /** 下一個編號的來源（1～[AzuAskCode.MAX_ID]）。App 換成存進設定檔的流水號，重開 App 也不會馬上重複（見 [AzuAskNumbers]） */
+    @Volatile
+    var numbers: () -> Int = memoryNumbers()
+
+    /** 這個編號還有人照著它記事（例如回收桶的處理中紀錄還掛著這個編號的系統請求）：新的要求不能拿來用 */
+    @Volatile
+    var reserved: (Int) -> Boolean = { false }
+
+    /**
+     * 晚到的結果：編號 [id] 的系統畫面有結果了，可是那個要求已經不在進行中（早就當成結果不明結束）。
+     * 不會再叫那個要求的回呼；只通知照編號記著它的人（回收桶的處理中紀錄：知道那個請求真的結束了）。
+     */
+    @Volatile
+    var onLate: ((id: Int, answer: Answer) -> Unit)? = null
+
+    private fun memoryNumbers(): () -> Int {
+        val n = AtomicInteger(0)
+        return { n.incrementAndGet().let { ((it - 1) % AzuAskCode.MAX_ID) + 1 } }
+    }
+
+    /** 拿一個現在沒有人在用的編號 */
+    private fun nextId(): Int {
+        repeat(AzuAskCode.MAX_ID * 2) {
+            val candidate = Math.floorMod(numbers() - 1, AzuAskCode.MAX_ID) + 1
+            val used = synchronized(lock) { running.any { it.id == candidate } || queue.any { it.id == candidate } }
+            val kept = try {
+                reserved(candidate)
+            } catch (e: Exception) {
+                true
+            }
+            if (!used && !kept) return candidate
+        }
+        throw IllegalStateException("沒有可用的系統確認編號")
+    }
+
     /** 排一個要求；輪到它時在 [post] 上叫 [start]（[start] 要負責讓它結束：送出系統畫面等結果，或自己叫 [finish]） */
     fun submit(owner: Any, kind: Kind, start: (Ask) -> Unit, done: (Answer) -> Unit): Ask {
-        val ask = Ask(owner, kind, start, done)
-        synchronized(lock) { queue.addLast(ask) }
+        val ask = Ask(owner, kind, nextId(), start, done)
+        ask.since = clock()
+        synchronized(lock) { queue.add(ask) }
         pump()
+        schedule()
         return ask
     }
 
+    /** 現在進行中、編號是 [id] 的要求（沒有回傳 null） */
+    fun running(id: Int): Ask? = synchronized(lock) { running.firstOrNull { it.id == id && !it.finished } }
+
     /**
-     * 系統畫面的結果回來了（onActivityResult）：[owner] 現在進行中的那個、種類是 [kinds] 之一，才算它的結果。
-     * 對不上（例如畫面重建後才收到、早就當成 UNKNOWN 結算過）回傳 false，什麼都不做。
+     * 系統畫面的結果回來了（onActivityResult）：只認編號。編號 [id] 的要求正在進行、已經送出，才算它的結果。
+     * 對不上（那個要求早就結束了、還沒送出）回傳 false，什麼回呼都不叫——晚到的結果請改叫 [late]。
      */
-    fun answer(owner: Any, kinds: Set<Kind>, answer: Answer): Boolean {
+    fun answer(id: Int, answer: Answer): Boolean {
         val ask = synchronized(lock) {
-            val a = active
-            if (a == null || a.finished || a.owner !== owner || a.kind !in kinds || !a.started) return false
+            val a = running.firstOrNull { it.id == id } ?: return false
+            if (a.finished || !a.started || !a.sent) return false
             a.finished = true
-            active = null
+            running.remove(a)
+            lastProgress = clock()
             a
         }
         deliver(ask, answer)
@@ -78,47 +176,116 @@ object AzuSystemAsk {
     }
 
     /**
-     * 馬上要打開系統畫面了（startActivityForResult 之前叫）；送出前要先確認 [Ask.finished] 還是 false。
-     * 系統畫面只在送出的畫面在前面時才打開（見 BaseSimpleActivity：不在前面就等 onResume 再開），
-     * 所以送出後一定會先被蓋住（onPause），結果回來（onActivityResult）一定在畫面回來（onResume）之前。
+     * 畫面 [owner] 收到編號 [id] 的系統結果（onActivityResult）：是它自己送出、還在等結果的要求，才算那個要求的結果（回傳 true）。
+     * 其他情況——那個要求早就結束了、是別的畫面（重建前的舊畫面）送的、還沒送出——一律當成晚到的結果（[late]），
+     * 不叫任何要求的回呼，尤其不會交給現在正在進行的另一個要求。
      */
-    fun markSent(ask: Ask) {
-        ask.sent = true
-        ask.pausedSinceSent = false
+    fun result(owner: Any, id: Int, answer: Answer): Boolean {
+        val mine = synchronized(lock) { running.firstOrNull { it.id == id }?.owner === owner }
+        if (mine && answer(id, answer)) return true
+        late(id, answer)
+        return false
+    }
+
+    /** 晚到的結果（編號對不上進行中的要求）：不叫任何要求的回呼，只通知 [onLate] */
+    fun late(id: Int, answer: Answer) {
+        try {
+            onLate?.invoke(id, answer)
+        } catch (e: Exception) {
+            e.printStackTrace()
+        }
     }
 
     /**
-     * [owner] 進行中、種類是 [kinds] 之一的那個要送出系統畫面了（說明框按「確定」之後打開選擇畫面、選錯資料夾重開一次）。
-     * 對不上（已經結束了，例如畫面關掉）回傳 false，這時不要再打開系統畫面。
+     * 馬上要打開系統畫面了（startActivityForResult 之前叫）。這個要求還在進行中才回傳 true、記成已送出；
+     * 已經結束了（畫面關掉、等太久…）回傳 false，這時不要再打開系統畫面。
+     * 系統畫面只在送出的畫面在前面時才打開（見 BaseSimpleActivity），所以送出後一定會先被蓋住（onPause），
+     * 結果回來（onActivityResult）一定在畫面回來（onResume）之前。
      */
-    fun sending(owner: Any, kinds: Set<Kind>): Boolean = synchronized(lock) {
-        val a = active
-        if (a == null || a.finished || a.owner !== owner || a.kind !in kinds) return false
-        a.sent = true
-        a.pausedSinceSent = false
-        true
+    fun sending(ask: Ask): Boolean {
+        val ok = synchronized(lock) {
+            if (ask.finished || ask !in running) {
+                false
+            } else {
+                ask.sent = true
+                ask.pausedSinceSent = false
+                ask.sentAt = clock()
+                lastProgress = ask.sentAt
+                true
+            }
+        }
+        if (ok) schedule()
+        return ok
     }
 
-    /** 送出的畫面被蓋住（onPause）：系統畫面跳出來了 */
+    /** 同 [sending]（不看回傳值的寫法） */
+    fun markSent(ask: Ask) {
+        sending(ask)
+    }
+
+    /** 進行中的要求還在做事（送出前的核對要算很久的雜湊…）：不算卡住，排在後面的也先不算逾時 */
+    fun beat() {
+        synchronized(lock) {
+            lastBeat = clock()
+            lastProgress = lastBeat
+        }
+    }
+
+    /** 畫面在前面、排隊中的要求最晚等到什麼時候（鎖裡叫） */
+    private fun queueDeadline(ask: Ask): Long = maxOf(ask.since, lastProgress) + QUEUE_TIMEOUT_MS
+
+    /** 畫面在前面、進行中的要求最晚等到什麼時候（鎖裡叫）；系統畫面開著的沒有期限 */
+    private fun runDeadline(ask: Ask): Long = when {
+        !ask.sent -> maxOf(ask.since, lastBeat) + STUCK_TIMEOUT_MS
+        !ask.pausedSinceSent -> ask.sentAt + SENT_UNCOVERED_TIMEOUT_MS
+        else -> Long.MAX_VALUE
+    }
+
+    /**
+     * 輪到這個要求了，可是它的畫面不在前面（或還沒送出前畫面被切走）：讓位。放回隊伍最前面、不算結束，
+     * 它的畫面回到前面（[ownerResumed]）才會再輪到，而且從頭開始（[Ask.start] 再叫一次：送出前的核對也重做）。
+     * 已經送出的不能讓位（系統畫面已經開了）。
+     */
+    fun giveWay(ask: Ask) {
+        synchronized(lock) {
+            if (ask.finished || ask.sent || !running.remove(ask)) return
+            ask.started = false
+            queue.add(0, ask)
+            away.add(ask.owner)
+        }
+        pump()
+    }
+
+    /** 送出的畫面不在前面了（onPause）：系統畫面跳出來了，或使用者切走了。別的畫面排隊中的要求可以先走 */
     fun ownerPaused(owner: Any) {
-        synchronized(lock) { active?.takeIf { it.owner === owner && it.sent }?.pausedSinceSent = true }
+        synchronized(lock) {
+            away.add(owner)
+            running.forEach { if (it.owner === owner && it.sent) it.pausedSinceSent = true }
+        }
+        pump()
     }
 
     /**
      * 送出的畫面回到前面（onResume）。系統畫面的結果一定在 onResume 之前送到（onActivityResult），
      * 所以送出去、被蓋住過、現在回來了卻還沒結果，就是結果丟了（例如系統畫面沒有回傳就結束）：當成 UNKNOWN 結束，
      * 隊伍才不會一直卡著。刪除類的動作照 UNKNOWN 處理（兩份都留）。
+     * 這個畫面還沒送出的要求，等待時間從現在重新算（不在前面的那段時間不算等太久）。
      */
     fun ownerResumed(owner: Any) {
         val lost = synchronized(lock) {
-            val a = active
-            if (a == null || a.finished || a.owner !== owner || !a.sent || !a.pausedSinceSent) return
-            a.finished = true
-            active = null
-            a
+            away.remove(owner)
+            val now = clock()
+            queue.forEach { if (it.owner === owner) it.since = now }
+            running.forEach { if (it.owner === owner && !it.sent) it.since = now }
+            val l = running.filter { it.owner === owner && !it.finished && it.sent && it.pausedSinceSent }
+            l.forEach { it.finished = true }
+            running.removeAll(l)
+            if (l.isNotEmpty()) lastProgress = now
+            l
         }
-        deliver(lost, Answer.UNKNOWN)
+        lost.forEach { deliver(it, Answer.UNKNOWN) }
         pump()
+        schedule()
     }
 
     /** 要求自己結束（開始時發現不用問了 → YES；跳不出來、說明框按取消 → NO）。同一個要求第二次叫不算 */
@@ -126,51 +293,100 @@ object AzuSystemAsk {
         synchronized(lock) {
             if (ask.finished) return
             ask.finished = true
-            if (active === ask) active = null else queue.remove(ask)
+            if (!running.remove(ask)) queue.remove(ask)
+            lastProgress = clock()
         }
         deliver(ask, answer)
         pump()
     }
 
     /**
-     * 送出要求的畫面被關掉了（onDestroy）：它進行中的那個結果收不到了 → [Answer.UNKNOWN]（系統畫面可能還開著）；
-     * 它還在排隊、沒送出的 → [Answer.NO]（系統根本沒看到，取消是安全的）。
+     * 送出要求的畫面被關掉了（onDestroy）：它已經送出的結果收不到了 → [Answer.UNKNOWN]（系統畫面可能還開著）；
+     * 它還沒送出的（排隊中、說明框階段）→ [Answer.NO]（系統根本沒看到，取消是安全的）。
      */
     fun ownerGone(owner: Any) {
         val lost = ArrayList<Pair<Ask, Answer>>()
         synchronized(lock) {
-            active?.takeIf { it.owner === owner }?.let {
+            away.remove(owner)
+            running.filter { it.owner === owner }.forEach {
                 it.finished = true
-                active = null
                 lost.add(it to if (it.sent) Answer.UNKNOWN else Answer.NO)
             }
-            val iterator = queue.iterator()
-            while (iterator.hasNext()) {
-                val a = iterator.next()
-                if (a.owner === owner) {
-                    iterator.remove()
-                    a.finished = true
-                    lost.add(a to Answer.NO)
-                }
+            running.removeAll { it.owner === owner }
+            queue.filter { it.owner === owner }.forEach {
+                it.finished = true
+                lost.add(it to Answer.NO)
             }
+            queue.removeAll { it.owner === owner }
+            if (lost.isNotEmpty()) lastProgress = clock()
         }
         lost.forEach { (a, ans) -> deliver(a, ans) }
         pump()
     }
 
-    /** 沒有進行中、也沒有排隊的要求（這時候沒有任何系統確認框是這個 App 開的） */
-    fun isIdle(): Boolean = synchronized(lock) { active == null && queue.isEmpty() }
+    /**
+     * 逾時檢查（App 裡由 [later] 排的定時叫；單元測試自己叫）。只看畫面在前面的要求：
+     * - 在隊伍裡等了 [QUEUE_TIMEOUT_MS] 都輪不到、這段時間隊伍也完全沒有進展的 → UNKNOWN；
+     * - 開始了 [STUCK_TIMEOUT_MS] 都沒送出、沒結束、也沒有動靜（[beat]）的 → UNKNOWN（之後它再想送出也送不出去，見 [sending]）；
+     * - 送出後過了 [SENT_UNCOVERED_TIMEOUT_MS]、送出的畫面一直在前面沒被蓋住過（系統畫面根本沒跳出來）的 → UNKNOWN。
+     * 畫面不在前面的不算逾時：排隊中的等畫面回來重新核對再送；系統畫面開著的，使用者還在看，結果回來或畫面回來時才結束。
+     */
+    fun tick() {
+        val now = clock()
+        val expired = ArrayList<Ask>()
+        synchronized(lock) {
+            nextTickAt = 0L
+            val waited = queue.filter { it.owner !in away && now >= queueDeadline(it) }
+            val stopped = running.filter { it.owner !in away && now >= runDeadline(it) }
+            expired.addAll(waited)
+            expired.addAll(stopped)
+            expired.forEach { it.finished = true }
+            queue.removeAll(waited)
+            running.removeAll(stopped)
+        }
+        expired.forEach { deliver(it, Answer.UNKNOWN) }
+        if (expired.isNotEmpty()) pump()
+        schedule()
+    }
 
-    /** 單元測試用：現在進行中的要求 */
-    fun activeForTest(): Ask? = synchronized(lock) { active }
+    /** 排下一次逾時檢查：照最近的一個期限；已經排了更早的就不重複排 */
+    private fun schedule() {
+        val delay = synchronized(lock) {
+            val now = clock()
+            var nearest = Long.MAX_VALUE
+            queue.forEach { if (it.owner !in away) nearest = minOf(nearest, queueDeadline(it)) }
+            running.forEach { if (it.owner !in away) nearest = minOf(nearest, runDeadline(it)) }
+            if (nearest == Long.MAX_VALUE) return
+            val at = maxOf(nearest, now) + 50L
+            if (nextTickAt > now && nextTickAt <= at) return
+            nextTickAt = at
+            at - now
+        }
+        later(delay) { tick() }
+    }
+
+    /** 沒有進行中、也沒有排隊的要求 */
+    fun isIdle(): Boolean = synchronized(lock) { running.isEmpty() && queue.isEmpty() }
+
+    /** 單元測試用：現在進行中的要求（畫面在前面的那個優先） */
+    fun activeForTest(): Ask? = synchronized(lock) { running.firstOrNull { it.owner !in away } ?: running.firstOrNull() }
 
     /** 單元測試用：清空（App 模組的測試也會用） */
     fun resetForTest() {
         synchronized(lock) {
             queue.clear()
-            active = null
+            running.clear()
+            away.clear()
+            lastProgress = 0L
+            lastBeat = 0L
+            nextTickAt = 0L
         }
         post = { it() }
+        clock = { System.nanoTime() / 1_000_000L }
+        later = { _, _ -> }
+        numbers = memoryNumbers()
+        reserved = { false }
+        onLate = null
     }
 
     private fun deliver(ask: Ask, answer: Answer) {
@@ -186,11 +402,19 @@ object AzuSystemAsk {
 
     private fun pump() {
         val next = synchronized(lock) {
-            if (active != null || queue.isEmpty()) return
-            queue.removeFirst().also { active = it }
+            // 畫面在前面的要求還在進行：等它（同一時間只開一個系統畫面）
+            if (running.any { it.owner !in away }) return
+            // 照順序找第一個「畫面在前面」的；畫面不在前面的留在原位，不擋後面的
+            val i = queue.indexOfFirst { it.owner !in away }
+            if (i < 0) return
+            queue.removeAt(i).also {
+                running.add(it)
+                it.since = clock()
+                lastProgress = it.since
+            }
         }
         post {
-            // 排隊期間就被取消（畫面關掉）的不開始
+            // 排隊期間就被取消（畫面關掉、等太久）的不開始
             if (next.finished) return@post
             next.started = true
             try {
@@ -200,5 +424,28 @@ object AzuSystemAsk {
                 finish(next, if (next.sent) Answer.UNKNOWN else Answer.NO)
             }
         }
+        schedule()
     }
+}
+
+/**
+ * azu27 第七輪（原則 2）：系統畫面的請求碼＝要求的編號＋哪一種畫面。結果回來時從請求碼拆回編號，只認編號。
+ * 範圍 0x1000～0xFFFF（startActivityForResult 只能用低 16 位元；App 其他固定的請求碼都在 0x1000 以下）。
+ */
+object AzuAskCode {
+    enum class Screen { SD, OTG, ANDROID_DIR, TREE_SDK30, CREATE_SDK30, DELETE, TRASH, WRITE, RECOVERABLE, MANAGE_MEDIA }
+
+    const val BASE = 0x1000
+    private const val SLOTS = 16
+
+    /** 編號的範圍 1～MAX_ID */
+    const val MAX_ID = (0xFFFF - BASE) / SLOTS - 1
+
+    fun make(id: Int, screen: Screen): Int = BASE + id * SLOTS + screen.ordinal
+
+    fun isOurs(code: Int): Boolean = code >= BASE + SLOTS && code <= 0xFFFF && idOf(code) in 1..MAX_ID && screenOf(code) != null
+
+    fun idOf(code: Int): Int = (code - BASE) / SLOTS
+
+    fun screenOf(code: Int): Screen? = Screen.values().getOrNull((code - BASE) % SLOTS)
 }

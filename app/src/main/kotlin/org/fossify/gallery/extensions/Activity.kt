@@ -405,10 +405,10 @@ fun BaseSimpleActivity.azuTrashPaths(paths: List<String>, onDone: (gone: List<St
         val sameBytes: (org.fossify.gallery.azu.AzuTrashBatch.Copied) -> Boolean = { c ->
             org.fossify.gallery.azu.AzuSameBytes.same({ getFileInputStreamSync(c.source) }, { File(c.trash).inputStream() })
         }
-        val watch = org.fossify.commons.helpers.AzuDeleteWatch { path ->
-            val c = readyBySource[path] ?: return@AzuDeleteWatch false
+        val watch = org.fossify.commons.helpers.AzuDeleteWatch(check = check@{ path ->
+            val c = readyBySource[path] ?: return@check false
             org.fossify.gallery.azu.AzuTrashBatch.stillSameBeforeDelete(c, { azuStatOf(it, OTGPath) }, { azuStatOf(it, "") }, sameBytes)
-        }
+        })
         // 刪除的回呼只結算一次（萬一被叫兩次，第二次不重算、不重複提示）
         val once = java.util.concurrent.atomic.AtomicBoolean(false)
         val settle: (Boolean) -> Unit = { _ ->

@@ -110,15 +110,10 @@ import org.fossify.commons.helpers.APP_REPOSITORY_NAME
 import org.fossify.commons.helpers.APP_VERSION_NAME
 import org.fossify.commons.helpers.CONFLICT_KEEP_BOTH
 import org.fossify.commons.helpers.CONFLICT_SKIP
-import org.fossify.commons.helpers.CREATE_DOCUMENT_SDK_30
 import org.fossify.commons.helpers.EXTERNAL_STORAGE_PROVIDER_AUTHORITY
 import org.fossify.commons.helpers.MEDIUM_ALPHA
 import org.fossify.commons.helpers.MyContextWrapper
 import org.fossify.commons.helpers.NavigationIcon
-import org.fossify.commons.helpers.OPEN_DOCUMENT_TREE_FOR_ANDROID_DATA_OR_OBB
-import org.fossify.commons.helpers.OPEN_DOCUMENT_TREE_FOR_SDK_30
-import org.fossify.commons.helpers.OPEN_DOCUMENT_TREE_OTG
-import org.fossify.commons.helpers.OPEN_DOCUMENT_TREE_SD
 import org.fossify.commons.helpers.PERMISSION_POST_NOTIFICATIONS
 import org.fossify.commons.helpers.PERMISSION_READ_MEDIA_VISUAL_USER_SELECTED
 import org.fossify.commons.helpers.REQUEST_APP_UNLOCK
@@ -155,13 +150,10 @@ abstract class BaseSimpleActivity : EdgeToEdgeActivity() {
 
     companion object {
         private const val GENERIC_PERM_HANDLER = 100
-        private const val DELETE_FILE_SDK_30_HANDLER = 300
-        private const val RECOVERABLE_SECURITY_HANDLER = 301
-        private const val UPDATE_FILE_SDK_30_HANDLER = 302
-        private const val MANAGE_MEDIA_RC = 303
-        private const val TRASH_FILE_SDK_30_HANDLER = 304
+        private const val AZU_CHECKED_PATH = "azu_checked_document_path"
 
-        var funAfterManageMediaPermission: (() -> Unit)? = null
+        // azu27 第七輪（原則 2）：系統畫面不再用固定的請求碼（300～304、1000～1008），改成「要求的編號＋哪一種畫面」
+        // （AzuAskCode），結果回來只認編號。「媒體管理權限」原本另外用一格共用回呼，也改成排隊（Codex 第 19 項）
 
         /*
          * azu27 第六輪（原則 1；Codex 第 1、3、14 項，Claude 必修 1）：授權框、系統確認框不再各用一格回呼。
@@ -170,8 +162,11 @@ abstract class BaseSimpleActivity : EdgeToEdgeActivity() {
          */
         private val azuMain by lazy { android.os.Handler(android.os.Looper.getMainLooper()) }
 
-        internal fun azuUseMainThreadForAsks() {
+        internal fun azuUseMainThreadForAsks(context: Context) {
             org.fossify.commons.helpers.AzuSystemAsk.post = { r -> azuMain.post(r) }
+            // azu27 第七輪（原則 2）：等太久的要求要結束（定時檢查）；編號用存進設定檔的流水號
+            org.fossify.commons.helpers.AzuSystemAsk.later = { delay, r -> azuMain.postDelayed(r, delay) }
+            org.fossify.commons.helpers.AzuAskNumbers.install(context)
         }
     }
 
@@ -203,7 +198,9 @@ abstract class BaseSimpleActivity : EdgeToEdgeActivity() {
 
         installFontInflaterFactory()
         super.onCreate(savedInstanceState)
-        azuUseMainThreadForAsks()
+        azuUseMainThreadForAsks(applicationContext)
+        // azu27 第七輪：選資料夾的畫面開著時這個畫面被重建，回來的結果還要對得上當時問的是哪個路徑（授權照樣收下）
+        savedInstanceState?.getString(AZU_CHECKED_PATH)?.let { if (checkedDocumentPath.isEmpty()) checkedDocumentPath = it }
         useBinaryStorageUnits = baseConfig.useBinaryStorageUnits
         WindowCompat.enableEdgeToEdge(window)
         registerBackPressedCallback()
@@ -234,16 +231,27 @@ abstract class BaseSimpleActivity : EdgeToEdgeActivity() {
         })
     }
 
-    // azu27 第六輪（原則 1）：系統畫面（刪除確認、資料夾選擇）只在這個畫面在前面的時候打開，不在前面就等回來再開。
+    // azu27 第六輪（原則 1）：系統畫面（刪除確認、資料夾選擇）只在這個畫面在前面的時候打開。
     // 這樣送出去之後一定先被蓋住（onPause），結果（onActivityResult）一定在畫面回來（onResume）之前送到，
-    // 畫面回來了還沒有結果就是結果丟了（AzuSystemAsk.ownerResumed）
+    // 畫面回來了還沒有結果就是結果丟了（AzuSystemAsk.ownerResumed）。
+    // azu27 第七輪（原則 2；Claude 建議 3、小問題 6）：不在前面的時候不再「佔著隊伍等回來」，改成讓位（AzuSystemAsk.giveWay）：
+    // 別的畫面的要求先走，這個畫面回到前面時從頭再輪一次。馬上要重建的畫面（recreate）也不准再送系統畫面
     private var azuResumed = false
-    private val azuWaitingLaunches = ArrayList<() -> Unit>()
+    private var azuRecreating = false
 
-    /** 主執行緒叫：這個畫面在前面就馬上做，不在前面就等 onResume */
-    internal fun azuWhenResumed(launch: () -> Unit) {
-        if (isDestroyed || isFinishing) return
-        if (azuResumed) launch() else azuWaitingLaunches.add(launch)
+    /** 這個畫面現在可以打開系統畫面嗎（在前面、沒有正要重建） */
+    private fun azuCanShowSystemScreens(): Boolean = azuResumed && !azuRecreating && !isDestroyed && !isFinishing
+
+    override fun recreate() {
+        // 馬上要重建：這個畫面的要求不能再送出（送出去的結果會落在新的畫面上、對不回來）
+        azuRecreating = true
+        org.fossify.commons.helpers.AzuSystemAsk.ownerPaused(this)
+        super.recreate()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        if (checkedDocumentPath.isNotEmpty()) outState.putString(AZU_CHECKED_PATH, checkedDocumentPath)
     }
 
     override fun onPause() {
@@ -254,17 +262,13 @@ abstract class BaseSimpleActivity : EdgeToEdgeActivity() {
 
     override fun onResume() {
         super.onResume()
-        azuResumed = true
-        org.fossify.commons.helpers.AzuSystemAsk.ownerResumed(this)
-        if (azuWaitingLaunches.isNotEmpty()) {
-            val launches = ArrayList(azuWaitingLaunches)
-            azuWaitingLaunches.clear()
-            launches.forEach { it() }
-        }
         if (useBinaryStorageUnits != baseConfig.useBinaryStorageUnits) {
+            // azu27 第七輪（Claude 小問題 6）：先判斷要不要重建，再讓排隊中的系統畫面送出（原本先送出才重建）
             recreate()
             return
         }
+        azuResumed = true
+        if (!azuRecreating) org.fossify.commons.helpers.AzuSystemAsk.ownerResumed(this)
         if (useDynamicTheme) {
             setTheme(getThemeId(showTransparentTop = true))
             updateBackgroundColor(getProperBackgroundColor())
@@ -278,7 +282,6 @@ abstract class BaseSimpleActivity : EdgeToEdgeActivity() {
         super.onDestroy()
         // azu27 第六輪（原則 1、2）：這個畫面送出、還在等結果的系統確認收不到結果了（UNKNOWN：刪除類的兩份都留），
         // 排隊還沒送出的取消（NO）
-        azuWaitingLaunches.clear()
         org.fossify.commons.helpers.AzuSystemAsk.ownerGone(this)
         actionOnPermission = null
     }
@@ -428,191 +431,173 @@ abstract class BaseSimpleActivity : EdgeToEdgeActivity() {
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, resultData: Intent?) {
         super.onActivityResult(requestCode, resultCode, resultData)
+        if (org.fossify.commons.helpers.AzuAskCode.isOurs(requestCode)) {
+            azuOnSystemResult(requestCode, resultCode, resultData)
+        } else if (requestCode == SELECT_EXPORT_SETTINGS_FILE_INTENT && resultCode == RESULT_OK && resultData != null && resultData.data != null) {
+            // 匯出設定只建立一個新的文字檔、不碰照片，不排進系統確認的隊伍（azu27 第七輪：原則 2 的範圍是會刪、改、搬照片或拿寫入授權的系統畫面）。
+            // Codex 第 20 項：打不開輸出檔不能讓 App 當掉
+            val outputStream = try {
+                contentResolver.openOutputStream(resultData.data!!)
+            } catch (e: Exception) {
+                showErrorToast(e)
+                return
+            }
+            exportSettingsTo(outputStream, configItemsToExport)
+        }
+    }
+
+    /**
+     * azu27 第七輪（原則 2；Codex 第 2、20 項）：系統畫面的結果只認編號。請求碼拆回「編號＋哪一種畫面」：
+     * 編號對得上這個畫面送出、還在等結果的要求，才算它的結果；對不上（畫面重建後才送到、早就當成結果不明結束、
+     * 上一個要求晚到的結果）不叫任何要求的回呼，只通知照編號記著那個請求的人（AzuSystemAsk.late）。
+     * 資料夾授權照樣收下（使用者真的選了）。每一條路都會回覆，取授權出錯也算沒拿到、不會當掉。
+     */
+    private fun azuOnSystemResult(requestCode: Int, resultCode: Int, resultData: Intent?) {
+        val id = org.fossify.commons.helpers.AzuAskCode.idOf(requestCode)
+        val screen = org.fossify.commons.helpers.AzuAskCode.screenOf(requestCode) ?: return
+        val yes = org.fossify.commons.helpers.AzuSystemAsk.Answer.YES
+        val no = org.fossify.commons.helpers.AzuSystemAsk.Answer.NO
+        val ask = org.fossify.commons.helpers.AzuSystemAsk.running(id)?.takeIf { it.owner === this }
+        fun reply(answer: org.fossify.commons.helpers.AzuSystemAsk.Answer) {
+            org.fossify.commons.helpers.AzuSystemAsk.result(this, id, answer)
+        }
+        fun relaunch(intent: Intent) {
+            // 選錯資料夾重開選擇畫面：同一個要求（同一個編號）繼續等；重開不了就算這次沒授權。晚到的結果不重開
+            if (ask == null || !org.fossify.commons.helpers.AzuSystemAsk.sending(ask)) return
+            try {
+                startActivityForResult(intent, requestCode)
+            } catch (e: Exception) {
+                showErrorToast(e)
+                reply(no)
+            }
+        }
+        fun take(uri: Uri): Boolean = try {
+            val takeFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            applicationContext.contentResolver.takePersistableUriPermission(uri, takeFlags)
+            true
+        } catch (e: Exception) {
+            showErrorToast(e)
+            false
+        }
+        val picked: Uri? = if (resultCode == RESULT_OK) resultData?.data else null
         val partition = try {
             checkedDocumentPath.substring(9, 18)
         } catch (e: Exception) {
             ""
         }
-
         val sdOtgPattern = Pattern.compile(SD_OTG_SHORT)
-        // azu27 第六輪（原則 1）：結果交給排隊中「這個畫面送出、這一種」的那個要求（AzuSystemAsk）；對不上的（畫面重建後才送到、
-        // 早就當成結果不明結算過）不叫任何回呼，授權照樣收下
-        val yes = org.fossify.commons.helpers.AzuSystemAsk.Answer.YES
-        val no = org.fossify.commons.helpers.AzuSystemAsk.Answer.NO
-        fun reply(kind: org.fossify.commons.helpers.AzuSystemAsk.Kind, answer: org.fossify.commons.helpers.AzuSystemAsk.Answer) {
-            org.fossify.commons.helpers.AzuSystemAsk.answer(this, setOf(kind), answer)
-        }
-        val saf = org.fossify.commons.helpers.AzuSystemAsk.Kind.SAF
-        fun relaunch(intent: Intent) {
-            // 選錯資料夾重開選擇畫面：同一個要求繼續等；重開不了就算這次沒授權
-            if (!org.fossify.commons.helpers.AzuSystemAsk.sending(this, setOf(saf))) return
-            try {
-                startActivityForResult(intent, requestCode)
-            } catch (e: Exception) {
-                showErrorToast(e)
-                reply(saf, no)
-            }
-        }
-        if (requestCode == CREATE_DOCUMENT_SDK_30) {
-            val kind = org.fossify.commons.helpers.AzuSystemAsk.Kind.CREATE_DOCUMENT
-            if (resultCode == RESULT_OK && resultData != null && resultData.data != null) {
+        fun properPartition(): Boolean = partition.isEmpty() || !sdOtgPattern.matcher(partition).matches() ||
+            (sdOtgPattern.matcher(partition).matches() && resultData?.dataString?.contains(partition) == true)
 
-                val treeUri = resultData.data
-                val checkedUri = buildDocumentUriSdk30(checkedDocumentPath)
-
-                if (treeUri != checkedUri) {
-                    toast(getString(R.string.wrong_folder_selected, checkedDocumentPath))
-                    // 選錯資料夾這次就算沒授權
-                    reply(kind, no)
-                    return
-                }
-
-                val takeFlags =
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-                applicationContext.contentResolver.takePersistableUriPermission(treeUri, takeFlags)
-                reply(kind, yes)
-            } else {
-                reply(kind, no)
-            }
-
-        } else if (requestCode == OPEN_DOCUMENT_TREE_FOR_SDK_30) {
-            val kind = org.fossify.commons.helpers.AzuSystemAsk.Kind.SAF_SDK30
-            if (resultCode == RESULT_OK && resultData != null && resultData.data != null) {
-                val treeUri = resultData.data
-                val checkedUri = createFirstParentTreeUri(checkedDocumentPath)
-
-                if (treeUri != checkedUri) {
-                    val level = getFirstParentLevel(checkedDocumentPath)
-                    val firstParentPath = checkedDocumentPath.getFirstParentPath(this, level)
-                    toast(getString(R.string.wrong_folder_selected, humanizePath(firstParentPath)))
-                    // 選錯資料夾這次就算沒授權
-                    reply(kind, no)
-                    return
-                }
-
-                val takeFlags =
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-                applicationContext.contentResolver.takePersistableUriPermission(treeUri, takeFlags)
-                reply(kind, yes)
-            } else {
-                reply(kind, no)
-            }
-
-        } else if (requestCode == OPEN_DOCUMENT_TREE_FOR_ANDROID_DATA_OR_OBB) {
-            if (resultCode == RESULT_OK && resultData != null && resultData.data != null) {
-                if (isProperAndroidRoot(checkedDocumentPath, resultData.data!!)) {
-                    if (resultData.dataString == baseConfig.OTGTreeUri || resultData.dataString == baseConfig.sdTreeUri) {
-                        val pathToSelect = createAndroidDataOrObbPath(checkedDocumentPath)
-                        toast(getString(R.string.wrong_folder_selected, pathToSelect))
-                        reply(saf, no)
-                        return
+        try {
+            when (screen) {
+                org.fossify.commons.helpers.AzuAskCode.Screen.CREATE_SDK30 -> {
+                    if (picked == null) {
+                        reply(no)
+                    } else if (picked != buildDocumentUriSdk30(checkedDocumentPath)) {
+                        toast(getString(R.string.wrong_folder_selected, checkedDocumentPath))
+                        // 選錯資料夾這次就算沒授權
+                        reply(no)
+                    } else {
+                        reply(if (take(picked)) yes else no)
                     }
+                }
 
-                    val treeUri = resultData.data
-                    storeAndroidTreeUri(checkedDocumentPath, treeUri.toString())
+                org.fossify.commons.helpers.AzuAskCode.Screen.TREE_SDK30 -> {
+                    if (picked == null) {
+                        reply(no)
+                    } else if (picked != createFirstParentTreeUri(checkedDocumentPath)) {
+                        val level = getFirstParentLevel(checkedDocumentPath)
+                        val firstParentPath = checkedDocumentPath.getFirstParentPath(this, level)
+                        toast(getString(R.string.wrong_folder_selected, humanizePath(firstParentPath)))
+                        // 選錯資料夾這次就算沒授權
+                        reply(no)
+                    } else {
+                        reply(if (take(picked)) yes else no)
+                    }
+                }
 
-                    val takeFlags =
-                        Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-                    applicationContext.contentResolver.takePersistableUriPermission(
-                        treeUri!!,
-                        takeFlags
-                    )
-                    reply(saf, yes)
-                } else {
-                    toast(
-                        getString(
-                            R.string.wrong_folder_selected,
-                            createAndroidDataOrObbPath(checkedDocumentPath)
-                        )
-                    )
-                    relaunch(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
-                        if (isRPlus()) {
-                            putExtra(
-                                DocumentsContract.EXTRA_INITIAL_URI,
-                                createAndroidDataOrObbUri(checkedDocumentPath)
-                            )
+                org.fossify.commons.helpers.AzuAskCode.Screen.ANDROID_DIR -> {
+                    if (picked == null) {
+                        reply(no)
+                    } else if (isProperAndroidRoot(checkedDocumentPath, picked)) {
+                        if (resultData?.dataString == baseConfig.OTGTreeUri || resultData?.dataString == baseConfig.sdTreeUri) {
+                            val pathToSelect = createAndroidDataOrObbPath(checkedDocumentPath)
+                            toast(getString(R.string.wrong_folder_selected, pathToSelect))
+                            reply(no)
+                        } else if (take(picked)) {
+                            storeAndroidTreeUri(checkedDocumentPath, picked.toString())
+                            reply(yes)
+                        } else {
+                            reply(no)
                         }
-                    })
-                }
-            } else {
-                reply(saf, no)
-            }
-        } else if (requestCode == OPEN_DOCUMENT_TREE_SD) {
-            if (resultCode == RESULT_OK && resultData != null && resultData.data != null) {
-                val isProperPartition = partition.isEmpty() || !sdOtgPattern.matcher(partition)
-                    .matches() || (sdOtgPattern.matcher(partition)
-                    .matches() && resultData.dataString!!.contains(partition))
-                if (isProperSDRootFolder(resultData.data!!) && isProperPartition) {
-                    if (resultData.dataString == baseConfig.OTGTreeUri) {
-                        toast(R.string.sd_card_usb_same)
-                        reply(saf, no)
-                        return
+                    } else {
+                        toast(getString(R.string.wrong_folder_selected, createAndroidDataOrObbPath(checkedDocumentPath)))
+                        if (ask == null) {
+                            reply(no)
+                        } else {
+                            relaunch(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+                                if (isRPlus()) {
+                                    putExtra(DocumentsContract.EXTRA_INITIAL_URI, createAndroidDataOrObbUri(checkedDocumentPath))
+                                }
+                            })
+                        }
                     }
-
-                    saveTreeUri(resultData)
-                    reply(saf, yes)
-                } else {
-                    toast(R.string.wrong_root_selected)
-                    relaunch(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE))
                 }
-            } else {
-                reply(saf, no)
-            }
-        } else if (requestCode == OPEN_DOCUMENT_TREE_OTG) {
-            if (resultCode == RESULT_OK && resultData != null && resultData.data != null) {
-                val isProperPartition = partition.isEmpty() || !sdOtgPattern.matcher(partition)
-                    .matches() || (sdOtgPattern.matcher(partition)
-                    .matches() && resultData.dataString!!.contains(partition))
-                if (isProperOTGRootFolder(resultData.data!!) && isProperPartition) {
-                    if (resultData.dataString == baseConfig.sdTreeUri) {
-                        reply(saf, no)
-                        toast(R.string.sd_card_usb_same)
-                        return
+
+                org.fossify.commons.helpers.AzuAskCode.Screen.SD -> {
+                    if (picked == null) {
+                        reply(no)
+                    } else if (isProperSDRootFolder(picked) && properPartition()) {
+                        if (resultData?.dataString == baseConfig.OTGTreeUri) {
+                            toast(R.string.sd_card_usb_same)
+                            reply(no)
+                        } else if (take(picked)) {
+                            baseConfig.sdTreeUri = picked.toString()
+                            reply(yes)
+                        } else {
+                            reply(no)
+                        }
+                    } else {
+                        toast(R.string.wrong_root_selected)
+                        if (ask == null) reply(no) else relaunch(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE))
                     }
-                    baseConfig.OTGTreeUri = resultData.dataString!!
-                    baseConfig.OTGPartition =
-                        baseConfig.OTGTreeUri.removeSuffix("%3A").substringAfterLast('/')
-                            .trimEnd('/')
-                    updateOTGPathFromPartition()
-
-                    val takeFlags =
-                        Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-                    applicationContext.contentResolver.takePersistableUriPermission(
-                        resultData.data!!,
-                        takeFlags
-                    )
-
-                    reply(saf, yes)
-                } else {
-                    toast(R.string.wrong_root_selected_usb)
-                    relaunch(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE))
                 }
-            } else {
-                reply(saf, no)
+
+                org.fossify.commons.helpers.AzuAskCode.Screen.OTG -> {
+                    if (picked == null) {
+                        reply(no)
+                    } else if (isProperOTGRootFolder(picked) && properPartition()) {
+                        if (resultData?.dataString == baseConfig.sdTreeUri) {
+                            toast(R.string.sd_card_usb_same)
+                            reply(no)
+                        } else if (take(picked)) {
+                            baseConfig.OTGTreeUri = picked.toString()
+                            baseConfig.OTGPartition = baseConfig.OTGTreeUri.removeSuffix("%3A").substringAfterLast('/').trimEnd('/')
+                            updateOTGPathFromPartition()
+                            reply(yes)
+                        } else {
+                            reply(no)
+                        }
+                    } else {
+                        toast(R.string.wrong_root_selected_usb)
+                        if (ask == null) reply(no) else relaunch(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE))
+                    }
+                }
+
+                org.fossify.commons.helpers.AzuAskCode.Screen.DELETE,
+                org.fossify.commons.helpers.AzuAskCode.Screen.TRASH,
+                org.fossify.commons.helpers.AzuAskCode.Screen.WRITE,
+                org.fossify.commons.helpers.AzuAskCode.Screen.RECOVERABLE -> reply(if (resultCode == RESULT_OK) yes else no)
+
+                // 這個設定頁不回傳結果碼：回來了就讓呼叫端自己再查一次權限
+                org.fossify.commons.helpers.AzuAskCode.Screen.MANAGE_MEDIA -> reply(yes)
             }
-        } else if (requestCode == SELECT_EXPORT_SETTINGS_FILE_INTENT && resultCode == RESULT_OK && resultData != null && resultData.data != null) {
-            val outputStream = contentResolver.openOutputStream(resultData.data!!)
-            exportSettingsTo(outputStream, configItemsToExport)
-        } else if (requestCode == DELETE_FILE_SDK_30_HANDLER) {
-            reply(org.fossify.commons.helpers.AzuSystemAsk.Kind.DELETE, if (resultCode == RESULT_OK) yes else no)
-        } else if (requestCode == RECOVERABLE_SECURITY_HANDLER) {
-            reply(org.fossify.commons.helpers.AzuSystemAsk.Kind.RECOVERABLE, if (resultCode == RESULT_OK) yes else no)
-        } else if (requestCode == UPDATE_FILE_SDK_30_HANDLER) {
-            reply(org.fossify.commons.helpers.AzuSystemAsk.Kind.WRITE, if (resultCode == RESULT_OK) yes else no)
-        } else if (requestCode == MANAGE_MEDIA_RC) {
-            funAfterManageMediaPermission?.invoke()
-        } else if (requestCode == TRASH_FILE_SDK_30_HANDLER) {
-            reply(org.fossify.commons.helpers.AzuSystemAsk.Kind.TRASH, if (resultCode == RESULT_OK) yes else no)
+        } catch (e: Exception) {
+            // 處理結果自己出錯（文件提供者丟例外…）：這次算沒拿到，要求一定要結束（Codex 第 20 項）
+            showErrorToast(e)
+            reply(no)
         }
-    }
-
-    private fun saveTreeUri(resultData: Intent) {
-        val treeUri = resultData.data
-        baseConfig.sdTreeUri = treeUri.toString()
-
-        val takeFlags =
-            Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-        applicationContext.contentResolver.takePersistableUriPermission(treeUri!!, takeFlags)
     }
 
     private fun isProperSDRootFolder(uri: Uri): Boolean {
@@ -735,12 +720,32 @@ abstract class BaseSimpleActivity : EdgeToEdgeActivity() {
         start: (org.fossify.commons.helpers.AzuSystemAsk.Ask) -> Unit,
     ) {
         org.fossify.commons.helpers.AzuSystemAsk.submit(this, kind, { ask ->
-            if (isDestroyed || isFinishing) {
-                org.fossify.commons.helpers.AzuSystemAsk.finish(ask, org.fossify.commons.helpers.AzuSystemAsk.Answer.NO)
-            } else {
-                azuWhenResumed { if (!ask.finished) start(ask) }
+            when {
+                isDestroyed || isFinishing ->
+                    org.fossify.commons.helpers.AzuSystemAsk.finish(ask, org.fossify.commons.helpers.AzuSystemAsk.Answer.NO)
+                // azu27 第七輪（原則 2；Claude 建議 3）：輪到了但這個畫面不在前面：讓位，別的畫面的要求先走；回到前面時從頭再輪一次
+                !azuCanShowSystemScreens() -> org.fossify.commons.helpers.AzuSystemAsk.giveWay(ask)
+                else -> start(ask)
             }
         }, done)
+    }
+
+    /**
+     * 真的要打開系統畫面之前（主執行緒）最後確認一次：這個要求還有效、這個畫面還在前面。
+     * 畫面不在前面（背景核對期間被切走、說明框按下去的同時被蓋住）：讓位，回到前面時整個要求從頭再來一次——
+     * 送出前的核對會重做，不會拿切走之前的核對結果送出（azu27 第七輪 原則 3；Codex 第 4 項、Claude 建議 4）。
+     */
+    internal fun azuMaySend(ask: org.fossify.commons.helpers.AzuSystemAsk.Ask): Boolean {
+        if (ask.isFinished) return false
+        if (isDestroyed || isFinishing) {
+            org.fossify.commons.helpers.AzuSystemAsk.finish(ask, org.fossify.commons.helpers.AzuSystemAsk.Answer.NO)
+            return false
+        }
+        if (!azuCanShowSystemScreens()) {
+            org.fossify.commons.helpers.AzuSystemAsk.giveWay(ask)
+            return false
+        }
+        return true
     }
 
     private fun azuAskBool(
@@ -763,8 +768,8 @@ abstract class BaseSimpleActivity : EdgeToEdgeActivity() {
         } else if (azuNeedsSAFDialog(path) || azuNeedsOTGDialog(path)) {
             azuAskBool(org.fossify.commons.helpers.AzuSystemAsk.Kind.SAF, callback) { ask ->
                 when {
-                    azuNeedsSAFDialog(path) -> azuShowSAFDialog(path)
-                    azuNeedsOTGDialog(path) -> azuShowOTGPermissionDialog(path)
+                    azuNeedsSAFDialog(path) -> azuShowSAFDialog(path, ask)
+                    azuNeedsOTGDialog(path) -> azuShowOTGPermissionDialog(path, ask)
                     else -> azuEnd(ask, true) // 排在前面的已經拿到了
                 }
             }
@@ -786,7 +791,7 @@ abstract class BaseSimpleActivity : EdgeToEdgeActivity() {
             false
         } else if (azuNeedsSAFDialogSdk30(path)) {
             azuAskBool(org.fossify.commons.helpers.AzuSystemAsk.Kind.SAF_SDK30, callback) { ask ->
-                if (azuNeedsSAFDialogSdk30(path)) azuShowSAFDialogSdk30(path, showRationale) else azuEnd(ask, true)
+                if (azuNeedsSAFDialogSdk30(path)) azuShowSAFDialogSdk30(path, ask, showRationale) else azuEnd(ask, true)
             }
             true
         } else {
@@ -818,7 +823,7 @@ abstract class BaseSimpleActivity : EdgeToEdgeActivity() {
             false
         } else if (azuNeedsCreateDocumentDialogSdk30(path)) {
             azuAskBool(org.fossify.commons.helpers.AzuSystemAsk.Kind.CREATE_DOCUMENT, callback) { ask ->
-                if (azuNeedsCreateDocumentDialogSdk30(path)) azuShowCreateDocumentDialogSdk30(path) else azuEnd(ask, true)
+                if (azuNeedsCreateDocumentDialogSdk30(path)) azuShowCreateDocumentDialogSdk30(path, ask) else azuEnd(ask, true)
             }
             true
         } else {
@@ -861,24 +866,22 @@ abstract class BaseSimpleActivity : EdgeToEdgeActivity() {
         }
 
         azuAskBool(org.fossify.commons.helpers.AzuSystemAsk.Kind.SAF, callback) { ask ->
-            if (baseConfig.OTGTreeUri.isNotEmpty()) azuEnd(ask, true) else azuShowOTGPermissionDialog("")
+            if (baseConfig.OTGTreeUri.isNotEmpty()) azuEnd(ask, true) else azuShowOTGPermissionDialog("", ask)
         }
     }
 
-    /** 送出系統確認畫面（主執行緒、這個畫面在前面時叫）；送不出去就算沒做 */
+    /** 送出系統確認畫面（主執行緒）；這個畫面不在前面就讓位（見 [azuMaySend]），送不出去就算沒做 */
     private fun azuSendIntentSender(
         ask: org.fossify.commons.helpers.AzuSystemAsk.Ask,
-        requestCode: Int,
+        screen: org.fossify.commons.helpers.AzuAskCode.Screen,
         build: () -> android.content.IntentSender,
     ) {
-        if (ask.finished || isDestroyed || isFinishing) {
-            azuEnd(ask, false)
-            return
-        }
+        if (!azuMaySend(ask)) return
         try {
             val sender = build()
-            org.fossify.commons.helpers.AzuSystemAsk.markSent(ask)
-            startIntentSenderForResult(sender, requestCode, null, 0, 0, 0)
+            if (!org.fossify.commons.helpers.AzuSystemAsk.sending(ask)) return
+            // azu27 第七輪（原則 2）：請求碼帶這個要求自己的編號，結果回來只認編號
+            startIntentSenderForResult(sender, org.fossify.commons.helpers.AzuAskCode.make(ask.id, screen), null, 0, 0, 0)
         } catch (e: Exception) {
             showErrorToast(e)
             // 確認框跳不出來：系統沒看到這個要求，確定沒做
@@ -893,10 +896,10 @@ abstract class BaseSimpleActivity : EdgeToEdgeActivity() {
 
     /**
      * azu27 第六輪（原則 2、3）：送系統刪除確認，帶三種結果（[org.fossify.commons.helpers.AzuSystemAsk.Answer]）：
-     * 按允許＝YES、按取消或送不出去＝NO、已經送出但結果收不到（畫面被關掉）＝UNKNOWN——刪除類的呼叫端遇到 UNKNOWN
+     * 按允許＝YES、按取消或送不出去＝NO、結果收不到（畫面被關掉、等太久）＝UNKNOWN——刪除類的呼叫端遇到 UNKNOWN
      * 不能當成「沒刪」去撤回（系統確認框可能還開著，使用者之後按允許照樣會刪）。
      * [beforeSend] 輪到這個要求、送出前最後一刻在背景再核對一次（例如回收桶那份跟原檔內容一樣），回傳真的要送的網址；
-     * 一個都不剩就不送（NO）。核對完到使用者按下允許之間，原檔被別的程式換掉的話 App 沒辦法知道（系統畫面開著，App 碰不到）。
+     * 一個都不剩就不送（NO）。
      */
     @SuppressLint("NewApi")
     fun azuDeleteSDK30Uris(
@@ -904,42 +907,50 @@ abstract class BaseSimpleActivity : EdgeToEdgeActivity() {
         beforeSend: (() -> List<Uri>)?,
         callback: (org.fossify.commons.helpers.AzuSystemAsk.Answer) -> Unit,
     ) {
+        azuDeleteSDK30Request({ _ -> beforeSend?.invoke() ?: uris }) { answer, _, _ -> callback(answer) }
+    }
+
+    /**
+     * azu27 第七輪（原則 1、2、3）：同 [azuDeleteSDK30Uris]，多帶這個系統請求的編號：
+     * - [beforeSend] 的參數是編號（呼叫端可以先把「編號幾的系統請求管哪幾張」記下來，再讓它送出）；
+     * - [callback] 帶結果、編號、有沒有真的送給系統過（結果不明又沒送出過 = 系統根本沒看到這個請求）。
+     *
+     * 核對（[beforeSend]）在背景做；核對完如果這個畫面已經不在前面，不留著舊的核對結果等回來：整個要求讓位，
+     * 回到前面時從頭再來（[beforeSend] 重新核對一次才送；Codex 第 4 項、Claude 建議 4）。
+     * 核對完到使用者按下允許之間，原檔被別的程式換掉的話 App 沒辦法知道（系統畫面開著，App 碰不到）。
+     */
+    @SuppressLint("NewApi")
+    fun azuDeleteSDK30Request(
+        beforeSend: (requestId: Int) -> List<Uri>,
+        callback: (answer: org.fossify.commons.helpers.AzuSystemAsk.Answer, requestId: Int, wasSent: Boolean) -> Unit,
+    ) {
         hideKeyboard()
         if (!isRPlus()) {
-            callback(org.fossify.commons.helpers.AzuSystemAsk.Answer.NO)
+            callback(org.fossify.commons.helpers.AzuSystemAsk.Answer.NO, 0, false)
             return
         }
-        azuAsk(org.fossify.commons.helpers.AzuSystemAsk.Kind.DELETE, callback) { ask ->
-            if (beforeSend == null) {
-                azuSendIntentSender(ask, DELETE_FILE_SDK_30_HANDLER) { MediaStore.createDeleteRequest(contentResolver, uris).intentSender }
-            } else {
-                ensureBackgroundThread {
-                    val send = try {
-                        beforeSend()
-                    } catch (e: Exception) {
-                        emptyList()
-                    }
-                    runOnUiThread {
-                        if (send.isEmpty()) {
-                            azuEnd(ask, false)
-                        } else {
-                            // 背景核對期間畫面被切走：等回來再送
-                            azuWhenResumedOrEnd(ask) {
-                                azuSendIntentSender(ask, DELETE_FILE_SDK_30_HANDLER) { MediaStore.createDeleteRequest(contentResolver, send).intentSender }
-                            }
-                        }
+        val delete = org.fossify.commons.helpers.AzuAskCode.Screen.DELETE
+        // 這個要求輪到時才知道是哪一個（排隊中就被取消的沒有編號可報：它從來沒核對、沒送出）
+        val mine = java.util.concurrent.atomic.AtomicReference<org.fossify.commons.helpers.AzuSystemAsk.Ask?>()
+        azuAsk(org.fossify.commons.helpers.AzuSystemAsk.Kind.DELETE, { answer ->
+            val ask = mine.get()
+            callback(answer, ask?.id ?: 0, ask?.wasSent == true)
+        }) { ask ->
+            mine.set(ask)
+            ensureBackgroundThread {
+                val send = try {
+                    beforeSend(ask.id)
+                } catch (e: Exception) {
+                    emptyList()
+                }
+                runOnUiThread {
+                    if (send.isEmpty()) {
+                        azuEnd(ask, false)
+                    } else {
+                        azuSendIntentSender(ask, delete) { MediaStore.createDeleteRequest(contentResolver, send).intentSender }
                     }
                 }
             }
-        }
-    }
-
-    /** 這個畫面在前面就做，不在前面就等回來；畫面已經關掉的話這個要求算沒做 */
-    private fun azuWhenResumedOrEnd(ask: org.fossify.commons.helpers.AzuSystemAsk.Ask, launch: () -> Unit) {
-        if (isDestroyed || isFinishing) {
-            azuEnd(ask, false)
-        } else {
-            azuWhenResumed { if (!ask.finished) launch() }
         }
     }
 
@@ -952,7 +963,9 @@ abstract class BaseSimpleActivity : EdgeToEdgeActivity() {
         hideKeyboard()
         if (isRPlus()) {
             azuAskBool(org.fossify.commons.helpers.AzuSystemAsk.Kind.TRASH, callback) { ask ->
-                azuSendIntentSender(ask, TRASH_FILE_SDK_30_HANDLER) { MediaStore.createTrashRequest(contentResolver, uris, toTrash).intentSender }
+                azuSendIntentSender(ask, org.fossify.commons.helpers.AzuAskCode.Screen.TRASH) {
+                    MediaStore.createTrashRequest(contentResolver, uris, toTrash).intentSender
+                }
             }
         } else {
             callback(false)
@@ -967,7 +980,9 @@ abstract class BaseSimpleActivity : EdgeToEdgeActivity() {
         hideKeyboard()
         if (isRPlus()) {
             azuAskBool(org.fossify.commons.helpers.AzuSystemAsk.Kind.WRITE, callback) { ask ->
-                azuSendIntentSender(ask, UPDATE_FILE_SDK_30_HANDLER) { MediaStore.createWriteRequest(contentResolver, uris).intentSender }
+                azuSendIntentSender(ask, org.fossify.commons.helpers.AzuAskCode.Screen.WRITE) {
+                    MediaStore.createWriteRequest(contentResolver, uris).intentSender
+                }
             }
         } else {
             callback(false)
@@ -984,7 +999,7 @@ abstract class BaseSimpleActivity : EdgeToEdgeActivity() {
                     securityException as? RecoverableSecurityException ?: throw securityException
                 val intentSender = recoverableSecurityException.userAction.actionIntent.intentSender
                 azuAskBool(org.fossify.commons.helpers.AzuSystemAsk.Kind.RECOVERABLE, callback) { ask ->
-                    azuSendIntentSender(ask, RECOVERABLE_SECURITY_HANDLER) { intentSender }
+                    azuSendIntentSender(ask, org.fossify.commons.helpers.AzuAskCode.Screen.RECOVERABLE) { intentSender }
                 }
             } else {
                 callback(false)
@@ -992,17 +1007,24 @@ abstract class BaseSimpleActivity : EdgeToEdgeActivity() {
         }
     }
 
+    /**
+     * azu27 第七輪（Codex 第 19 項）：「媒體管理權限」設定頁也排隊、用自己的編號（原本直接打開，回呼放在整個 App 共用的一格，
+     * 新的會蓋掉舊的）。回來了、打不開都會叫 [callback]（由它自己再查一次有沒有拿到權限）；
+     * 這個畫面已經關掉的話不叫（[callback] 是接著做這個畫面的事，畫面沒了就沒有要接的）
+     */
     @RequiresApi(Build.VERSION_CODES.S)
     fun launchMediaManagementIntent(callback: () -> Unit) {
-        Intent(Settings.ACTION_REQUEST_MANAGE_MEDIA).apply {
-            data = "package:$packageName".toUri()
+        azuAsk(org.fossify.commons.helpers.AzuSystemAsk.Kind.MANAGE_MEDIA, { if (!isDestroyed && !isFinishing) callback() }) { ask ->
+            if (!azuMaySend(ask)) return@azuAsk
             try {
-                startActivityForResult(this, MANAGE_MEDIA_RC)
+                val intent = Intent(Settings.ACTION_REQUEST_MANAGE_MEDIA).apply { data = "package:$packageName".toUri() }
+                if (!org.fossify.commons.helpers.AzuSystemAsk.sending(ask)) return@azuAsk
+                startActivityForResult(intent, org.fossify.commons.helpers.AzuAskCode.make(ask.id, org.fossify.commons.helpers.AzuAskCode.Screen.MANAGE_MEDIA))
             } catch (e: Exception) {
                 showErrorToast(e)
+                azuEnd(ask, false)
             }
         }
-        funAfterManageMediaPermission = callback
     }
 
     fun copyMoveFilesTo(

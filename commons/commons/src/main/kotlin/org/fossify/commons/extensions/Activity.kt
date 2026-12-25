@@ -54,15 +54,11 @@ import org.fossify.commons.dialogs.SecurityDialog
 import org.fossify.commons.dialogs.WhatsNewDialog
 import org.fossify.commons.dialogs.WritePermissionDialog
 import org.fossify.commons.dialogs.WritePermissionDialog.WritePermissionDialogMode
-import org.fossify.commons.helpers.CREATE_DOCUMENT_SDK_30
 import org.fossify.commons.helpers.EXTRA_SHOW_ADVANCED
 import org.fossify.commons.helpers.IS_FROM_GALLERY
 import org.fossify.commons.helpers.MINUTE_SECONDS
 import org.fossify.commons.helpers.MyContentProvider.COL_LAST_UPDATED_TS
 import org.fossify.commons.helpers.MyContentProvider.MY_CONTENT_URI
-import org.fossify.commons.helpers.OPEN_DOCUMENT_TREE_FOR_SDK_30
-import org.fossify.commons.helpers.OPEN_DOCUMENT_TREE_OTG
-import org.fossify.commons.helpers.OPEN_DOCUMENT_TREE_SD
 import org.fossify.commons.helpers.PERMISSION_CALL_PHONE
 import org.fossify.commons.helpers.PERMISSION_READ_STORAGE
 import org.fossify.commons.helpers.PROTECTION_FINGERPRINT
@@ -158,23 +154,26 @@ fun BaseSimpleActivity.azuNeedsCreateDocumentDialogSdk30(path: String): Boolean 
 fun BaseSimpleActivity.azuNeedsAndroidSAFDialog(path: String): Boolean =
     isRestrictedSAFOnlyRoot(path) && (getAndroidTreeUri(path).isEmpty() || !hasProperStoredAndroidTreeUri(path))
 
-private val AZU_PICKER_KINDS = setOf(
-    org.fossify.commons.helpers.AzuSystemAsk.Kind.SAF,
-    org.fossify.commons.helpers.AzuSystemAsk.Kind.SAF_SDK30,
-    org.fossify.commons.helpers.AzuSystemAsk.Kind.CREATE_DOCUMENT,
-)
-
 /** 說明框按取消、系統畫面跳不出來：這次授權就算沒拿到（排隊中的下一個才輪得到） */
-internal fun BaseSimpleActivity.azuPickerFailed() {
-    org.fossify.commons.helpers.AzuSystemAsk.answer(this, AZU_PICKER_KINDS, org.fossify.commons.helpers.AzuSystemAsk.Answer.NO)
+internal fun BaseSimpleActivity.azuPickerFailed(ask: org.fossify.commons.helpers.AzuSystemAsk.Ask) {
+    org.fossify.commons.helpers.AzuSystemAsk.finish(ask, org.fossify.commons.helpers.AzuSystemAsk.Answer.NO)
 }
 
 /**
  * 打開系統的資料夾選擇畫面（第一次失敗改成不限檔案類型再試一次）；都跳不出來就回報沒拿到授權。
- * 排隊中的這個要求已經結束了（畫面關掉…）就不打開。
+ * 排隊中的這個要求已經結束了（畫面關掉、等太久…）就不打開。
+ * azu27 第七輪（原則 2；Codex 第 19 項）：請求碼帶這個要求自己的編號；真的要打開之前再確認一次這個畫面還在前面
+ * （不在前面就讓位，回到前面時整個要求從頭再來，見 BaseSimpleActivity.azuMaySend）。
  */
-private fun BaseSimpleActivity.azuStartPicker(intent: Intent, requestCode: Int, path: String) {
-    if (!org.fossify.commons.helpers.AzuSystemAsk.sending(this, AZU_PICKER_KINDS)) return
+private fun BaseSimpleActivity.azuStartPicker(
+    ask: org.fossify.commons.helpers.AzuSystemAsk.Ask,
+    intent: Intent,
+    screen: org.fossify.commons.helpers.AzuAskCode.Screen,
+    path: String,
+) {
+    if (!azuMaySend(ask)) return
+    if (!org.fossify.commons.helpers.AzuSystemAsk.sending(ask)) return
+    val requestCode = org.fossify.commons.helpers.AzuAskCode.make(ask.id, screen)
     try {
         startActivityForResult(intent, requestCode)
         if (path.isNotEmpty()) checkedDocumentPath = path
@@ -187,46 +186,49 @@ private fun BaseSimpleActivity.azuStartPicker(intent: Intent, requestCode: Int, 
         if (path.isNotEmpty()) checkedDocumentPath = path
     } catch (e: ActivityNotFoundException) {
         toast(R.string.system_service_disabled, Toast.LENGTH_LONG)
-        azuPickerFailed()
+        azuPickerFailed(ask)
     } catch (e: Exception) {
         toast(R.string.unknown_error_occurred)
-        azuPickerFailed()
+        azuPickerFailed(ask)
     }
 }
 
 /** 輪到時（主執行緒）：Android 8～10 記憶卡的資料夾授權 */
-fun BaseSimpleActivity.azuShowSAFDialog(path: String) {
-    WritePermissionDialog(this, WritePermissionDialogMode.SdCard, onCancel = { azuPickerFailed() }) {
-        azuStartPicker(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply { putExtra(EXTRA_SHOW_ADVANCED, true) }, OPEN_DOCUMENT_TREE_SD, path)
+internal fun BaseSimpleActivity.azuShowSAFDialog(path: String, ask: org.fossify.commons.helpers.AzuSystemAsk.Ask) {
+    WritePermissionDialog(this, WritePermissionDialogMode.SdCard, onCancel = { azuPickerFailed(ask) }) {
+        azuStartPicker(
+            ask, Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply { putExtra(EXTRA_SHOW_ADVANCED, true) },
+            org.fossify.commons.helpers.AzuAskCode.Screen.SD, path
+        )
     }
 }
 
 /** 輪到時（主執行緒）：Android 11 以上的資料夾授權 */
 @SuppressLint("InlinedApi")
-fun BaseSimpleActivity.azuShowSAFDialogSdk30(path: String, showRationale: Boolean = true) {
+internal fun BaseSimpleActivity.azuShowSAFDialogSdk30(path: String, ask: org.fossify.commons.helpers.AzuSystemAsk.Ask, showRationale: Boolean = true) {
     if (showRationale) {
         val level = getFirstParentLevel(path)
-        WritePermissionDialog(this, WritePermissionDialogMode.OpenDocumentTreeSDK30(path.getFirstParentPath(this, level)), onCancel = { azuPickerFailed() }) {
-            openDocumentTreeSdk30(path)
+        WritePermissionDialog(this, WritePermissionDialogMode.OpenDocumentTreeSDK30(path.getFirstParentPath(this, level)), onCancel = { azuPickerFailed(ask) }) {
+            openDocumentTreeSdk30(path, ask)
         }
     } else {
-        openDocumentTreeSdk30(path)
+        openDocumentTreeSdk30(path, ask)
     }
 }
 
 @SuppressLint("NewApi")
-private fun BaseSimpleActivity.openDocumentTreeSdk30(path: String) {
+private fun BaseSimpleActivity.openDocumentTreeSdk30(path: String, ask: org.fossify.commons.helpers.AzuSystemAsk.Ask) {
     val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
         putExtra(EXTRA_SHOW_ADVANCED, true)
         putExtra(DocumentsContract.EXTRA_INITIAL_URI, createFirstParentTreeUriUsingRootTree(path))
     }
-    azuStartPicker(intent, OPEN_DOCUMENT_TREE_FOR_SDK_30, path)
+    azuStartPicker(ask, intent, org.fossify.commons.helpers.AzuAskCode.Screen.TREE_SDK30, path)
 }
 
 /** 輪到時（主執行緒）：Android 11 以上在儲存空間根目錄建資料夾，要先「建立文件」 */
 @SuppressLint("InlinedApi")
-fun BaseSimpleActivity.azuShowCreateDocumentDialogSdk30(path: String) {
-    WritePermissionDialog(this, WritePermissionDialogMode.CreateDocumentSDK30, onCancel = { azuPickerFailed() }) {
+internal fun BaseSimpleActivity.azuShowCreateDocumentDialogSdk30(path: String, ask: org.fossify.commons.helpers.AzuSystemAsk.Ask) {
+    WritePermissionDialog(this, WritePermissionDialogMode.CreateDocumentSDK30, onCancel = { azuPickerFailed(ask) }) {
         val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
             type = DocumentsContract.Document.MIME_TYPE_DIR
             putExtra(EXTRA_SHOW_ADVANCED, true)
@@ -234,7 +236,7 @@ fun BaseSimpleActivity.azuShowCreateDocumentDialogSdk30(path: String) {
             putExtra(DocumentsContract.EXTRA_INITIAL_URI, buildDocumentUriSdk30(path.getParentPath()))
             putExtra(Intent.EXTRA_TITLE, path.getFilenameFromPath())
         }
-        azuStartPicker(intent, CREATE_DOCUMENT_SDK_30, path)
+        azuStartPicker(ask, intent, org.fossify.commons.helpers.AzuAskCode.Screen.CREATE_SDK30, path)
     }
 }
 
@@ -325,9 +327,9 @@ fun BaseSimpleActivity.startIntentForUriAction(
 }
 
 /** 輪到時（主執行緒）：Android 8～10 隨身碟（OTG）的資料夾授權 */
-fun BaseSimpleActivity.azuShowOTGPermissionDialog(path: String) {
-    WritePermissionDialog(this, WritePermissionDialogMode.Otg, onCancel = { azuPickerFailed() }) {
-        azuStartPicker(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), OPEN_DOCUMENT_TREE_OTG, path)
+internal fun BaseSimpleActivity.azuShowOTGPermissionDialog(path: String, ask: org.fossify.commons.helpers.AzuSystemAsk.Ask) {
+    WritePermissionDialog(this, WritePermissionDialogMode.Otg, onCancel = { azuPickerFailed(ask) }) {
+        azuStartPicker(ask, Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), org.fossify.commons.helpers.AzuAskCode.Screen.OTG, path)
     }
 }
 
@@ -789,9 +791,9 @@ fun BaseSimpleActivity.deleteFilesBg(
 
             val recycleBinPath = firstFile.isRecycleBinPath(this)
             if (canManageMedia() && !recycleBinPath && !firstFilePath.doesThisOrParentHaveNoMedia(HashMap(), null)) {
-                azuDeleteSDK30Paths(files, watch) { answer ->
+                azuDeleteSDK30Paths(files, watch) { answer, allSent ->
                     runOnUiThread {
-                        callback?.invoke(answer == org.fossify.commons.helpers.AzuSystemAsk.Answer.YES)
+                        callback?.invoke(answer == org.fossify.commons.helpers.AzuSystemAsk.Answer.YES && allSent)
                     }
                 }
             } else {
@@ -804,33 +806,46 @@ fun BaseSimpleActivity.deleteFilesBg(
 /**
  * azu27 第六輪（原則 2、3）：用系統刪除確認刪這幾張。有 [watch] 時，輪到這個要求、送出前一刻才逐張核對、查網址
  * （只用媒體庫裡路徑完全對得上的那一筆），結果收不到（UNKNOWN）的那幾張記進 [org.fossify.commons.helpers.AzuDeleteWatch.unknown]。
+ * azu27 第七輪（原則 1、2；Claude 小問題 7）：
+ * - 核對過的那幾張先交給 [watch]（帶這個系統請求的編號，讓呼叫端照編號記下來），它說可以的才送；
+ * - 結果回來時告訴 [watch] 這個請求是不是確定結束了；
+ * - [callback] 的第二個值：是不是每一張都送出了。有跳過的（媒體庫查不到、核對不過、記不下來）就不能算全部成功。
  */
 private fun BaseSimpleActivity.azuDeleteSDK30Paths(
     files: List<FileDirItem>,
     watch: org.fossify.commons.helpers.AzuDeleteWatch?,
-    callback: (org.fossify.commons.helpers.AzuSystemAsk.Answer) -> Unit,
+    callback: (answer: org.fossify.commons.helpers.AzuSystemAsk.Answer, allSent: Boolean) -> Unit,
 ) {
     if (watch == null) {
         deleteSDK30Uris(getFileUrisFromFileDirItems(files)) { success ->
-            callback(if (success) org.fossify.commons.helpers.AzuSystemAsk.Answer.YES else org.fossify.commons.helpers.AzuSystemAsk.Answer.NO)
+            callback(if (success) org.fossify.commons.helpers.AzuSystemAsk.Answer.YES else org.fossify.commons.helpers.AzuSystemAsk.Answer.NO, true)
         }
         return
     }
     val sent = java.util.Collections.synchronizedList(ArrayList<String>())
-    azuDeleteSDK30Uris(emptyList(), beforeSend = {
-        val ids = queryMediaStoreIds(this, files.map { it.path })
-        val uris = ArrayList<android.net.Uri>()
+    azuDeleteSDK30Request(beforeSend = { requestId ->
+        // 輪到（或讓位後重新輪到）才做：每一次都從頭查、從頭核對，不用上一次的結果
         sent.clear()
-        files.forEach { f ->
-            val id = ids[f.path] ?: return@forEach
-            if (!watch.passes(f.path)) return@forEach
-            uris.add(android.content.ContentUris.withAppendedId(getFileUri(f.path), id))
-            sent.add(f.path)
+        val ids = queryMediaStoreIds(this, files.map { it.path })
+        val checked = files.map { it.path }.filter {
+            // 核對可能要算很久的雜湊：每一張都回報一次「還在做事」，不被當成卡住，排在後面的也先不算逾時
+            org.fossify.commons.helpers.AzuSystemAsk.beat()
+            ids[it] != null && watch.passes(it)
+        }
+        val allowed = watch.requesting(requestId, checked)
+        val uris = ArrayList<android.net.Uri>()
+        allowed.forEach { path ->
+            val id = ids[path] ?: return@forEach
+            uris.add(android.content.ContentUris.withAppendedId(getFileUri(path), id))
+            sent.add(path)
         }
         uris
-    }) { answer ->
-        if (answer == org.fossify.commons.helpers.AzuSystemAsk.Answer.UNKNOWN) watch.markUnknown(ArrayList(sent))
-        callback(answer)
+    }) { answer, requestId, wasSent ->
+        val unknown = answer == org.fossify.commons.helpers.AzuSystemAsk.Answer.UNKNOWN
+        if (unknown) watch.markUnknown(ArrayList(sent))
+        // 系統回了允許或取消、或根本沒送出去：這個系統請求確定結束了。送出去卻收不到結果的不算結束
+        if (requestId != 0) watch.requestDone(requestId, !unknown || !wasSent)
+        callback(answer, sent.size == files.size)
     }
 }
 
@@ -849,9 +864,9 @@ private fun BaseSimpleActivity.deleteFilesCasual(
     val done = org.fossify.commons.helpers.AzuBatchDone(files) { failed ->
         val retry = if (watch == null) failed else failed.filter { it.path !in watch.skipped && it.path !in watch.unknown }
         if (isRPlus() && retry.isNotEmpty()) {
-            azuDeleteSDK30Paths(retry, watch) { answer ->
+            azuDeleteSDK30Paths(retry, watch) { answer, allSent ->
                 runOnUiThread {
-                    callback?.invoke(answer == org.fossify.commons.helpers.AzuSystemAsk.Answer.YES && retry.size == failed.size)
+                    callback?.invoke(answer == org.fossify.commons.helpers.AzuSystemAsk.Answer.YES && allSent && retry.size == failed.size)
                 }
             }
         } else {
@@ -965,9 +980,9 @@ private fun BaseSimpleActivity.deleteSdk30(
     callback: ((wasSuccess: Boolean) -> Unit)?,
     watch: org.fossify.commons.helpers.AzuDeleteWatch? = null,
 ) {
-    azuDeleteSDK30Paths(arrayListOf(fileDirItem), watch) { answer ->
+    azuDeleteSDK30Paths(arrayListOf(fileDirItem), watch) { answer, allSent ->
         runOnUiThread {
-            callback?.invoke(answer == org.fossify.commons.helpers.AzuSystemAsk.Answer.YES)
+            callback?.invoke(answer == org.fossify.commons.helpers.AzuSystemAsk.Answer.YES && allSent)
         }
     }
 }
