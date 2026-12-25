@@ -35,7 +35,8 @@ class AzuRefreshRunTest {
         // setupAdapter 到了畫面執行緒還要再檢查一次（排隊時可能已經有新的一輪）
         val setup = main.substringAfter("private fun setupAdapter(").substringBefore("val currAdapter")
         assertTrue(setup.contains("if (run != null && run != mDirsRun.get()) return"))
-        assertTrue(setup.contains("setupAdapter(copy, textToSearch, forceRecreate, run)"))
+        // azu27 審查（Codex 第 20 項）：搜尋文字改成到了畫面執行緒才讀（見 AzuListLookupTest），換執行緒時帶的是呼叫的地方給的
+        assertTrue(setup.contains("setupAdapter(copy, searchText, forceRecreate, run)"))
         val invalid = main.substringAfter("private fun checkInvalidDirectories(dirs: ArrayList<Directory>, run: Int) {").substringBefore("\n    private fun ")
         assertTrue(invalid.indexOf("if (run != mDirsRun.get()) return") in 0 until invalid.indexOf("setupAdapter(dirs, run = run)"))
     }

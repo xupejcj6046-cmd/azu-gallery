@@ -223,6 +223,20 @@ object AzuBookCovers {
     /** 這本壓縮檔在快取裡的名字（原檔換過就不一樣） */
     fun stampOf(archive: File) = stampFor(archive)
 
+    /**
+     * azu27 審查（Codex 第 23 項）：真的拿來顯示時才更新「最近用過」（檔案修改時間），掃描整支手機的書不更新（不然每次都寫幾千個檔）。
+     * 這次開 App 已經更新過的不再寫（還沒掃過漫畫檔時，「這次開 App 之後用過的」要留著，見 [keepWhenUnknown]）
+     */
+    fun shouldTouch(lastUsed: Long, now: Long, sessionStart: Long): Boolean = lastUsed < sessionStart || lastUsed > now
+
+    private fun touch(file: File) {
+        try {
+            val now = System.currentTimeMillis()
+            if (shouldTouch(file.lastModified(), now, sessionStart)) file.setLastModified(now)
+        } catch (ignored: Exception) {
+        }
+    }
+
     /** 只看快取裡有沒有（不讀壓縮檔）；還沒做過回傳 null */
     fun cachedForArchive(context: Context, archive: File): Auto? = cachedForStamp(context, stampFor(archive))
 
@@ -246,7 +260,7 @@ object AzuBookCovers {
      */
     fun autoForArchive(context: Context, archive: File, trimAfter: Boolean = true): Auto {
         cachedForArchive(context, archive)?.let { cached ->
-            if (cached is Auto.Ready) cached.file.setLastModified(System.currentTimeMillis())
+            if (cached is Auto.Ready) touch(cached.file)
             return cached
         }
         val dir = cacheDir(context)
@@ -309,12 +323,12 @@ object AzuBookCovers {
                 customCover(context, target)?.let { return it }
                 val file = File(target)
                 if (!file.isFile) return null
-                val auto = if (generate) autoForArchive(context, file) else cachedForArchive(context, file)
+                val auto = if (generate) autoForArchive(context, file) else cachedForArchive(context, file)?.also { if (it is Auto.Ready) touch(it.file) }
                 return (auto as? Auto.Ready)?.file
             }
             else -> {
                 customCover(context, target)?.let { return it }
-                return File(cacheDir(context), cacheName(target, 0, 0) + ".jpg").takeIf { it.isFile }
+                return File(cacheDir(context), cacheName(target, 0, 0) + ".jpg").takeIf { it.isFile }?.also { touch(it) }
             }
         }
     }

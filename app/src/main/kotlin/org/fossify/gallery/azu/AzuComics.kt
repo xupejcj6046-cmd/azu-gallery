@@ -138,7 +138,8 @@ object AzuComics {
                         onChanged()
                     }
                 }
-                if (pending.isNotEmpty()) AzuBookCovers.trimNow(app)
+                // azu27 審查（Codex 第 22 項）：掃過整支手機之後一律清一次（原本沒有新封面要做就不清，刪掉的漫畫的封面一直留著）
+                AzuBookCovers.trimNow(app)
                 if (made > notified) onChanged()
             } catch (ignored: Exception) {
             } finally {

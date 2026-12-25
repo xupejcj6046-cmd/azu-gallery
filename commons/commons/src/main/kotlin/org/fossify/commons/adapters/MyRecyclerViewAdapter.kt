@@ -29,6 +29,12 @@ abstract class MyRecyclerViewAdapter(val activity: BaseSimpleActivity, val recyc
     /** Azu 相簿：用完整路徑發的選取編號（不會撞號，見 AzuPathKeys）；用路徑當選取依據的清單改用它，不要用 hashCode */
     private val azuPathKeys = org.fossify.commons.helpers.AzuPathKeys()
     protected fun pathKey(path: String): Int = azuPathKeys.keyOf(path)
+
+    /** azu27 審查（Claude 第 4 項）：選取編號是哪個路徑（不發新號）；找位置用 AzuPositionIndex */
+    protected fun pathOfKey(key: Int): String? = azuPathKeys.pathOf(key)
+
+    /** azu27 審查（Codex 第 24 項）：清單換過之後呼叫，收回不在清單裡、也沒被選著的編號 */
+    protected fun retainPathKeys(current: Collection<String>) = azuPathKeys.retain(current, selectedKeys)
     protected var positionOffset = 0
     protected var actMode: ActionMode? = null
 

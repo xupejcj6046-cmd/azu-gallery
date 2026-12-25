@@ -1279,9 +1279,14 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
         }
 
         // cached folders have been loaded, recheck folders one by one starting with the first displayed
-        mLastMediaFetcher?.shouldStop = true
         val fetcher = MediaFetcher(applicationContext)
-        mLastMediaFetcher = fetcher
+        // azu27 審查（Codex 第 19 項）：「確認自己還是最新的一輪、停掉上一個、登記自己」要一次做完。
+        // 原本舊的一輪排序比較慢、晚到這裡時，會把新一輪已經登記的 fetcher 叫停，自己又因為編號過期退出，兩輪都沒做完
+        synchronized(mDirsRun) {
+            if (run != mDirsRun.get()) return
+            mLastMediaFetcher?.shouldStop = true
+            mLastMediaFetcher = fetcher
+        }
         // 被新的一輪取代了：讀到一半的結果（getFilesFrom 被叫停時只回傳前面一段，甚至是空的）不能拿去更新畫面或刪資料庫
         fun superseded() = run != mDirsRun.get() || fetcher.shouldStop
         val getImages = mIsPickImageIntent || mIsGetImageContentIntent
@@ -1654,7 +1659,7 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
 
     private fun setupAdapter(
         dirs: ArrayList<Directory>,
-        textToSearch: String = binding.mainMenu.getCurrentQuery(),
+        searchText: String? = null,
         forceRecreate: Boolean = false,
         run: Int? = null,
     ) {
@@ -1664,9 +1669,12 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
         if (run != null && run != mDirsRun.get()) return
         if (Looper.myLooper() != Looper.getMainLooper()) {
             val copy = dirs.clone() as ArrayList<Directory>
-            runOnUiThread { if (!isDestroyed) setupAdapter(copy, textToSearch, forceRecreate, run) }
+            runOnUiThread { if (!isDestroyed) setupAdapter(copy, searchText, forceRecreate, run) }
             return
         }
+        // azu27 審查（Codex 第 20 項）：搜尋文字在畫面執行緒、真的要換清單時才讀。原本是預設參數，背景執行緒呼叫時就先讀好，
+        // 晚到的更新帶著舊的字（例如空的），把使用者剛打字搜尋的結果換回全部資料夾
+        val textToSearch = searchText ?: binding.mainMenu.getCurrentQuery()
         val currAdapter = binding.directoriesGrid.adapter
         // Azu 相簿：搜尋資料夾要用最新的完整清單。以前只在第一次建清單時記，
         // 之後掃到的新資料夾（例如後來才放進去的 Trip）搜尋都找不到。呼叫這裡的都是傳完整清單。

@@ -339,9 +339,14 @@ class DirectoryAdapter(
 
     override fun getItemSelectionKey(position: Int) = azuDirAt(position)?.path?.let { pathKey(it) }
 
+    // azu27 審查（Claude 第 4 項）：選取編號 → 位置用對照表查（原本每查一次都把整個清單重算編號）
+    private val azuDirPositions = org.fossify.commons.helpers.AzuPositionIndex<Directory> { it.path }
+    private val azuRowPositions = org.fossify.commons.helpers.AzuPositionIndex<Any> { (it as? Directory)?.path }
+
     override fun getItemKeyPosition(key: Int): Int {
-        val rows = azuRows ?: return dirs.indexOfFirst { pathKey(it.path) == key }
-        return rows.indexOfFirst { it is Directory && pathKey(it.path) == key }
+        val path = pathOfKey(key) ?: return -1
+        val rows = azuRows ?: return azuDirPositions.positionOf(dirs, path)
+        return azuRowPositions.positionOf(rows, path)
     }
 
     override fun onActionModeCreated() {}
@@ -945,7 +950,7 @@ class DirectoryAdapter(
 
     private fun getFirstSelectedItemPath() = getFirstSelectedItem()?.path
 
-    private fun getItemWithKey(key: Int): Directory? = dirs.firstOrNull { pathKey(it.path) == key }
+    private fun getItemWithKey(key: Int): Directory? = pathOfKey(key)?.let { dirs.getOrNull(azuDirPositions.positionOf(dirs, it)) }
 
     private fun fillLockedFolders() {
         lockedFolderPaths.clear()
@@ -966,6 +971,8 @@ class DirectoryAdapter(
             currentDirectoriesHash = directories.hashCode()
             azuThumbKeysGen = keysGen
             dirs = directories
+            // azu27 審查（Codex 第 24 項）：不在清單裡、也沒被選著的選取編號收回
+            retainPathKeys(directories.mapTo(HashSet()) { it.path })
             fillLockedFolders()
             pinnedFolders = config.pinnedFolders
             azuRebuildRows()

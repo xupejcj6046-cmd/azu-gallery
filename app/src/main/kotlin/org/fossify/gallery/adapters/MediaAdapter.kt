@@ -274,7 +274,10 @@ class MediaAdapter(
 
     override fun getItemSelectionKey(position: Int) = (media.getOrNull(position) as? Medium)?.path?.let { pathKey(it) }
 
-    override fun getItemKeyPosition(key: Int) = media.indexOfFirst { (it as? Medium)?.path?.let { p -> pathKey(p) } == key }
+    // azu27 審查（Claude 第 4 項）：選取編號 → 位置用對照表查（原本每查一次都把整個清單重算編號，全選幾千張是 n × n）
+    private val azuPositions = org.fossify.commons.helpers.AzuPositionIndex<ThumbnailItem> { (it as? Medium)?.path }
+
+    override fun getItemKeyPosition(key: Int) = pathOfKey(key)?.let { azuPositions.positionOf(media, it) } ?: -1
 
     override fun onActionModeCreated() {}
 
@@ -673,7 +676,7 @@ class MediaAdapter(
 
     private fun getFirstSelectedItemPath() = getItemWithKey(selectedKeys.first())?.path
 
-    private fun getItemWithKey(key: Int): Medium? = media.firstOrNull { (it as? Medium)?.path?.let { p -> pathKey(p) } == key } as? Medium
+    private fun getItemWithKey(key: Int): Medium? = media.getOrNull(getItemKeyPosition(key)) as? Medium
 
     /** Azu 相簿：隨機排序從看圖頁回來不會重新讀清單（怕順序被洗掉），照片內容換過（縮圖鍵換了）就原地重畫 */
     fun azuRedrawIfKeysChanged() {
@@ -696,6 +699,8 @@ class MediaAdapter(
             currentMediaHash = thumbnailItems.hashCode()
             azuThumbKeysGen = keysGen
             media = thumbnailItems
+            // azu27 審查（Codex 第 24 項）：不在清單裡、也沒被選著的選取編號收回
+            retainPathKeys(thumbnailItems.mapNotNullTo(HashSet()) { (it as? Medium)?.path })
             notifyDataSetChanged()
             finishActMode()
         }

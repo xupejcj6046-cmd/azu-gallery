@@ -139,4 +139,26 @@ class AzuInternalPassTest {
         assertEquals("/storage/emulated/0/Pictures/鎖測試", AzuLockedPath.lockedFolderFor("/sdcard/Pictures/鎖測試/a.jpg", locked))
         assertEquals("/storage/emulated/0/Pictures", AzuLockedPath.lockedFolderFor("/sdcard/Pictures/b.jpg", locked))
     }
+
+    @Test
+    fun containsSamePath_sameAsCheckingOneByOne() {
+        // azu27 審查（Claude 第 3 項）
+        val list = listOf("/storage/emulated/0/DCIM/a.jpg", "/sdcard/DCIM/B.jpg", "relative/c.jpg", "", null)
+        val targets = listOf(
+            "/storage/emulated/0/DCIM/a.jpg", "/sdcard/DCIM/a.jpg", "/proc/self/root/sdcard/DCIM/a.jpg",
+            "/storage/emulated/0/dcim/b.JPG", "relative/c.jpg", "/x.jpg", "", null,
+        )
+        targets.forEach { t -> assertEquals(t.toString(), list.any { AzuInternalPass.samePath(it, t) }, AzuInternalPass.containsSamePath(list, t)) }
+        assertFalse(AzuInternalPass.containsSamePath(emptyList(), "/a.jpg"))
+    }
+
+    @Test
+    fun containsSamePath_largeListIsFast() {
+        val list = (1..20_000).map { "/storage/emulated/0/DCIM/Camera/IMG_$it.jpg" }
+        val t = System.nanoTime()
+        repeat(20) { assertTrue(AzuInternalPass.containsSamePath(list, "/storage/emulated/0/DCIM/Camera/IMG_20000.jpg")) }
+        val ms = (System.nanoTime() - t) / 1_000_000
+        println("2 萬張找同一個檔 20 次：$ms ms")
+        assertTrue("太慢：$ms ms", ms < 1_000)
+    }
 }

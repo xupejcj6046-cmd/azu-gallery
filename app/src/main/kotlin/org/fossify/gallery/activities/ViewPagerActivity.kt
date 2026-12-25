@@ -639,7 +639,8 @@ class ViewPagerActivity : BaseViewerActivity(), ViewPager.OnPageChangeListener, 
         }
 
         // 阿梓相簿（Codex 審查 12/25 第 2 項）：留下的清單裡沒有要看的這張，就不是這個資料夾的清單，不用（不然會先顯示第 0 張）
-        if (mMediaFiles.isNotEmpty() && mMediaFiles.none { org.fossify.commons.helpers.AzuInternalPass.samePath(it.path, mPath) }) {
+        // azu27 審查（Claude 第 3 項）：先用字串直接比，比不到才正規化（原本每一張都跑正規化，上萬張在主執行緒會卡）
+        if (mMediaFiles.isNotEmpty() && !org.fossify.commons.helpers.AzuInternalPass.containsSamePath(mMediaFiles.map { it.path }, mPath)) {
             mMediaFiles.clear()
         }
 

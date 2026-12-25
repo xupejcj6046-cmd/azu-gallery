@@ -64,6 +64,19 @@ object AzuInternalPass {
         return key.isNotEmpty() && key == AzuPathKey.of(b)
     }
 
+    /**
+     * azu27 審查（Claude 第 3 項）：[paths] 裡有沒有跟 [target] 同一個檔的（結果跟一張一張 [samePath] 一樣）。
+     * 先用字串直接比（清單和要看的這張通常來自同一個地方，幾乎都是這種）；比不到才算正規化的鍵，要看的這張只算一次。
+     * 原本每一張都算兩次 [AzuPathKey.of]（十幾個正規式），上萬張在主執行緒會卡
+     */
+    fun containsSamePath(paths: Iterable<String?>, target: String?): Boolean {
+        if (target.isNullOrEmpty()) return false
+        val key = AzuPathKey.of(target)
+        if (key.isEmpty()) return false
+        if (paths.any { it == target }) return true
+        return paths.any { !it.isNullOrEmpty() && AzuPathKey.of(it) == key }
+    }
+
     /** 只給測試用 */
     @Synchronized
     internal fun clearForTest() {
