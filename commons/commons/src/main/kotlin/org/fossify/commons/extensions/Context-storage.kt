@@ -411,6 +411,13 @@ fun Context.deleteFromMediaStore(path: String, callback: ((needsRescan: Boolean)
 
     ensureBackgroundThread {
         try {
+            // azu27 第六輪（Codex 第 6 項）：這個路徑上現在又有檔案了（還原了同名照片、別的 App 建了同名檔）就不刪那筆：
+            // Android 11 以上刪媒體庫的紀錄會連那個路徑上的檔案一起刪（刪到的是那張新照片）。改成重新掃描，讓紀錄對上現在的檔案
+            if (getDoesFilePathExist(path)) {
+                rescanPaths(arrayListOf(path))
+                callback?.invoke(false)
+                return@ensureBackgroundThread
+            }
             val where = "${MediaColumns.DATA} = ?"
             val args = arrayOf(path)
             val needsRescan = contentResolver.delete(getFileUri(path), where, args) != 1
@@ -444,10 +451,12 @@ fun Context.rescanAndDeletePath(path: String, callback: () -> Unit) {
         if (done.compareAndSet(false, true)) callback()
     }, SCAN_FILE_MAX_DURATION)
 
-    MediaScannerConnection.scanFile(applicationContext, arrayOf(path), null) { path, uri ->
+    MediaScannerConnection.scanFile(applicationContext, arrayOf(path), null) { scannedPath, uri ->
         scanFileHandler.removeCallbacksAndMessages(null)
         try {
-            if (uri != null) applicationContext.contentResolver.delete(uri, null, null)
+            // azu27 第六輪（Codex 第 6 項）：掃描可能很晚才回來，這時同一路徑可能已經有一張新照片（還原、別的 App 建的）：
+            // 回來的網址就是那張新照片的，刪了會連檔案一起刪。路徑上現在有檔案就不刪（掃描已經讓紀錄對上它了）
+            if (uri != null && !getDoesFilePathExist(scannedPath ?: path)) applicationContext.contentResolver.delete(uri, null, null)
         } catch (e: Exception) {
         }
         if (done.compareAndSet(false, true)) callback()

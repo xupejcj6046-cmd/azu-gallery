@@ -42,6 +42,14 @@
     <!-- azu27 第五輪（Claude 第 11 項）：複製／搬移沒做成的合成一句提示；%2$s 是第一個的原因 -->
     <string name="azu_copy_some_failed">%1$d item(s) could not be copied, the originals are untouched (%2$s)</string>
     <string name="azu_move_some_failed">%1$d item(s) could not be moved, the originals are untouched (%2$s)</string>
+    <string name="azu_copy_partial_left">%1$d incomplete copied file(s) could not be removed from the destination folder (%2$s). You can delete them</string>
+    <string name="azu_copy_cant_read_source">can\'t read the original</string>
+    <string name="azu_copy_cant_create_target">can\'t create the file in the destination folder</string>
+    <string name="azu_copy_read_stopped">reading the original stopped halfway</string>
+    <string name="azu_copy_source_size_changed">the original changed size while copying</string>
+    <string name="azu_copy_cant_read_back">can\'t read back the copy to check it</string>
+    <string name="azu_copy_target_size_wrong">the copy has the wrong size</string>
+    <string name="azu_copy_target_mismatch">the copy doesn\'t match the original</string>
     <string name="azu_copy_target_exists">a file with the same name is already there, it was not overwritten</string>
     <string name="azu_copy_target_missing">the copied file could not be found</string>
     <string name="azu_move_source_changed">the original changed while it was being moved</string>

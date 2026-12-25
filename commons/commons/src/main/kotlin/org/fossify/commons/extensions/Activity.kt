@@ -139,154 +139,131 @@ fun Activity.isAppInstalledOnSDCard(): Boolean = try {
     false
 }
 
-fun BaseSimpleActivity.isShowingSAFDialog(path: String): Boolean {
-    return if ((!isRPlus() && isPathOnSD(path) && !isSDCardSetAsDefaultStorage() && (baseConfig.sdTreeUri.isEmpty() || !hasProperStoredTreeUri(false)))) {
-        runOnUiThread {
-            if (!isDestroyed && !isFinishing) {
-                WritePermissionDialog(this, WritePermissionDialogMode.SdCard) {
-                    Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
-                        putExtra(EXTRA_SHOW_ADVANCED, true)
-                        try {
-                            startActivityForResult(this, OPEN_DOCUMENT_TREE_SD)
-                            checkedDocumentPath = path
-                            return@apply
-                        } catch (e: Exception) {
-                            type = "*/*"
-                        }
+/**
+ * azu27 第六輪（原則 1）：要不要問授權（只判斷，不顯示）和「輪到這個要求時顯示」分開：
+ * 授權框、系統確認框一律排隊（見 AzuSystemAsk），輪到時再判斷一次（排在前面的同一個授權可能已經拿到了）。
+ * 顯示的那一半一定讓要求結束：說明框按取消、系統畫面跳不出來都回報 NO，排在後面的才輪得到。
+ */
+fun BaseSimpleActivity.azuNeedsSAFDialog(path: String): Boolean =
+    !isRPlus() && isPathOnSD(path) && !isSDCardSetAsDefaultStorage() && (baseConfig.sdTreeUri.isEmpty() || !hasProperStoredTreeUri(false))
 
-                        try {
-                            startActivityForResult(this, OPEN_DOCUMENT_TREE_SD)
-                            checkedDocumentPath = path
-                        } catch (e: ActivityNotFoundException) {
-                            toast(R.string.system_service_disabled, Toast.LENGTH_LONG)
-                        } catch (e: Exception) {
-                            toast(R.string.unknown_error_occurred)
-                        }
-                    }
-                }
-            }
-        }
-        true
-    } else {
-        false
+fun BaseSimpleActivity.azuNeedsOTGDialog(path: String): Boolean =
+    !isRPlus() && isPathOnOTG(path) && (baseConfig.OTGTreeUri.isEmpty() || !hasProperStoredTreeUri(true))
+
+fun BaseSimpleActivity.azuNeedsSAFDialogSdk30(path: String): Boolean =
+    isAccessibleWithSAFSdk30(path) && !hasProperStoredFirstParentUri(path)
+
+fun BaseSimpleActivity.azuNeedsCreateDocumentDialogSdk30(path: String): Boolean = !hasProperStoredDocumentUriSdk30(path)
+
+fun BaseSimpleActivity.azuNeedsAndroidSAFDialog(path: String): Boolean =
+    isRestrictedSAFOnlyRoot(path) && (getAndroidTreeUri(path).isEmpty() || !hasProperStoredAndroidTreeUri(path))
+
+private val AZU_PICKER_KINDS = setOf(
+    org.fossify.commons.helpers.AzuSystemAsk.Kind.SAF,
+    org.fossify.commons.helpers.AzuSystemAsk.Kind.SAF_SDK30,
+    org.fossify.commons.helpers.AzuSystemAsk.Kind.CREATE_DOCUMENT,
+)
+
+/** 說明框按取消、系統畫面跳不出來：這次授權就算沒拿到（排隊中的下一個才輪得到） */
+internal fun BaseSimpleActivity.azuPickerFailed() {
+    org.fossify.commons.helpers.AzuSystemAsk.answer(this, AZU_PICKER_KINDS, org.fossify.commons.helpers.AzuSystemAsk.Answer.NO)
+}
+
+/**
+ * 打開系統的資料夾選擇畫面（第一次失敗改成不限檔案類型再試一次）；都跳不出來就回報沒拿到授權。
+ * 排隊中的這個要求已經結束了（畫面關掉…）就不打開。
+ */
+private fun BaseSimpleActivity.azuStartPicker(intent: Intent, requestCode: Int, path: String) {
+    if (!org.fossify.commons.helpers.AzuSystemAsk.sending(this, AZU_PICKER_KINDS)) return
+    try {
+        startActivityForResult(intent, requestCode)
+        if (path.isNotEmpty()) checkedDocumentPath = path
+        return
+    } catch (e: Exception) {
+        intent.type = "*/*"
+    }
+    try {
+        startActivityForResult(intent, requestCode)
+        if (path.isNotEmpty()) checkedDocumentPath = path
+    } catch (e: ActivityNotFoundException) {
+        toast(R.string.system_service_disabled, Toast.LENGTH_LONG)
+        azuPickerFailed()
+    } catch (e: Exception) {
+        toast(R.string.unknown_error_occurred)
+        azuPickerFailed()
     }
 }
 
+/** 輪到時（主執行緒）：Android 8～10 記憶卡的資料夾授權 */
+fun BaseSimpleActivity.azuShowSAFDialog(path: String) {
+    WritePermissionDialog(this, WritePermissionDialogMode.SdCard, onCancel = { azuPickerFailed() }) {
+        azuStartPicker(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply { putExtra(EXTRA_SHOW_ADVANCED, true) }, OPEN_DOCUMENT_TREE_SD, path)
+    }
+}
+
+/** 輪到時（主執行緒）：Android 11 以上的資料夾授權 */
 @SuppressLint("InlinedApi")
-fun BaseSimpleActivity.isShowingSAFDialogSdk30(path: String, showRationale: Boolean = true): Boolean {
-    return if (isAccessibleWithSAFSdk30(path) && !hasProperStoredFirstParentUri(path)) {
-        runOnUiThread {
-            if (!isDestroyed && !isFinishing) {
-                if (showRationale) {
-                    val level = getFirstParentLevel(path)
-                    WritePermissionDialog(this, WritePermissionDialogMode.OpenDocumentTreeSDK30(path.getFirstParentPath(this, level))) {
-                        openDocumentTreeSdk30(path)
-
-                    }
-                } else {
-                    openDocumentTreeSdk30(path)
-                }
-            }
+fun BaseSimpleActivity.azuShowSAFDialogSdk30(path: String, showRationale: Boolean = true) {
+    if (showRationale) {
+        val level = getFirstParentLevel(path)
+        WritePermissionDialog(this, WritePermissionDialogMode.OpenDocumentTreeSDK30(path.getFirstParentPath(this, level)), onCancel = { azuPickerFailed() }) {
+            openDocumentTreeSdk30(path)
         }
-        true
     } else {
-        false
+        openDocumentTreeSdk30(path)
     }
 }
 
-@RequiresApi(Build.VERSION_CODES.R)
+@SuppressLint("NewApi")
 private fun BaseSimpleActivity.openDocumentTreeSdk30(path: String) {
-    Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+    val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
         putExtra(EXTRA_SHOW_ADVANCED, true)
         putExtra(DocumentsContract.EXTRA_INITIAL_URI, createFirstParentTreeUriUsingRootTree(path))
-        try {
-            startActivityForResult(this, OPEN_DOCUMENT_TREE_FOR_SDK_30)
-            checkedDocumentPath = path
-            return@apply
-        } catch (e: Exception) {
-            type = "*/*"
-        }
-
-        try {
-            startActivityForResult(this, OPEN_DOCUMENT_TREE_FOR_SDK_30)
-            checkedDocumentPath = path
-        } catch (e: ActivityNotFoundException) {
-            toast(R.string.system_service_disabled, Toast.LENGTH_LONG)
-        } catch (e: Exception) {
-            toast(R.string.unknown_error_occurred)
-        }
     }
+    azuStartPicker(intent, OPEN_DOCUMENT_TREE_FOR_SDK_30, path)
 }
 
+/** 輪到時（主執行緒）：Android 11 以上在儲存空間根目錄建資料夾，要先「建立文件」 */
 @SuppressLint("InlinedApi")
-fun BaseSimpleActivity.isShowingSAFCreateDocumentDialogSdk30(path: String): Boolean {
-    return if (!hasProperStoredDocumentUriSdk30(path)) {
-        runOnUiThread {
-            if (!isDestroyed && !isFinishing) {
-                WritePermissionDialog(this, WritePermissionDialogMode.CreateDocumentSDK30) {
-                    Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
-                        type = DocumentsContract.Document.MIME_TYPE_DIR
-                        putExtra(EXTRA_SHOW_ADVANCED, true)
-                        addCategory(Intent.CATEGORY_OPENABLE)
-                        putExtra(DocumentsContract.EXTRA_INITIAL_URI, buildDocumentUriSdk30(path.getParentPath()))
-                        putExtra(Intent.EXTRA_TITLE, path.getFilenameFromPath())
-                        try {
-                            startActivityForResult(this, CREATE_DOCUMENT_SDK_30)
-                            checkedDocumentPath = path
-                            return@apply
-                        } catch (e: Exception) {
-                            type = "*/*"
-                        }
-
-                        try {
-                            startActivityForResult(this, CREATE_DOCUMENT_SDK_30)
-                            checkedDocumentPath = path
-                        } catch (e: ActivityNotFoundException) {
-                            toast(R.string.system_service_disabled, Toast.LENGTH_LONG)
-                        } catch (e: Exception) {
-                            toast(R.string.unknown_error_occurred)
-                        }
-                    }
-                }
-            }
+fun BaseSimpleActivity.azuShowCreateDocumentDialogSdk30(path: String) {
+    WritePermissionDialog(this, WritePermissionDialogMode.CreateDocumentSDK30, onCancel = { azuPickerFailed() }) {
+        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            type = DocumentsContract.Document.MIME_TYPE_DIR
+            putExtra(EXTRA_SHOW_ADVANCED, true)
+            addCategory(Intent.CATEGORY_OPENABLE)
+            putExtra(DocumentsContract.EXTRA_INITIAL_URI, buildDocumentUriSdk30(path.getParentPath()))
+            putExtra(Intent.EXTRA_TITLE, path.getFilenameFromPath())
         }
-        true
-    } else {
-        false
+        azuStartPicker(intent, CREATE_DOCUMENT_SDK_30, path)
     }
 }
 
-fun BaseSimpleActivity.isShowingAndroidSAFDialog(path: String, openInSystemAppAllowed: Boolean = false): Boolean {
-    return if (isRestrictedSAFOnlyRoot(path) && (getAndroidTreeUri(path).isEmpty() || !hasProperStoredAndroidTreeUri(path))) {
-        runOnUiThread {
-            if (!isDestroyed && !isFinishing) {
-                if (!openInSystemAppAllowed) {
-                    ConfirmationDialog(
-                        this,
-                        "",
-                        R.string.confirm_storage_access_restricted_text,
-                        positive = android.R.string.ok,
-                        negative = 0
-                    ) {}
-                } else {
-                    ConfirmationAdvancedDialog(
-                        this,
-                        "",
-                        R.string.confirm_storage_access_restricted_text,
-                        R.string.confirm_storage_access_restricted_text_open_system,
-                        R.string.cancel
-                    ) { success ->
-                        if (success) {
-                            val uri = createAndroidDataOrObbUri(path)
-                            launchSystemFileManager(uri)
-                        }
-                    }
-                }
+/**
+ * 輪到時（主執行緒）：Android/data、obb 這類 App 拿不到授權的位置，只能說明（可以順便打開系統的檔案管理）。
+ * 這個說明不會有系統結果回來，顯示完就算沒拿到授權（原本回呼一直等不到，現在會卡住後面排隊的要求）。
+ */
+fun BaseSimpleActivity.azuShowAndroidSAFDialog(path: String, openInSystemAppAllowed: Boolean = false) {
+    if (!openInSystemAppAllowed) {
+        ConfirmationDialog(
+            this,
+            "",
+            R.string.confirm_storage_access_restricted_text,
+            positive = android.R.string.ok,
+            negative = 0
+        ) {}
+    } else {
+        ConfirmationAdvancedDialog(
+            this,
+            "",
+            R.string.confirm_storage_access_restricted_text,
+            R.string.confirm_storage_access_restricted_text_open_system,
+            R.string.cancel
+        ) { success ->
+            if (success) {
+                val uri = createAndroidDataOrObbUri(path)
+                launchSystemFileManager(uri)
             }
         }
-        true
-    } else {
-        false
     }
 }
 
@@ -347,39 +324,10 @@ fun BaseSimpleActivity.startIntentForUriAction(
     }
 }
 
-fun BaseSimpleActivity.isShowingOTGDialog(path: String): Boolean {
-    return if (!isRPlus() && isPathOnOTG(path) && (baseConfig.OTGTreeUri.isEmpty() || !hasProperStoredTreeUri(true))) {
-        showOTGPermissionDialog(path)
-        true
-    } else {
-        false
-    }
-}
-
-fun BaseSimpleActivity.showOTGPermissionDialog(path: String) {
-    runOnUiThread {
-        if (!isDestroyed && !isFinishing) {
-            WritePermissionDialog(this, WritePermissionDialogMode.Otg) {
-                Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
-                    try {
-                        startActivityForResult(this, OPEN_DOCUMENT_TREE_OTG)
-                        checkedDocumentPath = path
-                        return@apply
-                    } catch (e: Exception) {
-                        type = "*/*"
-                    }
-
-                    try {
-                        startActivityForResult(this, OPEN_DOCUMENT_TREE_OTG)
-                        checkedDocumentPath = path
-                    } catch (e: ActivityNotFoundException) {
-                        toast(R.string.system_service_disabled, Toast.LENGTH_LONG)
-                    } catch (e: Exception) {
-                        toast(R.string.unknown_error_occurred)
-                    }
-                }
-            }
-        }
+/** 輪到時（主執行緒）：Android 8～10 隨身碟（OTG）的資料夾授權 */
+fun BaseSimpleActivity.azuShowOTGPermissionDialog(path: String) {
+    WritePermissionDialog(this, WritePermissionDialogMode.Otg, onCancel = { azuPickerFailed() }) {
+        azuStartPicker(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), OPEN_DOCUMENT_TREE_OTG, path)
     }
 }
 
@@ -792,16 +740,31 @@ fun BaseSimpleActivity.deleteFolderBg(fileDirItem: FileDirItem, deleteMediaOnly:
 }
 
 fun BaseSimpleActivity.deleteFile(file: FileDirItem, allowDeleteFolder: Boolean = false, callback: ((wasSuccess: Boolean) -> Unit)? = null) {
-    deleteFiles(arrayListOf(file), allowDeleteFolder, callback)
+    deleteFiles(arrayListOf(file), allowDeleteFolder, callback = callback)
 }
 
-fun BaseSimpleActivity.deleteFiles(files: List<FileDirItem>, allowDeleteFolder: Boolean = false, callback: ((wasSuccess: Boolean) -> Unit)? = null) {
+/**
+ * azu27 第六輪（原則 2、3）：[watch] 給要分清楚每一張狀況的呼叫端（丟回收桶）：刪之前最後一刻的核對、
+ * 「已經送系統確認但結果收不到」的那幾張（見 [org.fossify.commons.helpers.AzuDeleteWatch]）。
+ * [callback] 的 true 只代表每一張都確定刪掉了。
+ */
+fun BaseSimpleActivity.deleteFiles(
+    files: List<FileDirItem>,
+    allowDeleteFolder: Boolean = false,
+    watch: org.fossify.commons.helpers.AzuDeleteWatch? = null,
+    callback: ((wasSuccess: Boolean) -> Unit)? = null,
+) {
     ensureBackgroundThread {
-        deleteFilesBg(files, allowDeleteFolder, callback)
+        deleteFilesBg(files, allowDeleteFolder, watch, callback)
     }
 }
 
-fun BaseSimpleActivity.deleteFilesBg(files: List<FileDirItem>, allowDeleteFolder: Boolean = false, callback: ((wasSuccess: Boolean) -> Unit)? = null) {
+fun BaseSimpleActivity.deleteFilesBg(
+    files: List<FileDirItem>,
+    allowDeleteFolder: Boolean = false,
+    watch: org.fossify.commons.helpers.AzuDeleteWatch? = null,
+    callback: ((wasSuccess: Boolean) -> Unit)? = null,
+) {
     if (files.isEmpty()) {
         runOnUiThread {
             callback?.invoke(true)
@@ -826,17 +789,48 @@ fun BaseSimpleActivity.deleteFilesBg(files: List<FileDirItem>, allowDeleteFolder
 
             val recycleBinPath = firstFile.isRecycleBinPath(this)
             if (canManageMedia() && !recycleBinPath && !firstFilePath.doesThisOrParentHaveNoMedia(HashMap(), null)) {
-                val fileUris = getFileUrisFromFileDirItems(files)
-
-                deleteSDK30Uris(fileUris) { success ->
+                azuDeleteSDK30Paths(files, watch) { answer ->
                     runOnUiThread {
-                        callback?.invoke(success)
+                        callback?.invoke(answer == org.fossify.commons.helpers.AzuSystemAsk.Answer.YES)
                     }
                 }
             } else {
-                deleteFilesCasual(files, allowDeleteFolder, callback)
+                deleteFilesCasual(files, allowDeleteFolder, callback, watch)
             }
         }
+    }
+}
+
+/**
+ * azu27 第六輪（原則 2、3）：用系統刪除確認刪這幾張。有 [watch] 時，輪到這個要求、送出前一刻才逐張核對、查網址
+ * （只用媒體庫裡路徑完全對得上的那一筆），結果收不到（UNKNOWN）的那幾張記進 [org.fossify.commons.helpers.AzuDeleteWatch.unknown]。
+ */
+private fun BaseSimpleActivity.azuDeleteSDK30Paths(
+    files: List<FileDirItem>,
+    watch: org.fossify.commons.helpers.AzuDeleteWatch?,
+    callback: (org.fossify.commons.helpers.AzuSystemAsk.Answer) -> Unit,
+) {
+    if (watch == null) {
+        deleteSDK30Uris(getFileUrisFromFileDirItems(files)) { success ->
+            callback(if (success) org.fossify.commons.helpers.AzuSystemAsk.Answer.YES else org.fossify.commons.helpers.AzuSystemAsk.Answer.NO)
+        }
+        return
+    }
+    val sent = java.util.Collections.synchronizedList(ArrayList<String>())
+    azuDeleteSDK30Uris(emptyList(), beforeSend = {
+        val ids = queryMediaStoreIds(this, files.map { it.path })
+        val uris = ArrayList<android.net.Uri>()
+        sent.clear()
+        files.forEach { f ->
+            val id = ids[f.path] ?: return@forEach
+            if (!watch.passes(f.path)) return@forEach
+            uris.add(android.content.ContentUris.withAppendedId(getFileUri(f.path), id))
+            sent.add(f.path)
+        }
+        uris
+    }) { answer ->
+        if (answer == org.fossify.commons.helpers.AzuSystemAsk.Answer.UNKNOWN) watch.markUnknown(ArrayList(sent))
+        callback(answer)
     }
 }
 
@@ -844,18 +838,20 @@ fun BaseSimpleActivity.deleteFilesBg(files: List<FileDirItem>, allowDeleteFolder
  * azu27 第五輪（Codex 第 18 項）：每一張的結果只算一次（同一張回呼兩次不重算），全部回來了才結算；
  * 原本看「最後一張」回來就結算（前面的可能還沒回來），而且只要有一張刪掉就回報成功。
  * 現在回報 true 只代表每一張都刪掉了；呼叫的地方要知道哪幾張刪掉了，請逐張看檔案還在不在。
+ * azu27 第六輪：核對不過（[watch] 的 skipped）、已經送過系統確認但結果不明的，不再送第二次系統刪除。
  */
 private fun BaseSimpleActivity.deleteFilesCasual(
     files: List<FileDirItem>,
     allowDeleteFolder: Boolean = false,
-    callback: ((wasSuccess: Boolean) -> Unit)? = null
+    callback: ((wasSuccess: Boolean) -> Unit)? = null,
+    watch: org.fossify.commons.helpers.AzuDeleteWatch? = null,
 ) {
     val done = org.fossify.commons.helpers.AzuBatchDone(files) { failed ->
-        if (isRPlus() && failed.isNotEmpty()) {
-            val fileUris = getFileUrisFromFileDirItems(failed)
-            deleteSDK30Uris(fileUris) { success ->
+        val retry = if (watch == null) failed else failed.filter { it.path !in watch.skipped && it.path !in watch.unknown }
+        if (isRPlus() && retry.isNotEmpty()) {
+            azuDeleteSDK30Paths(retry, watch) { answer ->
                 runOnUiThread {
-                    callback?.invoke(success)
+                    callback?.invoke(answer == org.fossify.commons.helpers.AzuSystemAsk.Answer.YES && retry.size == failed.size)
                 }
             }
         } else {
@@ -865,9 +861,7 @@ private fun BaseSimpleActivity.deleteFilesCasual(
         }
     }
     files.forEachIndexed { index, file ->
-        deleteFileBg(file, allowDeleteFolder, true) {
-            done.report(index, file, it)
-        }
+        deleteFileBg(file, allowDeleteFolder, true, watch) { done.report(index, file, it) }
     }
 }
 
@@ -878,7 +872,7 @@ fun BaseSimpleActivity.deleteFile(
     callback: ((wasSuccess: Boolean) -> Unit)? = null
 ) {
     ensureBackgroundThread {
-        deleteFileBg(fileDirItem, allowDeleteFolder, isDeletingMultipleFiles, callback)
+        deleteFileBg(fileDirItem, allowDeleteFolder, isDeletingMultipleFiles, callback = callback)
     }
 }
 
@@ -886,14 +880,25 @@ fun BaseSimpleActivity.deleteFileBg(
     fileDirItem: FileDirItem,
     allowDeleteFolder: Boolean = false,
     isDeletingMultipleFiles: Boolean,
+    watch: org.fossify.commons.helpers.AzuDeleteWatch? = null,
     callback: ((wasSuccess: Boolean) -> Unit)? = null,
 ) {
     val path = fileDirItem.path
+    // azu27 第六輪（原則 3）：刪之前最後一刻核對（例如回收桶那份跟原檔一樣、原檔沒被換掉），不過就不刪
+    fun stillOk(): Boolean = watch == null || watch.passes(path)
     if (isRestrictedSAFOnlyRoot(path)) {
+        if (!stillOk()) {
+            callback?.invoke(false)
+            return
+        }
         deleteAndroidSAFDirectory(path, allowDeleteFolder, callback)
     } else {
         val file = File(path)
         if (!isRPlus() && file.absolutePath.startsWith(internalStoragePath) && !file.canWrite()) {
+            callback?.invoke(false)
+            return
+        }
+        if (watch != null && getDoesFilePathExist(path) && !watch.passes(path)) {
             callback?.invoke(false)
             return
         }
@@ -920,28 +925,33 @@ fun BaseSimpleActivity.deleteFileBg(
 
             if (!fileDeleted) {
                 // azu27 第五輪（Codex 第 11、18 項）：每一條路都要回報結果（授權框按取消＝沒刪），等結果的地方才不會一直等
+                // azu27 第六輪：授權框之後（可能過了很久、在主執行緒）回到背景再核對一次才刪
                 if (needsStupidWritePermissions(path)) {
                     handleSAFDialog(path) {
                         if (it) {
-                            trySAFFileDelete(fileDirItem, allowDeleteFolder, callback)
+                            ensureBackgroundThread {
+                                if (stillOk()) trySAFFileDelete(fileDirItem, allowDeleteFolder, callback) else callback?.invoke(false)
+                            }
                         } else {
                             callback?.invoke(false)
                         }
                     }
                 } else if (isAccessibleWithSAFSdk30(path)) {
                     if (canManageMedia()) {
-                        deleteSdk30(fileDirItem, callback)
+                        deleteSdk30(fileDirItem, callback, watch)
                     } else {
                         handleSAFDialogSdk30(path) {
                             if (it) {
-                                deleteDocumentWithSAFSdk30(fileDirItem, allowDeleteFolder, callback)
+                                ensureBackgroundThread {
+                                    if (stillOk()) deleteDocumentWithSAFSdk30(fileDirItem, allowDeleteFolder, callback) else callback?.invoke(false)
+                                }
                             } else {
                                 callback?.invoke(false)
                             }
                         }
                     }
                 } else if (isRPlus() && !isDeletingMultipleFiles) {
-                    deleteSdk30(fileDirItem, callback)
+                    deleteSdk30(fileDirItem, callback, watch)
                 } else {
                     callback?.invoke(false)
                 }
@@ -950,11 +960,14 @@ fun BaseSimpleActivity.deleteFileBg(
     }
 }
 
-private fun BaseSimpleActivity.deleteSdk30(fileDirItem: FileDirItem, callback: ((wasSuccess: Boolean) -> Unit)?) {
-    val fileUris = getFileUrisFromFileDirItems(arrayListOf(fileDirItem))
-    deleteSDK30Uris(fileUris) { success ->
+private fun BaseSimpleActivity.deleteSdk30(
+    fileDirItem: FileDirItem,
+    callback: ((wasSuccess: Boolean) -> Unit)?,
+    watch: org.fossify.commons.helpers.AzuDeleteWatch? = null,
+) {
+    azuDeleteSDK30Paths(arrayListOf(fileDirItem), watch) { answer ->
         runOnUiThread {
-            callback?.invoke(success)
+            callback?.invoke(answer == org.fossify.commons.helpers.AzuSystemAsk.Answer.YES)
         }
     }
 }
@@ -1094,6 +1107,14 @@ fun BaseSimpleActivity.renameFile(
                     }
                     val azuNewName = newPath.getFilenameFromPath()
                     val azuSizeBefore = if (azuIsFile) File(oldPath).length() else 0L
+                    // azu27 第六輪（Codex 第 19 項）：新名字原本就有檔案（只改大小寫的除外）就不改：系統會自己換成別的名字，
+                    // 查不到實際名字時，分不出新路徑上那張是不是這張（會把這張的拍攝時間登記到別張）
+                    val azuNewWasFree = oldPath.equals(newPath, ignoreCase = true) || !getDoesFilePathExist(newPath)
+                    if (!azuNewWasFree) {
+                        toast(String.format(getString(R.string.file_already_exists), newPath.getFilenameFromPath()))
+                        runOnUiThread { callback?.invoke(false, Android30RenameFormat.NONE) }
+                        return@ensureBackgroundThread
+                    }
                     val azuRenamed = try {
                         DocumentsContract.renameDocument(applicationContext.contentResolver, document.uri, azuNewName)
                     } catch (ignored: FileNotFoundException) {
@@ -1117,7 +1138,7 @@ fun BaseSimpleActivity.renameFile(
                         val azuOldGone = oldPath.equals(newPath, ignoreCase = true) || !getDoesFilePathExist(oldPath)
                         val azuNewExists = getDoesFilePathExist(newPath)
                         val azuNewSize = if (azuNewExists) File(newPath).length() else 0L
-                        if (!org.fossify.commons.helpers.AzuRenameCheck.renamedAsAsked(azuNewName, azuActualName, azuNewExists, azuNewSize, azuSizeBefore, azuOldGone)) {
+                        if (!org.fossify.commons.helpers.AzuRenameCheck.renamedAsAsked(azuNewName, azuActualName, azuNewExists, azuNewSize, azuSizeBefore, azuOldGone, azuNewWasFree)) {
                             if (azuRenamed != null && azuActualName != null && azuActualName != azuNewName) {
                                 try {
                                     DocumentsContract.renameDocument(applicationContext.contentResolver, azuRenamed, oldPath.getFilenameFromPath())
@@ -1456,6 +1477,8 @@ fun BaseSimpleActivity.getFileOutputStream(fileDirItem: FileDirItem, allowCreati
         isRestrictedSAFOnlyRoot(fileDirItem.path) -> {
             handleAndroidSAFDialog(fileDirItem.path) {
                 if (!it) {
+                    // azu27 第六輪（Codex 第 14 項）：授權沒拿到也要回呼（原本直接 return，呼叫端永遠等不到、存檔按鈕卡住）
+                    callback(null)
                     return@handleAndroidSAFDialog
                 }
 
@@ -1470,6 +1493,8 @@ fun BaseSimpleActivity.getFileOutputStream(fileDirItem: FileDirItem, allowCreati
         needsStupidWritePermissions(fileDirItem.path) -> {
             handleSAFDialog(fileDirItem.path) {
                 if (!it) {
+                    // azu27 第六輪（Codex 第 14 項）：授權沒拿到也要回呼（原本直接 return，呼叫端永遠等不到、存檔按鈕卡住）
+                    callback(null)
                     return@handleSAFDialog
                 }
 
@@ -1505,6 +1530,8 @@ fun BaseSimpleActivity.getFileOutputStream(fileDirItem: FileDirItem, allowCreati
         isAccessibleWithSAFSdk30(fileDirItem.path) -> {
             handleSAFDialogSdk30(fileDirItem.path) {
                 if (!it) {
+                    // azu27 第六輪（Codex 第 14 項）：授權沒拿到也要回呼（原本直接 return，呼叫端永遠等不到、存檔按鈕卡住）
+                    callback(null)
                     return@handleSAFDialogSdk30
                 }
 

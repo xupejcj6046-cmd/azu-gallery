@@ -44,7 +44,11 @@ class CopyMoveTask(
     private var mTransferredFiles = ArrayList<FileDirItem>()
     // Azu 相簿（12/25）：真的搬過去的「來源 → 實際目的路徑」（保留兩者改過名的是新名字），完成時交給呼叫的地方
     private val mResults = ArrayList<kotlin.Pair<String, String>>()
-    private var mFileDirItemsToDelete = ArrayList<FileDirItem>()        // confirm the deletion of files on Android 11 from Downloads and Android at once
+    // confirm the deletion of files on Android 11 from Downloads and Android at once
+    // azu27 第六輪（Codex 第 5 項）：連同複製當時的原檔大小、時間和目的檔一起記，送系統確認之前再核對一次
+    private var mFileDirItemsToDelete = ArrayList<kotlin.Pair<FileDirItem, AzuSourceDelete.Copied>>()
+    // azu27 第六輪（Codex 第 18 項）：這次建了目的檔、沒抄完又刪不掉的（留在目的資料夾的半份），最後告訴使用者
+    private val mPartialLeft = ArrayList<String>()
     // azu27 第五輪（Claude 第 11 項）：沒做成的張數和第一個原因，最後合成一句提示（原本一張跳一個寫死的中文提示）
     private var mUnknownTaken = 0
     private var mFailedCount = 0
@@ -159,6 +163,7 @@ class CopyMoveTask(
         val unknownTaken = mUnknownTaken
         val failedCount = mFailedCount
         val firstFailure = mFirstFailure.orEmpty()
+        val partialLeft = mPartialLeft.toList()
         ensureBackgroundThread {
             val kept = keptSourcesOf(copyOnly, results) { activity.getDoesFilePathExist(it) }
             activity.runOnUiThread {
@@ -167,6 +172,9 @@ class CopyMoveTask(
                 if (failedCount > 0) {
                     val text = if (copyOnly) R.string.azu_copy_some_failed else R.string.azu_move_some_failed
                     activity.toast(activity.getString(text, failedCount, firstFailure), Toast.LENGTH_LONG)
+                }
+                if (partialLeft.isNotEmpty()) {
+                    activity.toast(activity.getString(R.string.azu_copy_partial_left, partialLeft.size, partialLeft.first()), Toast.LENGTH_LONG)
                 }
                 // azu27 第五輪（Codex 第 19 項）：畫面關掉了也交回去（收藏、標籤、日期要跟過去；畫面的重新整理由呼叫的地方看畫面還在不在）
                 if (success || results.isNotEmpty()) {
@@ -309,12 +317,15 @@ class CopyMoveTask(
         }
 
         mCurrFilename = source.name
+        var created = false
+        var copied = false
+        var before = 0L
         try {
             if (!mDocuments.containsKey(directory) && activity.needsStupidWritePermissions(destination.path)) {
                 mDocuments[directory] = activity.getDocumentFile(directory)
             }
             val original = File(source.path)
-            val before = original.lastModified()
+            before = original.lastModified()
             // Azu 相簿（12/25）：先記下來源在媒體庫的拍攝時間，新檔掃描完放回同一個值（搬移時來源那筆之後會被刪掉，要先記）
             val takenBefore = AzuTakenKeep.before(activity.applicationContext, source.path)
             // azu27 審查（Codex 第 7 項）：Android 8～10 重試過還是查不到原本的拍攝時間，新檔掃描完就放不回去（可能差 8 小時），
@@ -330,12 +341,14 @@ class CopyMoveTask(
                 source = { activity.getFileInputStreamSync(source.path) },
                 create = {
                     if (activity.getDoesFilePathExist(destination.path)) throw Failure(R.string.azu_copy_target_exists)
-                    activity.azuNewFileOutputStreamSync(destination.path, source.path.getMimeType(), mDocuments[directory])
+                    activity.azuNewFileOutputStreamSync(destination.path, source.path.getMimeType(), mDocuments[directory])?.also { created = true }
                 },
                 readBack = if (copyOnly) null else ({ activity.getFileInputStreamSync(destination.path) }),
                 progress = { mCurrentProgress += it },
             )
             if (!activity.getDoesFilePathExist(destination.path)) throw Failure(R.string.azu_copy_target_missing)
+            // 目的檔整份抄好、核對過了（搬移有讀回比對）：之後就算出錯也是一份完整的照片
+            copied = true
             // 寫完才登記（綁這次操作和新檔的身分），新檔掃描完放回來源原本的值
             AzuTakenKeep.keepCommitted(destination.path, takenBefore, source = source.path)
             if (copyOnly) {
@@ -357,18 +370,68 @@ class CopyMoveTask(
             mTransferredFiles.add(source)
             mResults.add(source.path to destination.path)
         } catch (e: Exception) {
-            failed(if (e is Failure) activity.getString(e.reason) else e.message ?: e.javaClass.simpleName, e)
+            // azu27 第六輪（Codex 第 18 項）：原本這裡直接說「原檔都沒動」，目的資料夾卻可能多了一份完整或不完整的照片
+            val reason = when (e) {
+                is Failure -> activity.getString(e.reason)
+                is AzuTransfer.Broken -> activity.getString(problemText(e.problem))
+                else -> e.message ?: e.javaClass.simpleName
+            }
+            if (copied && !copyOnly && azuSameNow(source.path, destination.path)) {
+                // 整份抄好、現在跟原檔逐位元組一樣，只是搬不成（例如修改時間保留不了）：兩份都留、原檔不刪，
+                // 交回去當複製（結算時會說「兩邊都留著」），沒搬成的原因照樣說
+                mTransferredFiles.add(source)
+                mResults.add(source.path to destination.path)
+                failed(reason, e)
+            } else {
+                // 沒抄完、或原檔途中被改過（目的檔可能是新舊混在一起的一份）：這次建的目的檔刪掉，刪不掉的告訴使用者；原檔不動
+                if (created && !azuRemovePartial(destination.path)) mPartialLeft.add(destination.name)
+                failed(reason, e)
+            }
             return
         }
         if (!copyOnly) {
             try {
-                deleteSourceFile(source)
+                deleteSourceFile(source, AzuSourceDelete.Copied(source.path, destination.path, source.size, before))
             } catch (e: Exception) {
                 // 刪不掉的原檔留著，結算時當複製處理
                 Log.w(TAG, "source not deleted", e)
             }
         }
     }
+
+    /** 這次建的、沒抄完的目的檔刪掉（掃描過的話媒體庫那筆也清掉）；回傳是不是已經不在了 */
+    private fun azuRemovePartial(path: String): Boolean = try {
+        val f = File(path)
+        if (f.exists() && !f.delete()) activity.tryFastDocumentDelete(path, false)
+        val gone = !activity.getDoesFilePathExist(path)
+        if (gone) activity.deleteFromMediaStore(path)
+        gone
+    } catch (e: Exception) {
+        false
+    }
+
+    /** 複製出錯的原因換成字串資源（azu27 第六輪 Codex 第 21 項） */
+    private fun problemText(p: AzuTransfer.Problem): Int = when (p) {
+        AzuTransfer.Problem.CANT_READ_SOURCE -> R.string.azu_copy_cant_read_source
+        AzuTransfer.Problem.CANT_CREATE_TARGET -> R.string.azu_copy_cant_create_target
+        AzuTransfer.Problem.READ_STOPPED -> R.string.azu_copy_read_stopped
+        AzuTransfer.Problem.SOURCE_SIZE_CHANGED -> R.string.azu_copy_source_size_changed
+        AzuTransfer.Problem.CANT_READ_BACK -> R.string.azu_copy_cant_read_back
+        AzuTransfer.Problem.TARGET_SIZE_WRONG -> R.string.azu_copy_target_size_wrong
+        AzuTransfer.Problem.TARGET_MISMATCH -> R.string.azu_copy_target_mismatch
+    }
+
+    /** 兩個檔案現在逐位元組一樣（讀不到算不一樣） */
+    private fun azuSameNow(a: String, b: String): Boolean =
+        AzuTransfer.sameContent({ activity.getFileInputStreamSync(a) }, { activity.getFileInputStreamSync(b) })
+
+    /** 刪原檔前的最後一刻：原檔沒被換掉、目的檔還在、兩邊內容一樣（見 [AzuSourceDelete.stillSame]） */
+    private fun stillSame(c: AzuSourceDelete.Copied): Boolean = AzuSourceDelete.stillSame(
+        c,
+        sourceStat = { p -> File(p).let { it.length() to it.lastModified() } },
+        exists = { activity.getDoesFilePathExist(it) },
+        sameBytes = { a, b -> AzuTransfer.sameContent({ activity.getFileInputStreamSync(a) }, { activity.getFileInputStreamSync(b) }) },
+    )
 
     /** 這一張沒做成（原檔沒動）：記下來，最後合成一句提示 */
     private fun failed(reason: String, e: Exception?) {
@@ -395,8 +458,14 @@ class CopyMoveTask(
      * 原本交給 deleteFileBg 不等結果：Android 11 以上沒有所有檔案存取權時一張跳一個授權框，還沒按就結算、原檔還在就當複製，
      * 之後按允許原檔才刪掉，收藏、標籤留在不存在的原檔上，提示也說錯。
      */
-    private fun deleteSourceFile(source: FileDirItem) {
+    private fun deleteSourceFile(source: FileDirItem, copied: AzuSourceDelete.Copied) {
         val path = source.path
+        // azu27 第六輪（原則 3；Codex 第 5 項）：刪之前的最後一刻再核對一次（原檔沒被換掉、目的檔還在、內容逐位元組一樣），
+        // 不符就不刪（兩份都留，結算時當複製）。要問系統的那些在送出確認框之前還會再核對一次（見 deleteProtectedFiles）
+        if (!stillSame(copied)) {
+            Log.w(TAG, "source or copy changed before delete, keeping both")
+            return
+        }
         val rPlus = isRPlus()
         val plain = !activity.isPathOnOTG(path) && !activity.isRestrictedSAFOnlyRoot(path)
         val folderAccess = rPlus && plain && activity.isAccessibleWithSAFSdk30(path) && activity.hasProperStoredFirstParentUri(path)
@@ -420,7 +489,7 @@ class CopyMoveTask(
         when (way) {
             AzuSourceDelete.Way.DELETED -> activity.deleteFromMediaStore(path)
             // 等全部抄完一次問系統（一個確認框），按了才結算（見 deleteProtectedFiles）
-            AzuSourceDelete.Way.ASK_SYSTEM -> mFileDirItemsToDelete.add(source)
+            AzuSourceDelete.Way.ASK_SYSTEM -> mFileDirItemsToDelete.add(source to copied)
             AzuSourceDelete.Way.WAIT -> {
                 val done = CountDownLatch(1)
                 activity.deleteFileBg(source, isDeletingMultipleFiles = false) { done.countDown() }
@@ -433,30 +502,27 @@ class CopyMoveTask(
 
     // if we delete multiple files from Downloads folder on Android 11 or 12 without being a Media Management app, show the confirmation dialog just once
     // azu27 審查（Codex 第 12、18 項）：網址在背景查（原本在主執行緒）；等系統確認的結果才往下走（[done]），
-    // 只清真的刪掉的媒體庫紀錄。按取消、跳不出確認框也會往下走（deleteSDK30Uris 例外時回傳 false）
+    // 只清真的刪掉的媒體庫紀錄。按取消、跳不出確認框也會往下走
     // azu27 第五輪（Codex 第 11 項）：Android 11 以上直接刪不掉的原檔都排到這裡一次問（原本只有 Download、Android 資料夾）。
     // 只送媒體庫裡路徑對得上的網址（原本找不到時改用沒填的編號）；一個都沒有、畫面關掉了就不問，照樣往下結算（原檔留著、當複製處理）
+    // azu27 第六輪（原則 1、2、3；Codex 第 1、5 項）：排進系統確認的佇列（同一時間只有一個確認框）；輪到它、送出之前的最後一刻
+    // 在背景逐張再核對（原檔沒被換掉、目的檔還在、內容逐位元組一樣），網址照現在的路徑查，對不上的不送（兩份都留）。
+    // 結果不管是允許、取消、還是收不到（畫面被關掉），都照原檔現在還在不在結算：還在的當複製，目的檔是完整的一份，不會少
     private fun deleteProtectedFiles(done: () -> Unit) {
-        if (mFileDirItemsToDelete.isEmpty()) {
+        if (mFileDirItemsToDelete.isEmpty() || activity.isFinishing || activity.isDestroyed) {
             done()
             return
         }
         val items = ArrayList(mFileDirItemsToDelete)
-        ensureBackgroundThread {
-            val fileUris = activity.getUrisPathsFromFileDirItems(items).second
-            activity.runOnUiThread {
-                if (fileUris.isEmpty() || activity.isFinishing || activity.isDestroyed) {
-                    done()
-                    return@runOnUiThread
+        activity.azuDeleteSDK30Uris(emptyList(), beforeSend = {
+            val verified = items.filter { stillSame(it.second) }.map { it.first }
+            if (verified.isEmpty()) emptyList() else activity.getUrisPathsFromFileDirItems(verified).second
+        }) { _ ->
+            ensureBackgroundThread {
+                items.forEach {
+                    if (!activity.getDoesFilePathExist(it.first.path)) activity.deleteFromMediaStore(it.first.path)
                 }
-                activity.deleteSDK30Uris(fileUris) { _ ->
-                    ensureBackgroundThread {
-                        items.forEach {
-                            if (!activity.getDoesFilePathExist(it.path)) activity.deleteFromMediaStore(it.path)
-                        }
-                        activity.runOnUiThread { done() }
-                    }
-                }
+                activity.runOnUiThread { done() }
             }
         }
     }

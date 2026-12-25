@@ -22,6 +22,22 @@ object AzuSourceDelete {
      * [deleteNow] 直接刪（File.delete：有所有檔案存取權、App 自己建的、Android 8～10 內部空間刪得掉）；
      * [folderDelete] 已經給過那個資料夾的權限時用它刪（沒給過是 null）；[exists] 刪完核對還在不在。
      */
+    /** 搬過去、核對過的一張：複製當時原檔的大小和修改時間（讀不到時間的位置是 0） */
+    data class Copied(val source: String, val destination: String, val sourceSize: Long, val sourceTime: Long)
+
+    /**
+     * azu27 第六輪（原則 3；Codex 第 5 項）：刪原檔之前的最後一刻再核對一次——直接刪的在刪之前，要問系統的在送出確認框之前
+     * （原本整批抄完才照路徑去刪，前面早就抄好的那張中間可能被改過、目的檔可能被刪掉）：
+     * 原檔沒被換掉（大小、修改時間跟複製當時一樣；讀不到時間的位置跳過這項）、目的檔還在、兩邊內容逐位元組一樣。
+     * 任何一項不符、或核對時出錯，就不刪（兩份都留，結算時當複製）
+     */
+    fun stillSame(c: Copied, sourceStat: (String) -> Pair<Long, Long>?, exists: (String) -> Boolean, sameBytes: (String, String) -> Boolean): Boolean = try {
+        val statOk = c.sourceTime <= 0L || sourceStat(c.source)?.let { it.first == c.sourceSize && it.second == c.sourceTime } == true
+        statOk && exists(c.source) && exists(c.destination) && sameBytes(c.source, c.destination)
+    } catch (e: Exception) {
+        false
+    }
+
     fun first(
         path: String,
         rPlus: Boolean,

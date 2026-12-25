@@ -110,4 +110,69 @@ class AzuSourceDeleteTest {
         assertEquals(Way.DELETED, AzuSourceDelete.first(photos[1], rPlus = true, plain = true, deleteNow = mine::deleteNow, folderDelete = null, exists = mine::exists))
         assertFalse(mine.exists(photos[0]))
     }
+
+    // ---------------- azu27 第六輪（原則 3；Codex 第 5 項）：刪原檔之前的最後一刻再核對 ----------------
+
+    /** 假的檔案：路徑 → (內容, 修改時間) */
+    private class Disk {
+        val files = HashMap<String, kotlin.Pair<ByteArray, Long>>()
+        fun put(p: String, bytes: ByteArray, time: Long) {
+            files[p] = bytes to time
+        }
+
+        fun stat(p: String): kotlin.Pair<Long, Long>? = files[p]?.let { it.first.size.toLong() to it.second }
+        fun exists(p: String) = p in files
+        fun same(a: String, b: String): Boolean = AzuTransfer.sameContent({ files[a]?.first?.inputStream() }, { files[b]?.first?.inputStream() })
+    }
+
+    private val src = "/storage/emulated/0/DCIM/Camera/azu27f_1.jpg"
+    private val dst = "/storage/emulated/0/Pictures/azu27f/azu27f_1.jpg"
+    private val photo = ByteArray(5000) { (it % 13).toByte() }
+    private val t = 1684030830000L
+
+    /** 抄好、核對好的那一刻 */
+    private fun copiedDisk() = Disk().apply {
+        put(src, photo, t)
+        put(dst, photo.clone(), t)
+    }
+
+    private fun check(d: Disk, sourceTime: Long = t) =
+        AzuSourceDelete.stillSame(AzuSourceDelete.Copied(src, dst, photo.size.toLong(), sourceTime), d::stat, d::exists, d::same)
+
+    @Test
+    fun stillSame_untouched_mayDelete() {
+        assertTrue(check(copiedDisk()))
+    }
+
+    @Test
+    fun stillSame_sourceEditedAfterTheCopy_keepsBoth() {
+        // 500 張搬到一半，第一張的原檔又被編輯（時間變了）
+        val d = copiedDisk().apply { put(src, photo.clone().apply { this[10] = 99 }, t + 1000L) }
+        assertFalse(check(d))
+        // 被同大小、同時間的別張換掉（只有內容不一樣）：逐位元組比對抓得到
+        val same = copiedDisk().apply { put(src, photo.clone().apply { this[4999] = 77 }, t) }
+        assertFalse(check(same))
+    }
+
+    @Test
+    fun stillSame_copyGoneOrBroken_keepsTheSource() {
+        assertFalse("目的檔被刪掉：原檔絕對不能刪", check(copiedDisk().apply { files.remove(dst) }))
+        assertFalse("目的檔被改壞", check(copiedDisk().apply { put(dst, photo.copyOf(100), t) }))
+        assertFalse("原檔已經不在（別的 App 刪了）", check(copiedDisk().apply { files.remove(src) }))
+    }
+
+    @Test
+    fun stillSame_locationWithoutTimes_stillComparesBytes() {
+        // 讀不到修改時間的位置（隨身碟、Android/data）：跳過時間那項，內容照比
+        assertTrue(check(copiedDisk(), sourceTime = 0L))
+        assertFalse(check(copiedDisk().apply { put(src, photo.clone().apply { this[0] = 1 }, 0L) }, sourceTime = 0L))
+    }
+
+    @Test
+    fun stillSame_errorWhileChecking_keepsBoth() {
+        val c = AzuSourceDelete.Copied(src, dst, photo.size.toLong(), t)
+        assertFalse(AzuSourceDelete.stillSame(c, { throw SecurityException("沒有權限") }, { true }, { _, _ -> true }))
+        assertFalse(AzuSourceDelete.stillSame(c, { photo.size.toLong() to t }, { true }, { _, _ -> throw IllegalStateException() }))
+    }
 }
+

@@ -75,17 +75,4 @@ class AzuBatchDoneTest {
         assertEquals(1, finished.get())
         assertEquals(n / 2, failedCount.get())
     }
-
-    @Test
-    fun replacedCallbackIsToldItDidNotHappen() {
-        val got = ArrayList<Boolean>()
-        val old: (Boolean) -> Unit = { got.add(it) }
-        val new: (Boolean) -> Unit = { got.add(!it) }
-        AzuCallbackSlot.abandon(null, new)
-        assertTrue("沒有舊的就不叫", got.isEmpty())
-        AzuCallbackSlot.abandon(old, old)
-        assertTrue("同一個重新登記不算被換掉", got.isEmpty())
-        AzuCallbackSlot.abandon(old, new)
-        assertEquals("被換掉的回報一次「沒成」", listOf(false), got)
-    }
 }

@@ -33,7 +33,6 @@ import androidx.compose.ui.window.DialogProperties
 import com.bumptech.glide.Glide
 import com.bumptech.glide.load.resource.drawable.DrawableTransitionOptions
 import org.fossify.commons.R
-import org.fossify.commons.activities.BaseSimpleActivity
 import org.fossify.commons.compose.alert_dialog.AlertDialogState
 import org.fossify.commons.compose.alert_dialog.DialogSurface
 import org.fossify.commons.compose.alert_dialog.dialogTextColor
@@ -50,7 +49,16 @@ import org.fossify.commons.extensions.getAlertDialogBuilder
 import org.fossify.commons.extensions.humanizePath
 import org.fossify.commons.extensions.setupDialogStuff
 
-class WritePermissionDialog(activity: Activity, val writePermissionDialogMode: WritePermissionDialogMode, val callback: () -> Unit) {
+/**
+ * azu27 第六輪（原則 1）：[onCancel] 說明框被取消（返回鍵、點外面）時叫——這次授權就算沒拿到，
+ * 排隊中的系統確認才輪得到下一個（見 AzuSystemAsk）。按「確定」叫 [callback]（打開系統的資料夾選擇畫面）。
+ */
+class WritePermissionDialog(
+    activity: Activity,
+    val writePermissionDialogMode: WritePermissionDialogMode,
+    val onCancel: () -> Unit = {},
+    val callback: () -> Unit,
+) {
 
     @Immutable
     sealed class WritePermissionDialogMode {
@@ -117,16 +125,7 @@ class WritePermissionDialog(activity: Activity, val writePermissionDialogMode: W
 
         activity.getAlertDialogBuilder()
             .setPositiveButton(R.string.ok) { _, _ -> dialogConfirmed() }
-            .setOnCancelListener {
-                // azu27 第五輪（Codex 第 12 項）：Android 11 以上的資料夾授權說明框，回呼放在 funAfterSdk30Action；
-                // 原本按取消只回報另一格，等這個授權的操作永遠等不到結果
-                when (writePermissionDialogMode) {
-                    is WritePermissionDialogMode.OpenDocumentTreeSDK30, WritePermissionDialogMode.CreateDocumentSDK30 ->
-                        BaseSimpleActivity.azuTakeSdk30Callback()?.invoke(false)
-
-                    else -> BaseSimpleActivity.azuTakeSafCallback()?.invoke(false)
-                }
-            }
+            .setOnCancelListener { onCancel() }
             .apply {
                 activity.setupDialogStuff(
                     if (writePermissionDialogMode == WritePermissionDialogMode.SdCard) sdCardView.root else otgView.root,

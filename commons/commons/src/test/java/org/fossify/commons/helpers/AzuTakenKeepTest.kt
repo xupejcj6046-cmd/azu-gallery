@@ -351,7 +351,7 @@ class AzuTakenKeepTest {
         val saf = act.substringAfter("} else if (needsStupidWritePermissions(newPath)) {").substringBefore("} else renameCasually(")
         val before = saf.indexOf("AzuTakenKeep.before(applicationContext, oldPath)")
         val rename = saf.indexOf("DocumentsContract.renameDocument(")
-        val exists = saf.indexOf("if (!org.fossify.commons.helpers.AzuRenameCheck.renamedAsAsked(azuNewName, azuActualName, azuNewExists, azuNewSize, azuSizeBefore, azuOldGone)) {")
+        val exists = saf.indexOf("if (!org.fossify.commons.helpers.AzuRenameCheck.renamedAsAsked(azuNewName, azuActualName, azuNewExists, azuNewSize, azuSizeBefore, azuOldGone, azuNewWasFree)) {")
         val keep = saf.indexOf("AzuTakenKeep.keepCommitted(newPath, takenBefore, source = oldPath)")
         val scan = saf.indexOf("rescanPaths(arrayListOf(oldPath, newPath))")
         assertTrue(before in 0 until rename)
@@ -368,7 +368,7 @@ class AzuTakenKeepTest {
         // 來源的值在複製（搬移會刪來源）之前查，確定目的檔在了才登記
         assertTrue(copyFile.indexOf("AzuTakenKeep.before(") in 0 until copyFile.indexOf("AzuTransfer.copy("))
         assertTrue(copyFile.indexOf("AzuTakenKeep.keepCommitted(") > copyFile.indexOf("throw Failure(R.string.azu_copy_target_missing)"))
-        assertTrue(copyFile.indexOf("AzuTakenKeep.keepCommitted(") < copyFile.indexOf("deleteSourceFile(source)"))
+        assertTrue(copyFile.indexOf("AzuTakenKeep.keepCommitted(") in 0 until copyFile.indexOf("deleteSourceFile(source, "))
         // 交回實際的目的路徑（保留兩者改過名的）
         assertTrue(copyFile.contains("mResults.add(source.path to destination.path)"))
         // azu27 審查（Codex 第 12、13 項）：交給這次操作自己的 listener，帶著原檔還在的來源（見 AzuCopyMoveTest）

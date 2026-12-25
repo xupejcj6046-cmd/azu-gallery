@@ -50,17 +50,17 @@ class AzuCopyMoveTest {
         assertTrue(post.contains("if (activity.isFinishing || activity.isDestroyed) {\n            report(success)\n        } else {"))
         assertFalse(task.contains("cancel(true)"))
         val protectedDel = task.substringAfter("private fun deleteProtectedFiles(done: () -> Unit) {").substringBefore("\n    companion object")
-        assertTrue(protectedDel.contains("if (mFileDirItemsToDelete.isEmpty()) {\n            done()\n            return\n        }"))
-        // 網址在背景查（Codex 第 18 項），確認框在主執行緒跳；只送媒體庫裡路徑對得上的（第五輪 Codex 第 11 項）
+        // 沒有要問的、畫面關掉了：不問，照樣往下結算（原本畫面關掉就停在這裡，永遠不回報）
+        assertTrue(protectedDel.contains("if (mFileDirItemsToDelete.isEmpty() || activity.isFinishing || activity.isDestroyed) {\n            done()\n            return\n        }"))
+        // azu27 第六輪（原則 1、3；Codex 第 1、5 項）：排進系統確認的佇列；送出前的最後一刻（背景）逐張再核對，網址照現在的路徑查，
+        // 只送核對過的（原本整批抄完才照當初的路徑送，中間被改過、目的檔被刪掉也照刪）
         assertFalse(protectedDel.contains("getFileUrisFromFileDirItems("))
-        assertTrue(protectedDel.indexOf("ensureBackgroundThread {") in 0 until protectedDel.indexOf("getUrisPathsFromFileDirItems(items).second"))
-        assertTrue(protectedDel.indexOf("getUrisPathsFromFileDirItems(items).second") < protectedDel.indexOf("activity.runOnUiThread {"))
-        assertTrue(protectedDel.indexOf("activity.runOnUiThread {") < protectedDel.indexOf("activity.deleteSDK30Uris(fileUris)"))
-        // 一個網址都沒有、畫面關掉了：不問，照樣往下結算（原本畫面關掉就停在這裡，永遠不回報）
-        assertTrue(protectedDel.contains("if (fileUris.isEmpty() || activity.isFinishing || activity.isDestroyed) {\n                    done()\n                    return@runOnUiThread\n                }"))
-        // 系統回覆之後（不管允許、取消）：只清真的刪掉的媒體庫紀錄，再往下走
-        val answer = protectedDel.substringAfter("activity.deleteSDK30Uris(fileUris) { _ ->")
-        assertTrue(answer.contains("if (!activity.getDoesFilePathExist(it.path)) activity.deleteFromMediaStore(it.path)"))
+        assertFalse("不再用不排隊、不核對的寫法", protectedDel.contains("activity.deleteSDK30Uris("))
+        val send = protectedDel.substringAfter("activity.azuDeleteSDK30Uris(emptyList(), beforeSend = {").substringBefore("}) { _ ->")
+        assertTrue(send.indexOf("items.filter { stillSame(it.second) }") in 0 until send.indexOf("getUrisPathsFromFileDirItems(verified).second"))
+        // 系統回覆之後（允許、取消、收不到都一樣）：照原檔現在還在不在結算，只清真的刪掉的媒體庫紀錄，再往下走
+        val answer = protectedDel.substringAfter("}) { _ ->")
+        assertTrue(answer.contains("if (!activity.getDoesFilePathExist(it.first.path)) activity.deleteFromMediaStore(it.first.path)"))
         assertTrue(answer.indexOf("deleteFromMediaStore(") < answer.indexOf("done()"))
         // 回報：在背景逐一確認原檔還在不在，回主執行緒交出去；中途出錯但已經搬好的也交出去
         val report = task.substringAfter("private fun report(success: Boolean) {").substringBefore("\n    }\n")
@@ -70,9 +70,11 @@ class AzuCopyMoveTest {
         assertTrue(report.contains("val copiedAll = success && !transferFailed && mTransferredFiles.size >= mFileCountToCopy"))
         assertFalse("畫面關掉了也要交回去（Codex 第 19 項）", report.contains("return@runOnUiThread"))
         // azu27 第五輪（Codex 第 11 項）：每一條刪原檔的路都有結果：已經刪掉、排隊一次問系統、或等 deleteFileBg 回報（行為見 AzuSourceDeleteTest）
-        val delSource = task.substringAfter("private fun deleteSourceFile(source: FileDirItem) {").substringBefore("\n    }\n")
+        val delSource = task.substringAfter("private fun deleteSourceFile(source: FileDirItem, copied: AzuSourceDelete.Copied) {").substringBefore("\n    }\n")
+        // azu27 第六輪（原則 3）：每一條刪原檔的路，刪之前的最後一刻都先核對（行為見 AzuSourceDeleteTest.stillSame_*）
+        assertTrue(delSource.indexOf("if (!stillSame(copied)) {") in 0 until delSource.indexOf("AzuSourceDelete.first("))
         assertTrue(delSource.contains("AzuSourceDelete.Way.DELETED -> activity.deleteFromMediaStore(path)"))
-        assertTrue(delSource.contains("AzuSourceDelete.Way.ASK_SYSTEM -> mFileDirItemsToDelete.add(source)"))
+        assertTrue(delSource.contains("AzuSourceDelete.Way.ASK_SYSTEM -> mFileDirItemsToDelete.add(source to copied)"))
         assertTrue(delSource.contains("activity.deleteFileBg(source, isDeletingMultipleFiles = false) { done.countDown() }"))
         assertTrue(delSource.indexOf("done.await(DELETE_WAIT_SECONDS, TimeUnit.SECONDS)") > delSource.indexOf("activity.deleteFileBg("))
         // 等完才看原檔還在不在：刪掉了才清媒體庫紀錄（刪失敗的原檔要留在相簿裡）
@@ -80,20 +82,21 @@ class AzuCopyMoveTest {
         assertEquals(2, Regex("""deleteFromMediaStore\(""").findAll(delSource).count())
         // 抄好、核對好才記結果，刪原檔在記完之後（刪不掉的結算時當複製）
         val copyFile = task.substringAfter("private fun copyFile(").substringBefore("private fun updateLastModifiedValues(")
-        assertTrue(copyFile.indexOf("mResults.add(source.path to destination.path)") in 0 until copyFile.indexOf("deleteSourceFile(source)"))
+        assertTrue(copyFile.indexOf("mResults.add(source.path to destination.path)") in 0 until copyFile.indexOf("deleteSourceFile(source, "))
+        // azu27 第六輪（Codex 第 18 項）：搬不成時，目的檔要嘛跟原檔逐位元組一樣（兩份都留、當複製），要嘛刪掉這次建的那份
+        val caught = copyFile.substringAfter("} catch (e: Exception) {").substringBefore("\n        if (!copyOnly) {")
+        assertTrue(caught.contains("if (copied && !copyOnly && azuSameNow(source.path, destination.path)) {"))
+        assertTrue(caught.contains("if (created && !azuRemovePartial(destination.path)) mPartialLeft.add(destination.name)"))
+        assertEquals("兩條路都照實算進沒搬成的", 2, Regex("""failed\(reason, e\)""").findAll(caught).count())
     }
 
     @Test
     fun systemDeleteCallbackIsAlwaysAnsweredOnce() {
+        // azu27 第六輪（原則 1）：共用的回呼格子拿掉了，刪除確認、授權一律排隊（AzuSystemAsk）。
+        // 「只回一次」「送不出去＝沒做」「畫面關掉＝結果不明」「兩個確認框不疊在一起」的行為見 AzuSystemAskTest（假的畫面、假的系統回呼）
         val base = src("org/fossify/commons/activities/BaseSimpleActivity.kt")
-        // 用過就清掉
-        val result = base.substringAfter("} else if (requestCode == DELETE_FILE_SDK_30_HANDLER) {").substringBefore("} else if (")
-        assertTrue(result.contains("val funAfter = funAfterSdk30Action"))
-        assertTrue(result.indexOf("funAfterSdk30Action = null") < result.indexOf("funAfter?.invoke(resultCode == RESULT_OK)"))
-        // 確認框跳不出來：回報沒刪（原本只跳錯誤訊息，等結果的地方會一直等）
-        val del = base.substringAfter("fun deleteSDK30Uris(uris: List<Uri>, callback: (success: Boolean) -> Unit) {").substringBefore("\n    }\n")
-        val failed = del.substringAfter("} catch (e: Exception) {")
-        assertTrue(failed.indexOf("funAfterSdk30Action = null") < failed.indexOf("callback(false)"))
+        listOf("funAfterSdk30Action", "funAfterSAFPermission", "funAfterTrash30File", "funAfterUpdate30File", "funRecoverableSecurity", "AzuCallbackSlot")
+            .forEach { assertFalse("不能再有共用的回呼格子：$it", base.contains(it)) }
         val listener = src("org/fossify/commons/interfaces/CopyMoveListener.kt")
         assertTrue(listener.contains("keptSources: Set<String> = emptySet()"))
     }

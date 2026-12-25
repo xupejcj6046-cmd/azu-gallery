@@ -25,13 +25,3 @@ class AzuBatchDone<T>(items: List<T>, private val onAll: (failed: List<T>) -> Un
         if (left.decrementAndGet() == 0) onAll(synchronized(failed) { ArrayList(failed) })
     }
 }
-
-/**
- * azu27 第五輪（Codex 第 12 項）：授權框、系統確認框的回呼各只有一格（BaseSimpleActivity 的靜態欄位）。
- * 換上新的回呼時，前一個還在等的先回報「沒成」（false）：原本直接蓋掉，前一個操作永遠等不到結果。
- */
-object AzuCallbackSlot {
-    fun abandon(old: ((Boolean) -> Unit)?, new: ((Boolean) -> Unit)?) {
-        if (old != null && old !== new) old(false)
-    }
-}
