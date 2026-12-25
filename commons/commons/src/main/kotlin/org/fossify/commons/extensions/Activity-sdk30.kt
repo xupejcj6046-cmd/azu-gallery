@@ -68,14 +68,21 @@ fun BaseSimpleActivity.copyOldLastModified(sourcePath: String, destinationPath: 
             val dateTaken = cursor.getLongValue(MediaStore.Images.Media.DATE_TAKEN)
             val dateModified = cursor.getIntValue(MediaStore.Images.Media.DATE_MODIFIED)
 
-            val values = ContentValues().apply {
-                // Azu 相簿（12/25）：來源沒有拍攝時間（NULL 讀出來是 0）就不寫，原本會把新檔寫成 1970 年
-                if (dateTaken > 0L) put(MediaStore.Images.Media.DATE_TAKEN, dateTaken)
-                put(MediaStore.Images.Media.DATE_MODIFIED, dateModified)
-            }
-
             selectionArgs = arrayOf(destinationPath)
-            applicationContext.contentResolver.update(uri, values, selection, selectionArgs)
+            // azu27 審查（Codex 第 2 項）：修改時間、拍攝時間分開寫（拍攝時間被拒絕不影響修改時間）
+            if (dateModified > 0) {
+                val modified = ContentValues().apply { put(MediaStore.Images.Media.DATE_MODIFIED, dateModified) }
+                applicationContext.contentResolver.update(uri, modified, selection, selectionArgs)
+            }
+            // 拍攝時間只有 Android 8～10 寫、而且只寫來源原本的有效值（NULL 讀出來是 0，不寫成 1970 年）；
+            // Android 11 以上連請求都不送（使用者規定）
+            if (org.fossify.commons.helpers.AzuTakenKeep.mayWriteTaken() && dateTaken > 0L) {
+                try {
+                    val taken = ContentValues().apply { put(MediaStore.Images.Media.DATE_TAKEN, dateTaken) }
+                    applicationContext.contentResolver.update(uri, taken, selection, selectionArgs)
+                } catch (ignored: Exception) {
+                }
+            }
         }
     }
 }

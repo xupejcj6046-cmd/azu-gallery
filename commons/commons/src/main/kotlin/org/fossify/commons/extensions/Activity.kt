@@ -1075,6 +1075,16 @@ fun BaseSimpleActivity.renameFile(
 
             try {
                 ensureBackgroundThread {
+                    // azu27 審查（Codex 第 14 項）：記憶卡（Android 8～10 走 SAF）改名也保留拍攝時間：改名前在背景查好，
+                    // 確定新名字真的在了才登記到新路徑，掃描完放回原值（原本沒登記，掃描會重算、可能差 8 小時）
+                    val azuIsFile = File(oldPath).isFile
+                    val takenBefore = if (azuIsFile) org.fossify.commons.helpers.AzuTakenKeep.before(applicationContext, oldPath) else null
+                    if (takenBefore != null && org.fossify.commons.helpers.AzuTakenKeep.mustStop(takenBefore)) {
+                        // 重試過還是查不到原本的值：改了就放不回去，先不改（照片原封不動）
+                        toast(getString(R.string.azu_taken_unknown_skipped, 1))
+                        callback?.invoke(false, Android30RenameFormat.NONE)
+                        return@ensureBackgroundThread
+                    }
                     try {
                         DocumentsContract.renameDocument(applicationContext.contentResolver, document.uri, newPath.getFilenameFromPath())
                     } catch (ignored: FileNotFoundException) {
@@ -1084,6 +1094,13 @@ fun BaseSimpleActivity.renameFile(
                         callback?.invoke(false, Android30RenameFormat.NONE)
                         return@ensureBackgroundThread
                     }
+                    if (azuIsFile && !getDoesFilePathExist(newPath)) {
+                        // 系統回報成功（或丟 FileNotFoundException）但新名字不在：當作沒改成，不登記、不刪舊紀錄
+                        toast(R.string.unknown_error_occurred)
+                        callback?.invoke(false, Android30RenameFormat.NONE)
+                        return@ensureBackgroundThread
+                    }
+                    if (takenBefore != null) org.fossify.commons.helpers.AzuTakenKeep.keepCommitted(newPath, takenBefore, source = oldPath)
 
                     updateInMediaStore(oldPath, newPath)
                     rescanPaths(arrayListOf(oldPath, newPath)) {
@@ -1119,13 +1136,31 @@ private fun BaseSimpleActivity.renameCasually(
     } else if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
         // 本來就在背景（批次改名）：直接查，接著在同一個執行緒改名
         val takenBefore = org.fossify.commons.helpers.AzuTakenKeep.before(applicationContext, oldPath)
+        if (azuStopForUnknownTaken(takenBefore, callback)) return
         azuRenameCasually(oldPath, newPath, isRenamingMultipleFiles, takenBefore, callback)
     } else {
         org.fossify.commons.helpers.ensureBackgroundThread {
             val takenBefore = org.fossify.commons.helpers.AzuTakenKeep.before(applicationContext, oldPath)
-            runOnUiThread { azuRenameCasually(oldPath, newPath, isRenamingMultipleFiles, takenBefore, callback) }
+            runOnUiThread {
+                if (azuStopForUnknownTaken(takenBefore, callback)) return@runOnUiThread
+                azuRenameCasually(oldPath, newPath, isRenamingMultipleFiles, takenBefore, callback)
+            }
         }
     }
+}
+
+/**
+ * azu27 審查（Codex 第 7 項）：Android 8～10 重試過還是查不到原本的拍攝時間，改名後掃描就放不回去（可能差 8 小時）：
+ * 先不改（照片原封不動），跳提示、回報失敗。回傳 true 表示停手了
+ */
+private fun BaseSimpleActivity.azuStopForUnknownTaken(
+    takenBefore: org.fossify.commons.helpers.AzuTakenKeep.Taken,
+    callback: ((success: Boolean, android30RenameFormat: Android30RenameFormat) -> Unit)?
+): Boolean {
+    if (!org.fossify.commons.helpers.AzuTakenKeep.mustStop(takenBefore)) return false
+    toast(getString(R.string.azu_taken_unknown_skipped, 1))
+    callback?.invoke(false, Android30RenameFormat.NONE)
+    return true
 }
 
 private fun BaseSimpleActivity.azuRenameCasually(

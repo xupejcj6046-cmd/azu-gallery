@@ -128,8 +128,9 @@ class AzuOverwriteTest {
         val oldExif = ExifInterface(target.path)           // oldExif：打開編輯器時讀的
         val backup = AzuOriginals.copyOriginal(target, originals)
         assertNotNull("覆蓋前一定要先備份成功", backup)
-        // azuTimeAfterSave：存檔前算，蓋掉原圖本身 → 原本的時間再加 1 秒
-        val savedTime = AzuMediaDates.afterContentChange(sourceTime, target.lastModified())
+        // azuTimeAfterSave：存檔前算，蓋掉原圖本身 → 寫入前目標檔的時間再加 1 秒（這裡目標就是原圖，= sourceTime + 1 秒）
+        val savedTime = AzuMediaDates.afterSave(target.exists(), target.lastModified(), sourceTime)
+        assertEquals(sourceTime + 1000L, savedTime)
         val edited = jpeg(image(64, 48, Color(20, 20, 20), Color(240, 240, 40)))
         val r = AzuSafeWrite.replace(target, verify = ::decodes, prepare = { t -> AzuKeepDates.copyExifDates(oldExif, t.path) }) {
             it.write(edited); true

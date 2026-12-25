@@ -268,6 +268,9 @@ class CopyMoveTask(
             val before = original.lastModified()
             // Azu 相簿（12/25）：先記下來源在媒體庫的拍攝時間，新檔掃描完放回同一個值（搬移時來源那筆之後會被刪掉，要先記）
             val takenBefore = AzuTakenKeep.before(activity.applicationContext, source.path)
+            // azu27 審查（Codex 第 7 項）：Android 8～10 重試過還是查不到原本的拍攝時間，新檔掃描完就放不回去（可能差 8 小時），
+            // 這一張不複製、不搬（原檔不動），算失敗回報
+            if (AzuTakenKeep.mustStop(takenBefore)) throw IOException("查不到這張照片原本的拍攝日期，沒有${if (copyOnly) "複製" else "搬移"}，已保留原檔")
             AzuTransfer.copy(
                 expected = source.size,
                 source = { activity.getFileInputStreamSync(source.path) },
@@ -356,14 +359,21 @@ class CopyMoveTask(
                 val dateTaken = cursor.getLongValue(MediaStore.Images.Media.DATE_TAKEN)
                 val dateModified = cursor.getIntValue(MediaStore.Images.Media.DATE_MODIFIED)
 
-                val values = ContentValues().apply {
-                    // Azu 相簿（12/25）：來源沒有拍攝時間（null 讀出來是 0）就不寫，原本會把新檔寫成 1970 年
-                    if (dateTaken > 0L) put(MediaStore.Images.Media.DATE_TAKEN, dateTaken)
-                    put(MediaStore.Images.Media.DATE_MODIFIED, dateModified)
-                }
-
                 selectionArgs = arrayOf(destinationPath)
-                activity.applicationContext.contentResolver.update(uri, values, selection, selectionArgs)
+                // azu27 審查（Codex 第 2 項）：修改時間、拍攝時間分開寫（拍攝時間被拒絕不影響修改時間）
+                if (dateModified > 0) {
+                    val modified = ContentValues().apply { put(MediaStore.Images.Media.DATE_MODIFIED, dateModified) }
+                    activity.applicationContext.contentResolver.update(uri, modified, selection, selectionArgs)
+                }
+                // 拍攝時間只有 Android 8～10 寫、而且只寫來源原本的有效值（NULL 讀出來是 0，不寫成 1970 年）；
+                // Android 11 以上連請求都不送（使用者規定），掃描後的值由 AzuTakenKeep 讀回比對、記 log
+                if (AzuTakenKeep.mayWriteTaken() && dateTaken > 0L) {
+                    try {
+                        val taken = ContentValues().apply { put(MediaStore.Images.Media.DATE_TAKEN, dateTaken) }
+                        activity.applicationContext.contentResolver.update(uri, taken, selection, selectionArgs)
+                    } catch (ignored: Exception) {
+                    }
+                }
             }
         }
     }

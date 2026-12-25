@@ -28,7 +28,11 @@ import java.util.concurrent.atomic.AtomicLong
  *   被晚到的掃描蓋掉就補寫（[RECHECK_MS]）。絕不用「刪掉再新增」補救。
  * - 沒有記錄的一般重新掃描：用掃描前查到的值，但只在媒體庫那筆的大小跟檔案一樣（那筆描述的就是這個檔）時才用。
  * - 使用者手動「修正拍攝日期」先 [forget]，之後的掃描、延遲檢查都不會把修好的值改回去。
- * 寫成不碰 Android 的函式（[decide]、[usable]、[trustSnapshot]、[Taken.of]）有單元測試（AzuTakenKeepTest）。
+ * - azu27 審查（第四版）：Android 11（API 30）以上連寫入請求都不送，只讀、比對、記 log（[mayWriteTaken]）；
+ *   查詢失敗先重試（[QUERY_TRIES]），Android 8～10 仍失敗的話會覆蓋、搬走、刪掉原檔的動作要停手（[mustStop]）；
+ *   一般掃描的快照也記檔案身分，掃描後、寫入前、延遲檢查都核對，換過檔就不寫（[sameFile]）。
+ * 寫成不碰 Android 的函式（[decide]、[usable]、[trustSnapshot]、[sameFile]、[mayWriteTaken]、[mustStop]、[Taken.of]、[retry]）
+ * 有單元測試（AzuTakenKeepTest）。
  */
 object AzuTakenKeep {
     private const val TAG = "AzuTakenKeep"
@@ -38,6 +42,8 @@ object AzuTakenKeep {
     private const val MAX_ENTRIES = 5000
     private const val CHUNK = 400
     const val RECHECK_MS = 3000L
+    /** 查詢媒體庫失敗時一共試幾次（azu27 審查 Codex 第 7 項：媒體庫忙的時候第一次常失敗） */
+    const val QUERY_TRIES = 3
 
     /** 媒體庫裡一張照片的拍攝時間 */
     sealed class Taken {
@@ -98,6 +104,25 @@ object AzuTakenKeep {
     /** 沒有記錄的掃描能不能信掃描前查到的值：那一筆的大小要跟檔案一樣（不然那筆描述的是換上之前的舊檔） */
     fun trustSnapshot(rowSize: Long?, fileSize: Long?): Boolean =
         rowSize != null && fileSize != null && rowSize > 0L && rowSize == fileSize
+
+    /**
+     * azu27 審查（Codex 第 8 項）：掃描前記的檔案身分 [before] 跟現在 [now] 是同一個檔嗎。
+     * 外部的檔案管理員換檔（同一路徑換上一樣大小的另一張）不會經過本 App，只看大小擋不住；拿不到身分就當作不能確認。
+     */
+    fun sameFile(before: FileId?, now: FileId?): Boolean = before != null && before == now
+
+    /**
+     * azu27 審查（Codex 第 2 項）：使用者規定 Android 11（API 30）以上不准改媒體庫的 datetaken，連寫入請求都不送；
+     * 只讀、驗證、記 log。Android 8～10 才寫回（而且只寫「保住原值」，見 [decide]）。
+     */
+    fun mayWriteTaken(sdk: Int = android.os.Build.VERSION.SDK_INT): Boolean = sdk < 30
+
+    /**
+     * azu27 審查（Codex 第 7 項）：會覆蓋、搬走、刪掉原檔的動作，動作前查不到原本的拍攝時間（查詢失敗，重試過了）要不要停手。
+     * Android 8～10 掃描完要靠記的值放回去，不知道原本的值就做不到，停手；
+     * Android 11 以上本來就不寫（[mayWriteTaken]），拍攝時間交給系統照 EXIF 算，查不到也不影響結果，照做並記 log。
+     */
+    fun mustStop(taken: Taken, sdk: Int = android.os.Build.VERSION.SDK_INT): Boolean = taken is Taken.Failed && mayWriteTaken(sdk)
 
     private class Entry(
         val op: Long, val taken: Taken, val source: String?, val at: Long,
@@ -188,6 +213,38 @@ object AzuTakenKeep {
         }
     }
 
+    /**
+     * 試 [tries] 次 [block]（回傳 null 或丟例外都算失敗），每次失敗後叫 [pause]（傳入第幾次）；都失敗回傳 null。
+     * 記憶體不足不重試。
+     */
+    fun <T> retry(
+        tries: Int,
+        pause: (Int) -> Unit = ::pauseBeforeRetry,
+        log: (Int, Exception) -> Unit = { attempt, e -> Log.w(TAG, "查詢媒體庫失敗（第 $attempt 次）", e) },
+        block: () -> T?,
+    ): T? {
+        for (attempt in 1..tries) {
+            try {
+                val v = block()
+                if (v != null) return v
+            } catch (e: OutOfMemoryError) {
+                throw e
+            } catch (e: Exception) {
+                log(attempt, e)
+            }
+            if (attempt < tries) pause(attempt)
+        }
+        return null
+    }
+
+    /** 重試前等一下；主執行緒不等（不能卡畫面） */
+    private fun pauseBeforeRetry(attempt: Int) {
+        try {
+            if (Looper.myLooper() != Looper.getMainLooper()) Thread.sleep(150L * attempt)
+        } catch (ignored: Throwable) {
+        }
+    }
+
     fun queryRows(context: Context, paths: Collection<String>): Rows {
         val rows = HashMap<String, Row>()
         val failed = HashSet<String>()
@@ -198,18 +255,23 @@ object AzuTakenKeep {
             MediaStore.MediaColumns.SIZE, MediaStore.Files.FileColumns.MEDIA_TYPE,
         )
         paths.distinct().chunked(CHUNK).forEach { chunk ->
-            try {
-                val where = "${MediaStore.MediaColumns.DATA} IN (${chunk.joinToString(",") { "?" }})"
-                val cursor = context.contentResolver.query(uri, projection, where, chunk.toTypedArray(), null)
-                if (cursor == null) failed.addAll(chunk) else cursor.use { c ->
+            val where = "${MediaStore.MediaColumns.DATA} IN (${chunk.joinToString(",") { "?" }})"
+            // azu27 審查（Codex 第 7 項）：查詢失敗（例外、拿不到 cursor）先重試，還是失敗才算「查詢失敗」
+            val got = retry(QUERY_TRIES) {
+                context.contentResolver.query(uri, projection, where, chunk.toTypedArray(), null)?.use { c ->
+                    val part = HashMap<String, Row>()
                     while (c.moveToNext()) {
                         val path = c.getString(1) ?: continue
-                        rows[path] = Row(c.getLong(0), Taken.of(c.isNull(2), c.getLong(2)), c.getLong(3), c.getInt(4))
+                        part[path] = Row(c.getLong(0), Taken.of(c.isNull(2), c.getLong(2)), c.getLong(3), c.getInt(4))
                     }
+                    part
                 }
-            } catch (e: Exception) {
-                Log.w(TAG, "查詢媒體庫失敗（${chunk.size} 個路徑）", e)
+            }
+            if (got == null) {
+                Log.w(TAG, "查詢媒體庫失敗（${chunk.size} 個路徑，試了 $QUERY_TRIES 次）")
                 failed.addAll(chunk)
+            } else {
+                rows.putAll(got)
             }
         }
         return Rows(rows, failed)
@@ -225,15 +287,42 @@ object AzuTakenKeep {
         return op
     }
 
+    /**
+     * 同 [start]，但 Android 8～10 重試過還是查不到原本的值（[mustStop]）就不登記、回傳 null：
+     * 呼叫的地方不寫（原檔不動），跳提示（azu27 審查 Codex 第 7 項）
+     */
+    fun startOrNull(context: Context, path: String, from: String = path): Long? {
+        val taken = before(context, from)
+        if (mustStop(taken)) {
+            Log.w(TAG, "停手：查不到 $from 原本的拍攝時間（Android ${android.os.Build.VERSION.SDK_INT}），$path 不寫")
+            return null
+        }
+        val op = newOp()
+        keep(path, taken, op, source = if (from == path) null else from)
+        return op
+    }
+
     private fun itemUri(row: Row) = when (row.mediaType) {
         MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE -> ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, row.id)
         MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO -> ContentUris.withAppendedId(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, row.id)
         else -> ContentUris.withAppendedId(MediaStore.Files.getContentUri("external"), row.id)
     }
 
-    /** 寫回並讀回確認（背景執行緒）；成功回傳 true，失敗記 log */
-    fun write(context: Context, path: String, action: Action): Boolean {
+    /**
+     * 寫回並讀回確認（背景執行緒）；成功回傳 true，失敗記 log。
+     * azu27 審查：Android 11 以上不送出寫入請求（[mayWriteTaken]，Codex 第 2 項）；
+     * [expectId] 是掃描前記的檔案身分，寫之前再核對一次，換過檔就不寫（Codex 第 8 項）。
+     */
+    fun write(context: Context, path: String, action: Action, expectId: FileId? = null): Boolean {
         if (action is Action.None) return true
+        if (!mayWriteTaken()) {
+            Log.i(TAG, "不寫：Android ${android.os.Build.VERSION.SDK_INT} 不改媒體庫的拍攝時間，$path 維持系統的值（只記錄，想要 $action）")
+            return false
+        }
+        if (expectId != null && !sameFile(expectId, fileId(path))) {
+            Log.w(TAG, "不寫：$path 已經換成別的檔（$action）")
+            return false
+        }
         val row = queryRows(context, listOf(path)).rows[path]
         if (row == null) {
             Log.w(TAG, "寫回失敗：媒體庫找不到 $path（$action）")
@@ -250,13 +339,7 @@ object AzuTakenKeep {
             return false
         }
         if (count != 1) {
-            if (count == 0 && platformRefusesWrites()) {
-                // 12/25 realme（Android 16）實測：MediaProvider 記「Ignoring mutation of datetaken from 套件名」，更新 0 筆。
-                // Android 11 以上一般 App 改不了媒體庫的拍攝時間，只能記下來（不刪掉再新增）
-                Log.w(TAG, "寫回失敗：Android ${android.os.Build.VERSION.SDK_INT} 系統不讓 App 改媒體庫的拍攝時間，$path 維持系統掃描的值（想要 $action，_ID ${row.id}）")
-            } else {
-                Log.w(TAG, "寫回失敗：$path 更新了 $count 筆（$action，_ID ${row.id}）")
-            }
+            Log.w(TAG, "寫回失敗：$path 更新了 $count 筆（$action，_ID ${row.id}）")
             return false
         }
         val wanted = if (action is Action.Write) Taken.Value(action.millis) else Taken.Null
@@ -267,8 +350,11 @@ object AzuTakenKeep {
         return ok
     }
 
-    /** Android 11 以上 MediaProvider 不讓一般 App 改 datetaken（更新會被忽略、回傳 0 筆） */
-    fun platformRefusesWrites(sdk: Int = android.os.Build.VERSION.SDK_INT): Boolean = sdk >= 30
+    /**
+     * Android 11 以上 MediaProvider 不讓一般 App 改 datetaken（12/25 realme Android 16 實測「Ignoring mutation of datetaken」，
+     * 更新 0 筆）；使用者也規定這些版本不送寫入請求，見 [mayWriteTaken]
+     */
+    fun platformRefusesWrites(sdk: Int = android.os.Build.VERSION.SDK_INT): Boolean = !mayWriteTaken(sdk)
 
     /** 讀回確認現在的值已經是 [expected]（或不用動）：回收桶還原後要確認了才刪記錄 */
     fun settled(context: Context, path: String, expected: Taken): Boolean {
@@ -276,18 +362,23 @@ object AzuTakenKeep {
         return now !is Taken.Failed && now !is Taken.Absent && decide(expected, now) is Action.None
     }
 
-    /** 掃描前查到的值：[rows] 媒體庫的，[sizes] 那時候檔案的大小 */
-    class Snapshot(val rows: Rows, val sizes: Map<String, Long>) {
-        fun taken(path: String): Taken {
+    /**
+     * 掃描前查到的值：[rows] 媒體庫的，[sizes] 那時候檔案的大小，[ids] 那時候的檔案身分。
+     * azu27 審查（Codex 第 8 項）：只看大小擋不住「同一路徑換上一樣大小的別張」，掃描後的檔案身分要跟掃描前一樣才信
+     */
+    class Snapshot(val rows: Rows, val sizes: Map<String, Long>, val ids: Map<String, FileId?> = emptyMap()) {
+        fun taken(path: String, currentId: FileId?): Taken {
             val t = rows.taken(path)
             if (t is Taken.Failed || t is Taken.Absent) return t
+            if (!sameFile(ids[path], currentId)) return Taken.Failed
             return if (trustSnapshot(rows.rows[path]?.size, sizes[path])) t else Taken.Failed
         }
     }
 
     /** [Context.rescanPaths] 掃描前呼叫（背景執行緒） */
     fun beforeScan(context: Context, paths: List<String>): Snapshot = try {
-        Snapshot(queryRows(context, paths), paths.associateWith { File(it).let { f -> if (f.isFile) f.length() else -1L } })
+        val ids = paths.associateWith { fileId(it) }
+        Snapshot(queryRows(context, paths), paths.associateWith { File(it).let { f -> if (f.isFile) f.length() else -1L } }, ids)
     } catch (e: Exception) {
         Snapshot(Rows(emptyMap(), paths.toSet()), emptyMap())
     }
@@ -304,13 +395,19 @@ object AzuTakenKeep {
                 if (afterTaken is Taken.Failed || afterTaken is Taken.Absent) continue // 記的值留著給下一次掃描
                 val id = fileId(path)
                 val entry = take(path, consume = true, now = now, currentId = id)
-                val wanted = entry?.taken ?: snapshot.taken(path)
+                val wanted = entry?.taken ?: snapshot.taken(path, id)
                 val action = decide(wanted, afterTaken)
                 if (action is Action.None) continue
-                val ok = write(context, path, action)
+                if (!mayWriteTaken()) {
+                    // azu27 審查（Codex 第 2 項）：Android 11 以上只讀、比對、記 log，不送出寫入請求
+                    Log.i(TAG, "只記錄：$path 動作前 $wanted、掃描後 $afterTaken（Android ${android.os.Build.VERSION.SDK_INT} 不改媒體庫的拍攝時間）")
+                    result[path] = false
+                    continue
+                }
+                val ok = write(context, path, action, expectId = id)
                 result[path] = ok
-                // 寫成功的才要防晚到的掃描蓋掉；系統不讓寫的（Android 11 以上）再試也一樣
-                if (ok || !platformRefusesWrites()) scheduleRecheck(context, path, wanted, id, entry != null)
+                // 防晚到的掃描蓋掉：3 秒後再看一次（檔案身分要還是同一個）
+                scheduleRecheck(context, path, wanted, id)
             }
         } catch (e: Exception) {
             Log.w(TAG, "掃描後寫回出錯", e)
@@ -319,18 +416,20 @@ object AzuTakenKeep {
     }
 
     /** 晚到的掃描（例如 Android 11 以上寫檔當下系統自己的掃描）可能蓋掉剛寫回的值：3 秒後再看一次 */
-    private fun scheduleRecheck(context: Context, path: String, wanted: Taken, id: FileId?, fromEntry: Boolean) {
+    private fun scheduleRecheck(context: Context, path: String, wanted: Taken, id: FileId?) {
+        // azu27 審查（Codex 第 8 項）：拿不到檔案身分就不排（3 秒後沒辦法確認還是同一個檔）
+        if (id == null) return
         val app = context.applicationContext
         val gen = generation(path)
         try {
             Handler(Looper.getMainLooper()).postDelayed({
                 ensureBackgroundThread {
                     if (generation(path) != gen) return@ensureBackgroundThread // 之後又記了新的、或使用者手動修正過
-                    if (fromEntry && id != null && fileId(path) != id) return@ensureBackgroundThread // 檔案換過了
+                    if (!sameFile(id, fileId(path))) return@ensureBackgroundThread // 檔案換過了（外部檔案管理員換檔也算）
                     val action = decide(wanted, before(app, path))
                     if (action is Action.None) return@ensureBackgroundThread
                     Log.i(TAG, "延遲檢查：$path 又被改掉，補寫（$action）")
-                    write(app, path, action)
+                    write(app, path, action, expectId = id)
                 }
             }, RECHECK_MS)
         } catch (ignored: Exception) {

@@ -35,4 +35,6 @@
     <string name="azu_rename_need_text">Type the text to add</string>
     <string name="azu_rename_bad_chars">Names cannot contain / \\ : * ? \" &lt; &gt; | or `</string>
     <string name="azu_rename_unknown_codes">Unknown code: %1$s (it will stay in the name as plain text)</string>
+    <!-- azu27 審查（Codex 第 7 項）：Android 8～10 查不到原本的拍攝日期時不動那些照片 -->
+    <string name="azu_taken_unknown_skipped">Could not read the original date taken of %1$d item(s), so they were left untouched</string>
 </resources>

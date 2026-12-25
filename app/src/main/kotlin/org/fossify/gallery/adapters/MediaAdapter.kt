@@ -525,14 +525,18 @@ class MediaAdapter(
             return
         }
 
-        activity.tryCopyMoveFilesTo(fileDirItems, isCopyOperation) { destinationPath, results ->
+        activity.tryCopyMoveFilesTo(fileDirItems, isCopyOperation) { destinationPath, results, sourceDates ->
             config.tempFolderPath = ""
-            activity.applicationContext.rescanFolderMedia(destinationPath)
-            activity.applicationContext.rescanFolderMedia(fileDirItems.first().getParentPath())
+            val app = activity.applicationContext
+            val sourceFolder = fileDirItems.first().getParentPath()
 
             // Azu 相簿（12/25）：不再跑 fixDateTaken；拍攝時間由 rescanPaths 放回來源原本的值。
-            // 用實際的目的路徑（保留兩者改過名的）：App 日期表、收藏、標籤跟著走（AzuDateTakenKeep.afterCopyMove）
-            org.fossify.gallery.azu.AzuDateTakenKeep.afterCopyMove(activity, results, isCopyOperation)
+            // 用實際的目的路徑（保留兩者改過名的）：App 日期表、收藏、標籤跟著走（AzuDateTakenKeep.afterCopyMove）。
+            // azu27 審查（Claude 第 1 項）：兩邊資料夾的重新整理等日期表搬好了才做（原本同時跑，重新整理可能先把來源的日期紀錄清掉）
+            org.fossify.gallery.azu.AzuDateTakenKeep.afterCopyMove(activity, results, isCopyOperation, sourceDates) {
+                app.rescanFolderMedia(destinationPath)
+                app.rescanFolderMedia(sourceFolder)
+            }
 
             if (!isCopyOperation) {
                 listener?.refreshItems()

@@ -1,11 +1,13 @@
 package org.fossify.gallery.azu
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** 試用1205-4 問題 1：批次改名後 App 的快取把拍攝日期存成今天 */
 class AzuMediaDatesTest {
+    private val root = listOf(java.io.File("src/main/kotlin/org/fossify/gallery"), java.io.File("app/src/main/kotlin/org/fossify/gallery")).first { it.isDirectory }
     private val july2023 = 1688356800000L        // 2023-07-03 12:00（+08:00 是 2023-07-03 中午）
     private val may2023 = 1682899200000L         // 2023-05-01
     private val fileTime2023 = 1688356800000L
@@ -51,33 +53,32 @@ class AzuMediaDatesTest {
     private val today = 1796956000000L
 
     @Test
-    fun restore_fileTimeStuckAtToday_noExif_fixesBothColumns() {
-        // 沒有 EXIF 的圖：掃描用檔案時間（今天）當拍攝日期，兩個都改回原本的
-        val (modified, taken) = AzuMediaDates.afterRestore(wanted = fileTime2023, fileModified = today, storeTaken = today)
-        assertEquals(fileTime2023, modified)
-        assertEquals(fileTime2023, taken)
+    fun restore_fileTimeStuckAtToday_fixesOnlyModified() {
+        // azu27 審查（Codex 第 1 項）：檔案時間卡在今天 → 只把修改時間改回原本的；
+        // 拍攝時間一律不推算、不寫（原本沒有 EXIF 的會拿修改時間當拍攝時間寫進去，原本 NULL 的就變成有值了）
+        assertEquals(fileTime2023, AzuMediaDates.afterRestore(wanted = fileTime2023, fileModified = today))
     }
 
     @Test
-    fun restore_fileTimeStuck_exifDateKept() {
-        // 有 EXIF 拍攝日期的：拍攝日期是對的，不動；只改修改時間
-        val (modified, taken) = AzuMediaDates.afterRestore(wanted = fileTime2023, fileModified = today, storeTaken = may2023)
-        assertEquals(fileTime2023, modified)
-        assertEquals(null, taken)
+    fun restore_neverReturnsATakenValue() {
+        // 回傳型別只有修改時間：沒有任何輸入能讓它給出要寫進媒體庫的拍攝時間
+        val r: Long? = AzuMediaDates.afterRestore(wanted = fileTime2023, fileModified = today)
+        assertEquals(fileTime2023, r)
+        val src = java.io.File(root, "azu/AzuKeepDates.kt").readText().replace("\r\n", "\n")
+        val fn = src.substringAfter("fun afterRestoreRescan(").substringBefore("\n    fun ")
+        assertTrue(fn.contains("DATE_MODIFIED"))
+        assertFalse("還原後不准寫媒體庫的拍攝時間", fn.contains("DATE_TAKEN"))
+        assertFalse("還原後不准改 App 快取的拍攝時間", fn.contains("m.taken"))
     }
 
     @Test
     fun restore_fileTimeOk_nothingToFix() {
-        val (modified, taken) = AzuMediaDates.afterRestore(wanted = fileTime2023, fileModified = fileTime2023 + 1000, storeTaken = fileTime2023)
-        assertEquals(null, modified)
-        assertEquals(null, taken)
+        assertEquals(null, AzuMediaDates.afterRestore(wanted = fileTime2023, fileModified = fileTime2023 + 1000))
     }
 
     @Test
     fun restore_unknownOriginal_nothingToFix() {
-        val (modified, taken) = AzuMediaDates.afterRestore(wanted = 0L, fileModified = today, storeTaken = today)
-        assertEquals(null, modified)
-        assertEquals(null, taken)
+        assertEquals(null, AzuMediaDates.afterRestore(wanted = 0L, fileModified = today))
     }
 
     // ---- 內容換過（覆蓋、旋轉、縮小、復原）：修改時間加 1 秒，Google 相簿才會換新圖（12/22 realme 實測） ----
@@ -101,13 +102,34 @@ class AzuMediaDatesTest {
 
     @Test
     fun revert_neverGoesBackToAnEarlierTime() {
-        // 覆蓋過一次（原圖 + 1 秒）再復原：不回到原圖的時間，而是 + 2 秒；之後再覆蓋是 + 3 秒，不會撞到第一次編輯的 + 1 秒
+        // 覆蓋過一次（原圖 + 1 秒）再復原：不回到原圖的時間，而是復原前的時間 + 1 秒（= 原圖 + 2 秒）；之後再覆蓋是 + 3 秒
         val edited = AzuMediaDates.afterContentChange(fileTime2023)
-        val reverted = AzuMediaDates.afterContentChange(edited, floor = fileTime2023)
+        val reverted = AzuMediaDates.afterContentChange(edited)
         assertEquals(fileTime2023 + 2000L, reverted)
         assertEquals(fileTime2023 + 3000L, AzuMediaDates.afterContentChange(reverted))
-        // 檔案時間比原圖早（例如別的程式改過）：至少是原圖的 + 1 秒
-        assertEquals(fileTime2023 + 1000L, AzuMediaDates.afterContentChange(may2023, floor = fileTime2023))
+    }
+
+    @Test
+    fun contentChange_alwaysTargetPlusOneSecond() {
+        // azu27 審查（Codex 第 16 項）：使用者規定「內容有變 = 寫入前這個目標檔的時間 + 1 秒」，不跟來源或備份比大小
+        // 來源 A 是 2020 年、目標 B 是 2025 年：A 另存蓋掉 B，B 是 2025 + 1 秒（原本會退回 2020 + 1 秒）
+        val a2020 = 1577836800000L
+        val b2025 = 1735689600000L
+        assertEquals(b2025 + 1000L, AzuMediaDates.afterSave(targetExisted = true, targetBefore = b2025, sourceTime = a2020))
+        // 另存成新檔：沿用來源的時間（不加 1 秒）
+        assertEquals(a2020, AzuMediaDates.afterSave(targetExisted = false, targetBefore = 0L, sourceTime = a2020))
+        // 復原：目標（編輯過的）時間 + 1 秒，不再跟原圖備份的時間比
+        assertEquals(may2023 + 1000L, AzuMediaDates.afterContentChange(may2023))
+        // 上層（編輯器、旋轉、縮小、復原）都走同一個算法
+        val edit = java.io.File(root, "activities/EditActivity.kt").readText().replace("\r\n", "\n")
+        assertTrue(edit.substringAfter("private fun azuTimeAfterSave(").substringBefore("\n    private fun ").contains("AzuMediaDates.afterSave(file.exists(), file.lastModified(), azuSourceLastModified)"))
+        assertTrue(edit.contains("AzuMediaDates.afterContentChange(azuTargetBefore)"))
+        assertTrue(edit.indexOf("val azuTargetBefore =") < edit.indexOf("contentResolver.openOutputStream(uri, \"wt\")"))
+        val act = java.io.File(root, "extensions/Activity.kt").readText().replace("\r\n", "\n")
+        assertEquals(2, Regex("AzuMediaDates\\.afterSave\\(").findAll(act).count())
+        assertFalse(act.contains("AzuMediaDates.afterContentChange(sourceTime)"))
+        val orig = java.io.File(root, "azu/AzuOriginals.kt").readText().replace("\r\n", "\n")
+        assertTrue(orig.contains("fun revertTime(backup: File, target: File): Long = AzuMediaDates.afterContentChange(target.lastModified())"))
     }
 
     @Test

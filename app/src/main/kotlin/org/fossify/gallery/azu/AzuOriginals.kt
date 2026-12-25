@@ -3,6 +3,9 @@ package org.fossify.gallery.azu
 import android.content.Context
 import android.os.Environment
 import android.util.LruCache
+import org.fossify.commons.helpers.AzuTakenKeep
+import org.fossify.commons.helpers.AzuTakenKeep.Taken
+import org.fossify.gallery.extensions.dateTakensDB
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.locks.ReentrantLock
@@ -15,6 +18,8 @@ import kotlin.concurrent.withLock
  * - 照片改名、搬到別的資料夾之後，打開那張照片時會用「檔案大小＋修改時間」認出來，把原圖接過去。
  * - 照片不見（刪除、丟進回收桶）超過 30 天，留著的原圖才會清掉；這段時間內還原回來照樣可以復原。
  * - 解除安裝 App 時，留著的原圖會一起被刪除。
+ * - azu27 審查（Codex 第 3 項）：第一次備份時一起記下原圖當時的拍攝日期（媒體庫的、App 日期表的，[Dates]），
+ *   key 是備份檔名；復原時放回這組值（原本用的是復原前那張的值：別張另存蓋過來的，復原後日期會是別張的）。
  */
 object AzuOriginals {
     private const val PREFS = "azu_originals"
@@ -45,6 +50,101 @@ object AzuOriginals {
 
     /** 照片不見了：第一次發現的時間 */
     private fun goneSince(context: Context) = context.getSharedPreferences("azu_edited_gone", Context.MODE_PRIVATE)
+
+    /** 備份當下記的拍攝日期，key 是備份檔名（改名、搬走接紀錄時不用跟著改） */
+    private fun datesPrefs(context: Context) = context.getSharedPreferences("azu_original_dates", Context.MODE_PRIVATE)
+
+    /**
+     * 備份當下原圖的拍攝日期：[store] 媒體庫的（只會是 Value、Null；null = 不知道），
+     * [app] App 日期表的值（null = 沒有紀錄），[appKnown] App 日期表有沒有查成功（查失敗就不動它）
+     */
+    data class Dates(val store: Taken?, val app: Long?, val appKnown: Boolean)
+
+    /** 存成字串：`s:<媒體庫>|<App 表>`，媒體庫是 `v:<毫秒>`、`null`、`-`（不知道），App 表是 `a:<毫秒>`、`none`、`-`（不知道） */
+    internal fun encodeDates(d: Dates): String {
+        val store = when (val t = d.store) {
+            is Taken.Value -> "v:${t.millis}"
+            Taken.Null -> "null"
+            else -> "-"
+        }
+        val app = when {
+            !d.appKnown -> "-"
+            d.app != null && d.app > 0L -> "a:${d.app}"
+            else -> "none"
+        }
+        return "s:$store|$app"
+    }
+
+    /** 讀不懂（舊版備份沒有記）回傳 null */
+    internal fun decodeDates(raw: Any?): Dates? {
+        if (raw !is String || !raw.startsWith("s:")) return null
+        val parts = raw.removePrefix("s:").split('|')
+        if (parts.size != 2) return null
+        val store: Taken? = when {
+            parts[0] == "null" -> Taken.Null
+            parts[0].startsWith("v:") -> parts[0].removePrefix("v:").toLongOrNull()?.takeIf { it > 0L }?.let { Taken.Value(it) }
+            else -> null
+        }
+        return when {
+            parts[1] == "-" -> Dates(store, null, appKnown = false)
+            parts[1] == "none" -> Dates(store, null, appKnown = true)
+            parts[1].startsWith("a:") -> parts[1].removePrefix("a:").toLongOrNull()?.takeIf { it > 0L }
+                ?.let { Dates(store, it, appKnown = true) } ?: Dates(store, null, appKnown = false)
+            else -> Dates(store, null, appKnown = false)
+        }
+    }
+
+    /** 現在（還沒覆蓋）這張照片的拍攝日期（背景執行緒） */
+    private fun currentDates(context: Context, path: String): Dates {
+        val store = AzuTakenKeep.before(context, path).takeIf { it is Taken.Value || it == Taken.Null }
+        return try {
+            Dates(store, context.dateTakensDB.getDateTakenOf(path)?.taken?.takeIf { it > 0L }, appKnown = true)
+        } catch (e: Exception) {
+            Dates(store, null, appKnown = false)
+        }
+    }
+
+    /** 這份備份記的拍攝日期；舊版備份沒有記回傳 null */
+    fun datesFor(context: Context, backup: File): Dates? = try {
+        decodeDates(datesPrefs(context).getString(backup.name, null))
+    } catch (e: Exception) {
+        null
+    }
+
+    /**
+     * 復原前呼叫（背景執行緒，寫回之前）：媒體庫的拍攝時間要放回哪個值，登記成這次操作（寫完要 commit），回傳操作編號。
+     * - 備份時有記：放回記的值；記的是「不知道」就不放回任何值（現在的值可能是別張蓋過來的），交給系統掃描。
+     * - 舊版備份沒有記：照舊保留現在的值（[current] 查現在的值）；Android 8～10 查不到（重試過）回傳 null，呼叫的地方停手（Codex 第 7 項）。
+     */
+    fun keepForRevert(path: String, dates: Dates?, sdk: Int = android.os.Build.VERSION.SDK_INT, current: () -> Taken): Long? {
+        if (dates != null) {
+            val store = dates.store
+            if (store == null) {
+                AzuTakenKeep.forget(listOf(path))
+                return 0L
+            }
+            return AzuTakenKeep.newOp().also { AzuTakenKeep.keep(path, store, it) }
+        }
+        val now = current()
+        if (AzuTakenKeep.mustStop(now, sdk)) return null
+        return AzuTakenKeep.newOp().also { AzuTakenKeep.keep(path, now, it) }
+    }
+
+    /** 復原寫好之後呼叫（背景執行緒）：App 日期表放回備份時的樣子（備份時沒有紀錄就刪掉；沒查成功、舊版備份不動） */
+    fun restoreAppDate(context: Context, path: String, dates: Dates?) {
+        if (dates == null || !dates.appKnown) return
+        AzuDateTakenKeep.applyAppEntry(
+            context, path, dates.app?.let { AzuDateTakenKeep.AppEntry.Put(it) } ?: AzuDateTakenKeep.AppEntry.Delete
+        )
+    }
+
+    /** 使用者手動「修正拍攝日期」之後呼叫：備份時記的日期作廢（之後復原不會把修好的日期改回去） */
+    fun forgetDates(context: Context, paths: Collection<String>) = lock.withLock {
+        val prefs = prefs(context)
+        val editor = datesPrefs(context).edit()
+        paths.forEach { p -> prefs.getString(key(p), null)?.let { editor.remove(it) } }
+        editor.commit()
+    }
 
     /** 同一個檔案可能寫成 /sdcard/... 或 /storage/emulated/0/...，統一成真正的路徑 */
     private fun key(path: String): String = try {
@@ -118,12 +218,21 @@ object AzuOriginals {
     /** 復原時用：這張照片留著的原圖（照片剛改名、搬過來的話，會先把紀錄接過來） */
     fun originalFor(context: Context, path: String): File? = if (has(context, path)) backupFile(context, path) else null
 
-    /** 覆蓋之前呼叫（背景執行緒）。已經有原圖就不再存。回傳 true 表示原圖已保留 */
-    fun backup(context: Context, path: String): Boolean = lock.withLock {
+    /**
+     * 覆蓋之前呼叫（背景執行緒）。已經有原圖就不再存。回傳 true 表示原圖已保留。
+     * 第一次備份時一起記下原圖現在的拍攝日期（[readDates]，Codex 第 3 項），復原時放回。
+     */
+    fun backup(context: Context, path: String, readDates: () -> Dates = { currentDates(context, path) }): Boolean = lock.withLock {
         cleanup(context)
         if (has(context, path)) return true
+        val dates = try {
+            readDates()
+        } catch (e: Exception) {
+            Dates(null, null, appKnown = false)
+        }
         val dst = copyOriginal(File(path), dir(context)) ?: return false
         try {
+            datesPrefs(context).edit().putString(dst.name, encodeDates(dates)).commit()
             prefs(context).edit().putString(key(path), dst.name).commit().also { changed() }
         } catch (e: Exception) {
             dst.delete()
@@ -169,17 +278,21 @@ object AzuOriginals {
     }
 
     /**
-     * 復原成原始照片後檔案要用的修改時間（復原前呼叫）：不是原封不動改回原圖的，而是「復原前的時間、原圖的時間」較晚的那個再加 1 秒。
+     * 復原成原始照片後檔案要用的修改時間（復原前呼叫）：不是原封不動改回原圖的，而是復原前這個檔的時間再加 1 秒。
      * 時間只往後走：改回原圖的時間的話，之後再編輯一次又會是「原圖 + 1 秒」，跟第一次編輯撞時間，
      * Google 相簿會拿出第一次編輯時快取的圖（見 AzuMediaDates.afterContentChange）。
+     * azu27 審查（Codex 第 16 項）：不再跟原圖備份的時間比大小（可能跳回另一個年份），一律「寫入前目標檔的時間 + 1 秒」。
      */
-    fun revertTime(backup: File, target: File): Long =
-        AzuMediaDates.afterContentChange(target.lastModified(), backup.lastModified())
+    @Suppress("UNUSED_PARAMETER")
+    fun revertTime(backup: File, target: File): Long = AzuMediaDates.afterContentChange(target.lastModified())
 
     /** 復原完成後呼叫：刪掉留著的原圖 */
     fun forget(context: Context, path: String) = lock.withLock {
         val k = key(path)
-        backupFile(context, path)?.delete()
+        backupFile(context, path)?.let { b ->
+            b.delete()
+            datesPrefs(context).edit().remove(b.name).commit()
+        }
         prefs(context).edit().remove(k).commit()
         if (!copies(context).contains(k)) {
             prints(context).edit().remove(k).apply()
@@ -321,6 +434,12 @@ object AzuOriginals {
         changed()
         // 沒有紀錄的孤兒檔案
         folder.listFiles()?.forEach { if (it.name !in kept) it.delete() }
+        // 備份已經不在的日期紀錄
+        val dates = datesPrefs(context)
+        val datesEditor = dates.edit()
+        var datesChanged = false
+        dates.all.keys.forEach { if (it !in kept) { datesEditor.remove(it); datesChanged = true } }
+        if (datesChanged) datesEditor.commit()
     }
 
     /**
@@ -356,6 +475,7 @@ object AzuOriginals {
         }
         copyEditor.commit()
         prefs.edit().clear().commit()
+        datesPrefs(context).edit().clear().commit()
         changed()
         dir(context).listFiles()?.forEach { it.delete() }
     }

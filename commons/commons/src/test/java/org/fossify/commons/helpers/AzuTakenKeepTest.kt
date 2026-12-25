@@ -167,7 +167,8 @@ class AzuTakenKeepTest {
     @Test
     fun writesAreVerified() {
         val keep = src("org/fossify/commons/helpers/AzuTakenKeep.kt")
-        val write = keep.substringAfter("fun write(context: Context, path: String, action: Action): Boolean {").substringBefore("\n    fun ")
+        val write = keep.substringAfter("fun write(context: Context, path: String, action: Action, expectId: FileId? = null): Boolean {").substringBefore("\n    fun ")
+        assertTrue(write.length > 200)
         // 用那一筆的 item URI 更新、檢查筆數、讀回比對 _ID 和值，失敗記 log；不准刪掉再新增
         assertTrue(write.contains("contentResolver.update(itemUri(row), values, null, null)"))
         assertTrue(write.contains("if (count != 1)"))
@@ -175,12 +176,165 @@ class AzuTakenKeepTest {
         assertTrue(write.contains("Log.w(TAG"))
         assertFalse(keep.contains("contentResolver.delete("))
         assertFalse(keep.contains("contentResolver.insert("))
-        // Android 11 以上 MediaProvider 不讓 App 改 datetaken（realme 實測「Ignoring mutation of datetaken」）：記 log、不再重試
+        // Android 11 以上 MediaProvider 不讓 App 改 datetaken（realme 實測「Ignoring mutation of datetaken」）
         assertFalse(AzuTakenKeep.platformRefusesWrites(28))
         assertFalse(AzuTakenKeep.platformRefusesWrites(29))
         assertTrue(AzuTakenKeep.platformRefusesWrites(30))
         assertTrue(AzuTakenKeep.platformRefusesWrites(36))
-        assertTrue(keep.contains("if (ok || !platformRefusesWrites()) scheduleRecheck("))
+    }
+
+    @Test
+    fun android11AndUpNeverSendsAWrite() {
+        // azu27 審查（Codex 第 2 項）：使用者規定 Android 11（API 30）以上連寫入請求都不送，只讀、比對、記 log
+        assertTrue(AzuTakenKeep.mayWriteTaken(26))
+        assertTrue(AzuTakenKeep.mayWriteTaken(29))
+        assertFalse(AzuTakenKeep.mayWriteTaken(30))
+        assertFalse(AzuTakenKeep.mayWriteTaken(36))
+        val keep = src("org/fossify/commons/helpers/AzuTakenKeep.kt")
+        val write = keep.substringAfter("fun write(context: Context, path: String, action: Action, expectId: FileId? = null): Boolean {").substringBefore("\n    fun ")
+        // 判斷在送出 update 之前（原本是 update 回 0 筆才發現）
+        assertTrue(write.indexOf("if (!mayWriteTaken()) {") in 0 until write.indexOf("contentResolver.update("))
+        val gate = write.substringAfter("if (!mayWriteTaken()) {").substringBefore("\n        }")
+        assertTrue(gate.contains("return false"))
+        // 掃描後也是先判斷、只記 log，不叫 write
+        val after = keep.substringAfter("fun afterScan(").substringBefore("\n    /** 晚到的掃描")
+        assertTrue(after.indexOf("if (!mayWriteTaken()) {") in 0 until after.indexOf("write(context, path, action, expectId = id)"))
+        assertTrue(after.substringAfter("if (!mayWriteTaken()) {").substringBefore("\n                }").contains("continue"))
+        // 整個檔案裡會改 DATE_TAKEN 的只有 write() 那一份 ContentValues
+        assertEquals(1, Regex("""put\(MediaStore\.Images\.ImageColumns\.DATE_TAKEN""").findAll(keep).count())
+        assertEquals(1, Regex("""putNull\(MediaStore\.Images\.ImageColumns\.DATE_TAKEN""").findAll(keep).count())
+        assertTrue(write.contains("put(MediaStore.Images.ImageColumns.DATE_TAKEN"))
+    }
+
+    @Test
+    fun copiesSplitModifiedFromTakenAndSkipTakenOnAndroid11() {
+        // azu27 審查（Codex 第 2 項）：複製保留日期的兩個地方，修改時間和拍攝時間分開寫；拍攝時間只在 Android 8～10、來源有有效值時寫
+        listOf(
+            src("org/fossify/commons/asynctasks/CopyMoveTask.kt").substringAfter("private fun copyOldLastModified(").substringBefore("\n}"),
+            src("org/fossify/commons/extensions/Activity-sdk30.kt").substringAfter("fun BaseSimpleActivity.copyOldLastModified(").substringBefore("\n}"),
+        ).forEach { fn ->
+            assertTrue(fn.contains("val modified = ContentValues().apply { put(MediaStore.Images.Media.DATE_MODIFIED, dateModified) }"))
+            assertTrue(fn.contains("val taken = ContentValues().apply { put(MediaStore.Images.Media.DATE_TAKEN, dateTaken) }"))
+            assertTrue(Regex("""if \((org\.fossify\.commons\.helpers\.)?AzuTakenKeep\.mayWriteTaken\(\) && dateTaken > 0L\) \{""").containsMatchIn(fn))
+            assertTrue(fn.indexOf("mayWriteTaken()") < fn.indexOf("val taken = ContentValues()"))
+            // 同一份 ContentValues 不會同時有兩個欄位
+            assertFalse(fn.contains("put(MediaStore.Images.Media.DATE_MODIFIED, dateModified)\n                    put(MediaStore.Images.Media.DATE_TAKEN"))
+            assertEquals(1, Regex("""DATE_TAKEN, dateTaken""").findAll(fn).count())
+        }
+    }
+
+    @Test
+    fun queriesAreRetriedBeforeCountingAsFailed() {
+        // azu27 審查（Codex 第 7 項）：媒體庫忙的時候第一次查詢常失敗：先重試
+        var calls = 0
+        val pauses = ArrayList<Int>()
+        val logged = ArrayList<Int>()
+        val got = AzuTakenKeep.retry(3, pause = { pauses.add(it) }, log = { a, _ -> logged.add(a) }) {
+            calls++
+            if (calls < 3) throw IllegalStateException("busy") else "ok"
+        }
+        assertEquals("ok", got)
+        assertEquals(3, calls)
+        assertEquals(listOf(1, 2), pauses)
+        assertEquals(listOf(1, 2), logged)    // 每次失敗都記 log
+        // 一直拿不到 cursor（null）：試滿次數回傳 null，不會多等最後一次
+        calls = 0
+        pauses.clear()
+        assertNull(AzuTakenKeep.retry<String>(3, pause = { pauses.add(it) }, log = { _, _ -> }) { calls++; null })
+        assertEquals(3, calls)
+        assertEquals(listOf(1, 2), pauses)
+        // 一直丟例外：試滿次數回傳 null
+        calls = 0
+        logged.clear()
+        assertNull(AzuTakenKeep.retry<String>(3, pause = {}, log = { a, _ -> logged.add(a) }) { calls++; throw IllegalStateException("busy") })
+        assertEquals(3, calls)
+        assertEquals(listOf(1, 2, 3), logged)
+        // 第一次就成功不等
+        pauses.clear()
+        assertEquals(5, AzuTakenKeep.retry(3, pause = { pauses.add(it) }, log = { _, _ -> }) { 5 })
+        assertTrue(pauses.isEmpty())
+        // 記憶體不足不重試
+        calls = 0
+        try {
+            AzuTakenKeep.retry<String>(3, pause = {}, log = { _, _ -> }) { calls++; throw OutOfMemoryError() }
+            assertTrue(false)
+        } catch (e: OutOfMemoryError) {
+        }
+        assertEquals(1, calls)
+        val keep = src("org/fossify/commons/helpers/AzuTakenKeep.kt")
+        val query = keep.substringAfter("fun queryRows(").substringBefore("\n    /** 查一個路徑")
+        assertTrue(query.contains("retry(QUERY_TRIES)"))
+        assertEquals(3, AzuTakenKeep.QUERY_TRIES)
+    }
+
+    @Test
+    fun irreversibleStepsStopWhenTheOldValueIsUnknownOnAndroid8To10() {
+        // azu27 審查（Codex 第 7 項）：重試過還是查詢失敗，Android 8～10 會覆蓋、搬走、刪掉原檔的動作要停手（掃描後放不回去）
+        assertTrue(AzuTakenKeep.mustStop(Taken.Failed, 28))
+        assertTrue(AzuTakenKeep.mustStop(Taken.Failed, 29))
+        // Android 11 以上本來就不寫，查不到也不影響結果
+        assertFalse(AzuTakenKeep.mustStop(Taken.Failed, 30))
+        // 其他四種都知道原本是什麼（或確定沒有），照做
+        listOf(Taken.Absent, Taken.Null, Taken.Zero, Taken.Value(systemUtc)).forEach { assertFalse(it.toString(), AzuTakenKeep.mustStop(it, 28)) }
+        // 每個會動原檔的地方都有擋
+        val task = src("org/fossify/commons/asynctasks/CopyMoveTask.kt").substringAfter("private fun copyFile(").substringBefore("private fun updateLastModifiedValues(")
+        assertTrue(task.indexOf("AzuTakenKeep.before(") < task.indexOf("AzuTakenKeep.mustStop(takenBefore)"))
+        assertTrue(task.indexOf("AzuTakenKeep.mustStop(takenBefore)") < task.indexOf("AzuTransfer.copy("))
+        val base = src("org/fossify/commons/activities/BaseSimpleActivity.kt")
+        val fast = base.substringAfter("val updatedPaths = ArrayList<String>(fileDirItems.size)").substringBefore("runOnUiThread {")
+        assertTrue(fast.indexOf("AzuTakenKeep.mustStop(takenBefore.taken(oldFileDirItem.path))") in 0 until fast.indexOf(".renameTo(newFile)"))
+        val act = src("org/fossify/commons/extensions/Activity.kt")
+        val entry = act.substringAfter("private fun BaseSimpleActivity.renameCasually(").substringBefore("private fun BaseSimpleActivity.azuRenameCasually(")
+        assertEquals(2, Regex("""azuStopForUnknownTaken\(takenBefore, callback\)""").findAll(entry).count())
+        val keep = src("org/fossify/commons/helpers/AzuTakenKeep.kt")
+        val start = keep.substringAfter("fun startOrNull(").substringBefore("\n    }")
+        assertTrue(start.indexOf("if (mustStop(taken)) {") in 0 until start.indexOf("keep(path, taken, op"))
+    }
+
+    @Test
+    fun plainScansNeedTheSameFileIdentity() {
+        // azu27 審查（Codex 第 8 項）：沒有操作紀錄的一般掃描，掃描前後檔案身分要一樣（同一路徑換上一樣大小的別張擋得住）
+        val p = "/sdcard/DCIM/a.jpg"
+        val rows = AzuTakenKeep.Rows(mapOf(p to AzuTakenKeep.Row(7L, Taken.Value(systemUtc), 95366L, 1)), emptySet())
+        val snap = AzuTakenKeep.Snapshot(rows, mapOf(p to 95366L), mapOf(p to idA))
+        assertEquals(Taken.Value(systemUtc), snap.taken(p, idA))
+        assertEquals(Taken.Failed, snap.taken(p, idB))      // 換成一樣大小的另一張
+        assertEquals(Taken.Failed, snap.taken(p, null))     // 現在拿不到身分
+        assertEquals(Taken.Failed, AzuTakenKeep.Snapshot(rows, mapOf(p to 95366L)).taken(p, idA)) // 掃描前沒記到身分
+        assertFalse(AzuTakenKeep.sameFile(null, null))
+        assertFalse(AzuTakenKeep.sameFile(idA, idB))
+        assertTrue(AzuTakenKeep.sameFile(idA, FileId(1L, 100L, 95366L)))
+        val keep = src("org/fossify/commons/helpers/AzuTakenKeep.kt")
+        assertTrue(keep.contains("val ids = paths.associateWith { fileId(it) }"))
+        val after = keep.substringAfter("fun afterScan(").substringBefore("\n    /** 晚到的掃描")
+        assertTrue(after.contains("snapshot.taken(path, id)"))
+        assertTrue(after.contains("write(context, path, action, expectId = id)"))
+        // 寫之前再核對一次
+        val write = keep.substringAfter("fun write(context: Context, path: String, action: Action, expectId: FileId? = null): Boolean {").substringBefore("\n    fun ")
+        assertTrue(write.indexOf("if (expectId != null && !sameFile(expectId, fileId(path))) {") in 0 until write.indexOf("contentResolver.update("))
+        // 延遲檢查：一律核對身分（原本只有操作紀錄的才核對），拿不到身分就不排
+        val recheck = keep.substringAfter("private fun scheduleRecheck(").substringBefore("\n    /**")
+        assertTrue(recheck.contains("if (id == null) return"))
+        assertTrue(recheck.contains("if (!sameFile(id, fileId(path))) return@ensureBackgroundThread"))
+        assertTrue(recheck.contains("write(app, path, action, expectId = id)"))
+        assertFalse(recheck.contains("fromEntry"))
+    }
+
+    @Test
+    fun sdCardRenameAlsoKeepsTheDate() {
+        // azu27 審查（Codex 第 14 項）：記憶卡（Android 8～10 走 SAF）改名：改名前查好，確定新名字在了才登記，再掃描
+        val act = src("org/fossify/commons/extensions/Activity.kt")
+        val saf = act.substringAfter("} else if (needsStupidWritePermissions(newPath)) {").substringBefore("} else renameCasually(")
+        val before = saf.indexOf("AzuTakenKeep.before(applicationContext, oldPath)")
+        val rename = saf.indexOf("DocumentsContract.renameDocument(")
+        val exists = saf.indexOf("if (azuIsFile && !getDoesFilePathExist(newPath)) {")
+        val keep = saf.indexOf("AzuTakenKeep.keepCommitted(newPath, takenBefore, source = oldPath)")
+        val scan = saf.indexOf("rescanPaths(arrayListOf(oldPath, newPath))")
+        assertTrue(before in 0 until rename)
+        assertTrue(saf.indexOf("AzuTakenKeep.mustStop(takenBefore)") in before until rename)
+        assertTrue(exists in rename until keep)
+        assertTrue(keep in exists until scan)
+        assertTrue(saf.indexOf("updateInMediaStore(oldPath, newPath)") in keep until scan)
     }
 
     @Test
@@ -194,9 +348,9 @@ class AzuTakenKeepTest {
         // 交回實際的目的路徑（保留兩者改過名的）
         assertTrue(copyFile.contains("mResults.add(source.path to destination.path)"))
         assertTrue(task.contains("listener.copySucceededWithResults("))
-        // 來源沒有拍攝時間不寫 0
-        assertTrue(task.contains("if (dateTaken > 0L) put(MediaStore.Images.Media.DATE_TAKEN, dateTaken)"))
-        assertTrue(src("org/fossify/commons/extensions/Activity-sdk30.kt").contains("if (dateTaken > 0L) put(MediaStore.Images.Media.DATE_TAKEN, dateTaken)"))
+        // 來源沒有拍攝時間不寫 0（詳見 copiesSplitModifiedFromTakenAndSkipTakenOnAndroid11）
+        assertTrue(task.contains("if (AzuTakenKeep.mayWriteTaken() && dateTaken > 0L) {"))
+        assertTrue(src("org/fossify/commons/extensions/Activity-sdk30.kt").contains("if (org.fossify.commons.helpers.AzuTakenKeep.mayWriteTaken() && dateTaken > 0L) {"))
 
         val base = src("org/fossify/commons/activities/BaseSimpleActivity.kt")
         val fast = base.substringAfter("val updatedPaths = ArrayList<String>(fileDirItems.size)").substringBefore("runOnUiThread {")
@@ -210,7 +364,10 @@ class AzuTakenKeepTest {
         assertTrue(entry.contains("if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {"))
         val ui = entry.substringAfterLast("} else {")
         assertTrue(ui.indexOf("ensureBackgroundThread {") in 0 until ui.indexOf("AzuTakenKeep.before("))
-        assertTrue(ui.indexOf("AzuTakenKeep.before(") < ui.indexOf("runOnUiThread { azuRenameCasually("))
+        // 查完回主執行緒：先看要不要停手（Codex 第 7 項），才改名
+        val back = ui.substringAfter("AzuTakenKeep.before(").substringAfter("runOnUiThread {")
+        assertTrue(ui.indexOf("AzuTakenKeep.before(") < ui.indexOf("runOnUiThread {"))
+        assertTrue(back.indexOf("if (azuStopForUnknownTaken(takenBefore, callback)) return@runOnUiThread") in 0 until back.indexOf("azuRenameCasually("))
         assertFalse(entry.contains("VERSION_CODES.R"))
         val rename = act.substringAfter("private fun BaseSimpleActivity.azuRenameCasually(").substringBefore("\nfun ")
         val direct = rename.substringAfter("if (azuDirect == org.fossify.commons.helpers.AzuRenameMode.Result.RENAMED) {").substringBefore("val tempFile = try {")

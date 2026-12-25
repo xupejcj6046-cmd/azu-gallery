@@ -70,11 +70,26 @@ class AzuIntentGuardTest {
 
     @Test
     fun overwriteNeedsDatesKept() {
-        // Codex 審查 12/25 第 5 項：EXIF 讀失敗或日期抄不過去，不准蓋掉原檔；另存新檔照常
-        assertFalse(AzuIntentGuard.mayWrite(overwriting = true, exifReadFailed = true, datesVerified = true))
-        assertFalse(AzuIntentGuard.mayWrite(overwriting = true, exifReadFailed = false, datesVerified = false))
-        assertTrue(AzuIntentGuard.mayWrite(overwriting = true, exifReadFailed = false, datesVerified = true))
-        assertTrue(AzuIntentGuard.mayWrite(overwriting = false, exifReadFailed = true, datesVerified = false))
+        // Codex 審查 12/25 第 5 項：EXIF 讀失敗或日期抄不過去，不准寫
+        assertFalse(AzuIntentGuard.mayWrite(mustKeepDates = true, exifReadFailed = true, datesVerified = true))
+        assertFalse(AzuIntentGuard.mayWrite(mustKeepDates = true, exifReadFailed = false, datesVerified = false))
+        assertTrue(AzuIntentGuard.mayWrite(mustKeepDates = true, exifReadFailed = false, datesVerified = true))
+        // 只有裁切給別的 App（不是照片本身）不管日期
+        assertTrue(AzuIntentGuard.mayWrite(mustKeepDates = false, exifReadFailed = true, datesVerified = false))
+    }
+
+    @Test
+    fun saveAsCopyAlsoNeedsDatesKept() {
+        // azu27 審查（Codex 第 6 項）：另存新檔也要保住拍攝日期：判斷看「是不是裁切給別的 App」，不再看「目標檔在不在」
+        val root = listOf(java.io.File("src/main/kotlin/org/fossify/gallery"), java.io.File("app/src/main/kotlin/org/fossify/gallery")).first { it.isDirectory }
+        val edit = java.io.File(root, "activities/EditActivity.kt").readText().replace("\r\n", "\n")
+        val save = edit.substringAfter("private fun saveBitmapToPath(").substringBefore("\n    private fun ")
+        assertTrue(save.contains("AzuIntentGuard.mayWrite(!isCropIntent, azuExifReadFailed, datesVerified = true)"))
+        assertTrue(save.contains("azuEncodeWithExif(mustKeepDates = !isCropIntent)"))
+        assertFalse(save.contains("mayWrite(file.exists()"))
+        assertFalse(save.contains("mustKeepDates = file.exists()"))
+        // 主要的寫法（暫存檔再換上）抄 EXIF 失敗就整個不寫（prepare 回傳 false）
+        assertTrue(save.contains("AzuSafeWrite.replace(file, prepare = { tmp -> AzuKeepDates.writeExif(this, oldExif, tmp.path) })"))
     }
 
     @Test

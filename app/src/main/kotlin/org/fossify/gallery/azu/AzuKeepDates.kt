@@ -155,33 +155,21 @@ object AzuKeepDates {
     }
 
     /**
-     * 從回收桶還原、重新掃描完之後呼叫：檔案時間改不回去（Android 8～10）就把媒體庫的修改時間改回去，
-     * 沒有 EXIF 日期的連拍攝日期也改回去（掃描拿了今天的檔案時間充當）。App 自己的快取也一起改。
+     * 從回收桶還原、重新掃描完之後呼叫：檔案時間改不回去（Android 8～10）就把媒體庫的修改時間改回去，App 自己的快取也一起改。
+     * azu27 審查（Codex 第 1 項）：只改修改時間；拍攝時間不推算、不寫（媒體庫的由 AzuTakenKeep 放回丟進來時記的原值，
+     * Android 11 以上連請求都不送）。
      */
     fun afterRestoreRescan(context: Context, path: String, time: Long) {
         if (time <= 0L) return
-        val file = File(path)
-        val uri = MediaStore.Files.getContentUri("external")
-        val storeTaken = try {
-            context.contentResolver.query(uri, arrayOf(MediaStore.Images.ImageColumns.DATE_TAKEN), "${MediaStore.MediaColumns.DATA} = ?", arrayOf(path), null)
-                ?.use { c -> if (c.moveToFirst() && !c.isNull(0)) c.getLong(0) else 0L } ?: 0L
-        } catch (e: Exception) {
-            0L
-        }
-        val (modified, taken) = AzuMediaDates.afterRestore(time, file.lastModified(), storeTaken)
-        if (modified == null) return
+        val modified = AzuMediaDates.afterRestore(time, File(path).lastModified()) ?: return
         try {
-            val values = ContentValues().apply {
-                put(MediaStore.MediaColumns.DATE_MODIFIED, modified / 1000)
-                if (taken != null) put(MediaStore.Images.ImageColumns.DATE_TAKEN, taken)
-            }
-            context.contentResolver.update(uri, values, "${MediaStore.MediaColumns.DATA} = ?", arrayOf(path))
+            val values = ContentValues().apply { put(MediaStore.MediaColumns.DATE_MODIFIED, modified / 1000) }
+            context.contentResolver.update(MediaStore.Files.getContentUri("external"), values, "${MediaStore.MediaColumns.DATA} = ?", arrayOf(path))
         } catch (ignored: Exception) {
         }
         try {
             context.mediaDB.getMediaFromPath(path).firstOrNull()?.let { m ->
                 m.modified = modified
-                if (taken != null) m.taken = taken
                 context.mediaDB.insert(m)
             }
         } catch (ignored: Exception) {

@@ -137,11 +137,12 @@ object AzuIntentGuard {
     }
 
     /**
-     * 存檔能不能寫進目標（Codex 審查 12/25 第 5 項）：要蓋掉已經存在的檔（[overwriting]）時，
-     * 原圖 EXIF 讀的時候出錯、或拍攝日期（含時區、次秒）抄過去讀回來對不上，就不寫，原檔保留。另存新檔不受影響。
+     * 存檔能不能寫進目標（Codex 審查 12/25 第 5 項）：原圖 EXIF 讀的時候出錯、或拍攝日期（含時區、次秒）抄過去讀回來對不上，就不寫。
+     * azu27 審查（Codex 第 6 項）：另存新檔也一樣（副本的拍攝日期也不能不見）；[mustKeepDates] 只有「裁切給別的 App」是 false。
+     * 原圖本來就沒有 EXIF 日期的（讀得到、只是沒有）不算出錯，照常存。
      */
-    fun mayWrite(overwriting: Boolean, exifReadFailed: Boolean, datesVerified: Boolean): Boolean =
-        !overwriting || (!exifReadFailed && datesVerified)
+    fun mayWrite(mustKeepDates: Boolean, exifReadFailed: Boolean, datesVerified: Boolean): Boolean =
+        !mustKeepDates || (!exifReadFailed && datesVerified)
 
     /**
      * 別的 App 給的網址，能不能照提供者說的「實際檔案路徑」（_data）直接開檔（Codex 審查 12/25 第 3 項）：

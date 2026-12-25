@@ -22,6 +22,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.exifinterface.media.ExifInterface
 import org.fossify.gallery.azu.AzuKeepDates
 import org.fossify.gallery.azu.AzuMediaDates
+import org.fossify.gallery.azu.AzuDateTakenKeep
 import org.fossify.gallery.azu.AzuOriginals
 import org.fossify.gallery.azu.AzuSafeWrite
 import com.bumptech.glide.Glide
@@ -317,9 +318,11 @@ fun BaseSimpleActivity.toggleFileVisibility(oldPath: String, hide: Boolean, call
 /**
  * Azu 相簿（12/25，azu27 審查第 5 項）：callback 多帶「來源 → 實際目的路徑」（保留兩者改過名的是新名字，跳過和失敗的不在裡面），
  * 拍攝日期、收藏、標籤、掃描都用這份（交給 AzuDateTakenKeep.afterCopyMove），不要再用「目的資料夾/原檔名」猜。
+ * azu27 審查（Claude 第 1 項）：再多帶 [sourceDates]：動作前在背景讀好的來源 App 日期表紀錄（見 AzuDateTakenKeep.readAppDates）。
  */
 fun BaseSimpleActivity.tryCopyMoveFilesTo(
-    fileDirItems: ArrayList<FileDirItem>, isCopyOperation: Boolean, callback: (destinationPath: String, results: List<Pair<String, String>>) -> Unit
+    fileDirItems: ArrayList<FileDirItem>, isCopyOperation: Boolean,
+    callback: (destinationPath: String, results: List<Pair<String, String>>, sourceDates: Map<String, Long?>?) -> Unit
 ) {
     if (fileDirItems.isEmpty()) {
         toast(org.fossify.commons.R.string.unknown_error_occurred)
@@ -331,8 +334,14 @@ fun BaseSimpleActivity.tryCopyMoveFilesTo(
         val destination = it
         handleSAFDialog(source) {
             if (it) {
-                copyMoveFilesTo(fileDirItems, source.trimEnd('/'), destination, isCopyOperation, true, config.shouldShowHidden) { dest ->
-                    callback(dest, copyMoveResults)
+                // 動作前先在背景把來源的 App 日期表紀錄讀進記憶體（搬的過程中別的重新整理可能先把來源那筆清掉）
+                ensureBackgroundThread {
+                    val sourceDates = AzuDateTakenKeep.readAppDates(applicationContext, fileDirItems.map { item -> item.path })
+                    runOnUiThread {
+                        copyMoveFilesTo(fileDirItems, source.trimEnd('/'), destination, isCopyOperation, true, config.shouldShowHidden) { dest ->
+                            callback(dest, copyMoveResults, sourceDates)
+                        }
+                    }
                 }
             }
         }
@@ -368,6 +377,7 @@ fun BaseSimpleActivity.movePathsInRecycleBin(paths: ArrayList<String>, callback:
         val takenBefore = org.fossify.commons.helpers.AzuTakenKeep.queryRows(applicationContext, paths)
         val takenToSave = HashMap<String, org.fossify.gallery.azu.AzuTrashTaken.Saved>()
         var keepFailed = 0
+        var unknownTaken = 0
         fun saved(source: String) = org.fossify.gallery.azu.AzuTrashTaken.Saved(
             takenBefore.taken(source).takeIf { it is org.fossify.commons.helpers.AzuTakenKeep.Taken.Value || it == org.fossify.commons.helpers.AzuTakenKeep.Taken.Null },
             try {
@@ -378,6 +388,11 @@ fun BaseSimpleActivity.movePathsInRecycleBin(paths: ArrayList<String>, callback:
         )
 
         for (source in paths) {
+            // azu27 審查（Codex 第 7 項）：Android 8～10 重試過還是查不到原本的拍攝時間，還原時就放不回去：這一張不丟（原檔不動）
+            if (org.fossify.commons.helpers.AzuTakenKeep.mustStop(takenBefore.taken(source))) {
+                unknownTaken++
+                continue
+            }
             if (OTGPath.isNotEmpty() && source.startsWith(OTGPath)) {
                 val destination = "$recycleBinPath/$source"
                 // azu27 審查（Codex 第 9、10 項，Claude 第 5 項）：每一張在回收桶的鎖裡做完，跟自動清理、補建、還原錯開
@@ -488,6 +503,7 @@ fun BaseSimpleActivity.movePathsInRecycleBin(paths: ArrayList<String>, callback:
         }
         org.fossify.gallery.azu.AzuTrashTaken.saveAll(this, takenToSave)
         if (keepFailed > 0) toast(getString(R.string.azu_bin_keep_old_failed, keepFailed))
+        if (unknownTaken > 0) toast(getString(org.fossify.commons.R.string.azu_taken_unknown_skipped, unknownTaken))
         callback?.invoke(pathsCnt == 0)
     }
 }
@@ -805,6 +821,11 @@ fun AppCompatActivity.fixDateTakenByUser(
         ensureBackgroundThread {
             // Azu 相簿（12/25）：使用者要照 EXIF 重算，之前動作記下的拍攝時間不准在之後的掃描又放回去
             org.fossify.commons.helpers.AzuTakenKeep.forget(paths)
+            // azu27 審查（Codex 第 3 項）：原圖備份時記的日期也作廢（之後「復原成原始照片」不會把修好的日期改回去）
+            org.fossify.gallery.azu.AzuOriginals.forgetDates(this, paths)
+            // azu27 審查（Codex 第 2 項）：Android 11 以上不送出改媒體庫拍攝時間的請求（使用者規定；系統本來也會忽略），
+            // 只改 App 自己的日期表（相簿顯示、排序用的）
+            val writeStore = org.fossify.commons.helpers.AzuTakenKeep.mayWriteTaken()
             val dateTakens = ArrayList<DateTaken>()
 
             for (path in paths) {
@@ -818,18 +839,20 @@ fun AppCompatActivity.fixDateTakenByUser(
                     // sample dates: 2015-07-26T14:55:23, 2018:09:05 15:09:05
                     val timestamp = org.fossify.gallery.azu.AzuDateTaken.parse(dateTime, offset) ?: continue
 
-                    val uri = getFileUri(path)
-                    ContentProviderOperation.newUpdate(uri).apply {
-                        val selection = "${Images.Media.DATA} = ?"
-                        val selectionArgs = arrayOf(path)
-                        withSelection(selection, selectionArgs)
-                        withValue(Images.Media.DATE_TAKEN, timestamp)
-                        operations.add(build())
-                    }
+                    if (writeStore) {
+                        val uri = getFileUri(path)
+                        ContentProviderOperation.newUpdate(uri).apply {
+                            val selection = "${Images.Media.DATA} = ?"
+                            val selectionArgs = arrayOf(path)
+                            withSelection(selection, selectionArgs)
+                            withValue(Images.Media.DATE_TAKEN, timestamp)
+                            operations.add(build())
+                        }
 
-                    if (operations.size % BATCH_SIZE == 0) {
-                        contentResolver.applyBatch(MediaStore.AUTHORITY, operations)
-                        operations.clear()
+                        if (operations.size % BATCH_SIZE == 0) {
+                            contentResolver.applyBatch(MediaStore.AUTHORITY, operations)
+                            operations.clear()
+                        }
                     }
 
                     mediaDB.updateFavoriteDateTaken(path, timestamp)
@@ -864,9 +887,8 @@ fun AppCompatActivity.fixDateTakenByUser(
                 return@ensureBackgroundThread
             }
 
-            val resultSize = contentResolver.applyBatch(MediaStore.AUTHORITY, operations).size
-            if (resultSize == 0) {
-                didUpdateFile = false
+            if (writeStore && operations.isNotEmpty()) {
+                contentResolver.applyBatch(MediaStore.AUTHORITY, operations)
             }
 
             if (hasRescanned || pathsToRescan.isEmpty()) {
@@ -927,7 +949,8 @@ fun BaseSimpleActivity.saveRotatedImageToFile(
     val copyJpg = oldPath.isJpg() && newPath.isJpg()
     val oldLastModified = File(oldPath).lastModified()
     // 存好的檔要用的修改時間：新檔照原圖的；蓋掉已經存在的檔（原地旋轉）是再加 1 秒，Google 相簿才會換新圖
-    val savedTime = if (File(newPath).exists()) AzuMediaDates.afterContentChange(oldLastModified) else oldLastModified
+    // azu27 審查（Codex 第 16 項）：蓋掉的是別張已經存在的檔時，用那個檔自己的時間 + 1 秒（不是原圖的），跟 AzuSafeWrite 同一個算法
+    val savedTime = AzuMediaDates.afterSave(File(newPath).exists(), File(newPath).lastModified(), oldLastModified)
     // 要重新存圖的，原本的 EXIF（拍攝日期、時區）先讀起來，存完再寫回去。
     // azu27 審查（Codex 第 5 項）：讀的時候出錯不能當成「本來就沒有 EXIF」（存回去拍攝日期就不見了），停手、原檔不動
     val oldExif: ExifInterface? = if (copyJpg) null else when (val read = AzuKeepDates.readExif(this, oldPath)) {
@@ -942,10 +965,19 @@ fun BaseSimpleActivity.saveRotatedImageToFile(
     val rotateTmp: (String) -> Boolean = { p -> AzuKeepDates.rotateKeepingDates(p) { saveExifRotation(ExifInterface(it), newDegrees); true } }
     try {
         // Azu 相簿（12/25）：寫檔前記下拍攝時間，寫好了才 commit，掃描完放回同一個值；
-        // 只有原地旋轉記它自己的，另存（新檔、或蓋掉別張已經存在的檔）內容是原圖的，記原圖的值
-        val takenOp = org.fossify.commons.helpers.AzuTakenKeep.start(this, newPath, from = if (newPath == oldPath) newPath else oldPath)
+        // 只有原地旋轉記它自己的，另存（新檔、或蓋掉別張已經存在的檔）內容是原圖的，記原圖的值。
+        // azu27 審查（Codex 第 7 項）：Android 8～10 重試過還是查不到原本的值就不轉（掃描後放不回去），原檔不動
+        val takenOp = org.fossify.commons.helpers.AzuTakenKeep.startOrNull(this, newPath, from = if (newPath == oldPath) newPath else oldPath)
+        if (takenOp == null) {
+            if (showToasts) toast(getString(org.fossify.commons.R.string.azu_taken_unknown_skipped, 1))
+            onFailure()
+            return
+        }
+        // azu27 審查（Codex 第 15 項）：另存的，App 日期表要跟著原圖（寫檔前先讀原圖的紀錄）
+        val sourceApp = if (newPath == oldPath) null else AzuDateTakenKeep.appTakenOf(this, oldPath)
         // 要蓋掉已經存在的檔案（原地旋轉，或另存時選了已有的檔名）：先把它備份到 App 裡，之後可以「復原成原始照片」
         if (File(newPath).exists() && !AzuOriginals.backup(this, newPath)) {
+            org.fossify.commons.helpers.AzuTakenKeep.forget(listOf(newPath))
             if (showToasts) toast(R.string.azu_backup_failed)
             onFailure()
             return
@@ -997,6 +1029,8 @@ fun BaseSimpleActivity.saveRotatedImageToFile(
             return
         }
         org.fossify.commons.helpers.AzuTakenKeep.commit(newPath, takenOp)
+        // 另存的：目的路徑以前那張的 App 日期紀錄換成原圖的（原圖沒有就刪掉），在重新整理之前做
+        if (newPath != oldPath) AzuDateTakenKeep.afterSaveAs(this, oldPath, newPath, sourceApp)
         fileRotatedSuccessfully(newPath, savedTime, oldLastModified)
         // 掃描會照檔案時間重寫媒體庫日期；記憶卡上檔案時間改不了時，掃完再改媒體庫的
         rescanPaths(arrayListOf(newPath)) { AzuKeepDates.afterRescan(this, newPath, savedTime) }
@@ -1018,8 +1052,9 @@ fun Activity.tryRotateByExif(path: String, degrees: Int, showToasts: Boolean, ca
     return try {
         val file = File(path)
         val oldLastModified = file.lastModified()
-        // Azu 相簿（12/25）：寫檔前記下拍攝時間，寫好了才 commit，掃描完放回同一個值（Android 11 以上換檔時媒體庫那筆會被刪掉重建）
-        val takenOp = org.fossify.commons.helpers.AzuTakenKeep.start(this, path)
+        // Azu 相簿（12/25）：寫檔前記下拍攝時間，寫好了才 commit，掃描完放回同一個值（Android 11 以上換檔時媒體庫那筆會被刪掉重建）。
+        // azu27 審查（Codex 第 7 項）：Android 8～10 查不到原本的值就不在這裡轉（回傳 false，一般流程會再查一次、還是不行就停手）
+        val takenOp = org.fossify.commons.helpers.AzuTakenKeep.startOrNull(this, path) ?: return false
         // Azu 相簿：原本是直接在原檔上改方向標記（改到一半閃退，原檔就壞了）。
         // 改成複製一份到同資料夾的暫存檔、在暫存檔上改、確認打得開再換上；記憶卡這類不能直接寫的才照原本的方式
         // 這裡沒有先備份原檔，所以換不上去時不准用「複製蓋過去」：回傳 false，改走下面會先備份的重新寫檔路徑
@@ -1155,7 +1190,8 @@ fun BaseSimpleActivity.launchResizeImageDialog(path: String, callback: (() -> Un
             // Azu 相簿：記原檔的時間。另存新檔名時新檔還不存在，讀新路徑會拿到 0，修改時間就變今天
             // 蓋掉已經存在的檔（同檔名縮小）是原本的再加 1 秒，Google 相簿才會換新圖（見 AzuMediaDates.afterContentChange）
             val sourceTime = File(path).lastModified()
-            val savedTime = if (file.exists()) AzuMediaDates.afterContentChange(sourceTime) else sourceTime
+            // azu27 審查（Codex 第 16 項）：蓋掉已經存在的檔用那個檔寫入前的時間 + 1 秒，新檔沿用原圖的時間
+            val savedTime = AzuMediaDates.afterSave(file.exists(), file.lastModified(), sourceTime)
             val pathLastModifiedMap = mapOf(file.absolutePath to savedTime)
             try {
                 resizeImage(path, newPath, newSize) { success ->
@@ -1205,9 +1241,22 @@ fun BaseSimpleActivity.resizeImage(oldPath: String, newPath: String, size: Point
     val newFile = File(newPath)
     // Azu 相簿（12/25）：寫檔前記下拍攝時間，寫好了才 commit，掃描完放回同一個值；
     // 只有同檔名縮小記它自己的，另存（新檔、或蓋掉別張已經存在的檔）內容是原圖的，記原圖的值
-    val takenOp = org.fossify.commons.helpers.AzuTakenKeep.start(this, newPath, from = if (newPath == oldPath) newPath else oldPath)
+    // azu27 審查（Codex 第 7 項）：Android 8～10 重試過還是查不到原本的值就不縮（掃描後放不回去），原檔不動
+    val takenOp = org.fossify.commons.helpers.AzuTakenKeep.startOrNull(this, newPath, from = if (newPath == oldPath) newPath else oldPath)
+    if (takenOp == null) {
+        if (!quiet) toast(getString(org.fossify.commons.R.string.azu_taken_unknown_skipped, 1))
+        callback(false)
+        return
+    }
+    // azu27 審查（Codex 第 15 項）：縮成另一個檔的，App 日期表要跟著原圖（寫檔前先讀原圖的紀錄）
+    val sourceApp = if (newPath == oldPath) null else AzuDateTakenKeep.appTakenOf(this, oldPath)
     val done: (Boolean) -> Unit = { ok ->
-        if (ok) org.fossify.commons.helpers.AzuTakenKeep.commit(newPath, takenOp) else org.fossify.commons.helpers.AzuTakenKeep.forget(listOf(newPath))
+        if (ok) {
+            org.fossify.commons.helpers.AzuTakenKeep.commit(newPath, takenOp)
+            if (newPath != oldPath) ensureBackgroundThread { AzuDateTakenKeep.afterSaveAs(this, oldPath, newPath, sourceApp) }
+        } else {
+            org.fossify.commons.helpers.AzuTakenKeep.forget(listOf(newPath))
+        }
         callback(ok)
     }
     // Azu 相簿：要蓋掉已經存在的檔案（同檔名縮小、多張一起縮）先備份到 App 裡，之後可以「復原成原始照片」；備份失敗就不縮

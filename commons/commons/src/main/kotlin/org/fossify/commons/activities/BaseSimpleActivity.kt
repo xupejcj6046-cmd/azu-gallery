@@ -992,7 +992,13 @@ abstract class BaseSimpleActivity : EdgeToEdgeActivity() {
                                     // Azu 相簿（12/25）：搬之前記下媒體庫的拍攝時間，新路徑掃描完放回同一個值（舊路徑那筆馬上會被刪掉）
                                     val takenBefore = org.fossify.commons.helpers.AzuTakenKeep.queryRows(applicationContext, fileDirItems.map { it.path })
                                     val moved = ArrayList<kotlin.Pair<String, String>>()
+                                    var azuUnknownTaken = 0
                                     for (oldFileDirItem in fileDirItems) {
+                                        // azu27 審查（Codex 第 7 項）：Android 8～10 重試過還是查不到原本的拍攝時間，搬完就放不回去，這一張不搬（原檔不動）
+                                        if (org.fossify.commons.helpers.AzuTakenKeep.mustStop(takenBefore.taken(oldFileDirItem.path))) {
+                                            azuUnknownTaken++
+                                            continue
+                                        }
                                         var newFile = File(destinationFolder, oldFileDirItem.name)
                                         if (newFile.exists()) {
                                             when {
@@ -1017,6 +1023,7 @@ abstract class BaseSimpleActivity : EdgeToEdgeActivity() {
                                             deleteFromMediaStore(oldFileDirItem.path)
                                         }
                                     }
+                                    if (azuUnknownTaken > 0) toast(getString(R.string.azu_taken_unknown_skipped, azuUnknownTaken))
 
                                     runOnUiThread {
                                         if (updatedPaths.isEmpty()) {

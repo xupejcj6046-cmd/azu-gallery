@@ -740,10 +740,11 @@ class DirectoryAdapter(
         }
 
         val fileDirItems = paths.map { FileDirItem(it, it.getFilenameFromPath()) } as ArrayList<FileDirItem>
-        activity.tryCopyMoveFilesTo(fileDirItems, isCopyOperation) { _, results ->
+        activity.tryCopyMoveFilesTo(fileDirItems, isCopyOperation) { _, results, sourceDates ->
             // Azu 相簿（12/25）：不再跑 fixDateTaken；拍攝時間由 rescanPaths 放回來源原本的值。
             // 用實際的目的路徑（保留兩者改過名的）：App 日期表、收藏、標籤跟著走（原本搬移時收藏沒跟著搬）
-            org.fossify.gallery.azu.AzuDateTakenKeep.afterCopyMove(activity, results, isCopyOperation)
+            // azu27 審查（Claude 第 1 項）：用動作前讀好的來源日期紀錄（搬的過程中別的重新整理可能先清掉）
+            org.fossify.gallery.azu.AzuDateTakenKeep.afterCopyMove(activity, results, isCopyOperation, sourceDates)
 
             config.tempFolderPath = ""
             listener?.refreshItems()

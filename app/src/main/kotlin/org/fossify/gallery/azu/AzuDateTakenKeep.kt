@@ -105,6 +105,47 @@ object AzuDateTakenKeep {
         }
     }
 
+    /**
+     * azu27 審查（Codex 第 15 項）：旋轉、縮小寫檔前呼叫（背景執行緒）：來源在 App 日期表的值（沒有是 null）。
+     * 寫好之後交給 [afterSaveAs]，跟編輯器另存一樣處理目的路徑。
+     */
+    fun appTakenOf(context: Context, path: String): Long? = try {
+        context.dateTakensDB.getDateTakenOf(path)?.taken?.takeIf { it > 0L }
+    } catch (e: Exception) {
+        null
+    }
+
+    /**
+     * 旋轉、縮小寫好之後呼叫（背景執行緒）：另存（新檔、或蓋掉別張已經存在的檔）的目的路徑，App 日期表跟著來源
+     * （來源有紀錄就抄，沒有就刪掉目的路徑以前那張的舊紀錄）；原地改的不動。照片快取的拍攝時間一起改。
+     */
+    fun afterSaveAs(context: Context, sourcePath: String, targetPath: String, sourceApp: Long?) {
+        val same = sourcePath.equals(targetPath, ignoreCase = true)
+        if (same) return
+        applyAppEntry(context, targetPath, appEntryFor(sourceApp, sameFile = false))
+        cacheTaken(context, targetPath)
+    }
+
+    /**
+     * azu27 審查（Claude 第 1 項）：複製、搬移之前呼叫（背景執行緒），把來源在 App 日期表的紀錄先讀進記憶體
+     * （key 來源路徑，值 null = 沒有紀錄）。搬的過程中別的重新整理可能已經把來源那筆清掉，做完用這份抄過去。
+     * 一個資料夾查一次（不一張查一次）；讀失敗回傳 null（之後照舊再查一次資料庫）。
+     */
+    fun readAppDates(context: Context, paths: Collection<String>): Map<String, Long?>? = try {
+        val rows = HashMap<String, List<DateTaken>>()
+        paths.map { it.getParentPath() }.distinct().forEach { folder -> rows[folder] = context.dateTakensDB.getDateTakensFromPath(folder) }
+        pickAppDates(paths, rows)
+    } catch (e: Exception) {
+        null
+    }
+
+    /** [readAppDates] 的本體：[rowsByFolder] 是每個資料夾在 App 日期表的紀錄（路徑不分大小寫，跟資料表一樣） */
+    fun pickAppDates(paths: Collection<String>, rowsByFolder: Map<String, List<DateTaken>>): Map<String, Long?> {
+        val byPath = HashMap<String, Long>()
+        rowsByFolder.values.forEach { list -> list.forEach { r -> if (r.taken > 0L) byPath[r.fullPath.lowercase()] = r.taken } }
+        return paths.associateWith { byPath[it.lowercase()] }
+    }
+
     /** 資料夾整個搬過去的（快速搬移直接改名）展開成每個檔：（來源, 目的） */
     fun expand(results: List<Pair<String, String>>): List<Pair<String, String>> {
         val out = ArrayList<Pair<String, String>>()
@@ -127,8 +168,13 @@ object AzuDateTakenKeep {
      * - App 表：來源有紀錄就抄（複製）或搬（搬移）到目的路徑，沒有就刪掉目的路徑的舊紀錄。
      * - 搬移：收藏、標籤、照片快取跟著實際路徑走（[updateDBMediaPath]）。
      * - 掃描實際目的路徑，媒體庫的拍攝時間由 rescanPaths 放回來源原本的值（CopyMoveTask 搬完就登記好了）。
+     * - [sourceDates]：動作前讀好的來源 App 日期表紀錄（[readAppDates]，Claude 第 1 項），有就用它，沒有才查資料庫。
+     * - [callback]（背景執行緒）在 App 日期表、收藏、掃描都做完之後才叫：要重新整理資料夾的放這裡（不然可能先把來源紀錄清掉）。
      */
-    fun afterCopyMove(context: Context, results: List<Pair<String, String>>, isCopy: Boolean, callback: (() -> Unit)? = null) {
+    fun afterCopyMove(
+        context: Context, results: List<Pair<String, String>>, isCopy: Boolean,
+        sourceDates: Map<String, Long?>? = null, callback: (() -> Unit)? = null
+    ) {
         if (results.isEmpty()) {
             callback?.invoke()
             return
@@ -138,7 +184,8 @@ object AzuDateTakenKeep {
             val files = expand(results)
             for ((src, dst) in files) {
                 try {
-                    val sourceTaken = app.dateTakensDB.getDateTakenOf(src)?.taken
+                    val known = sourceDates != null && sourceDates.containsKey(src)
+                    val sourceTaken = if (known) sourceDates!![src] else app.dateTakensDB.getDateTakenOf(src)?.taken
                     val entry = appEntryFor(sourceTaken, sameFile = false)
                     if (isCopy) {
                         applyAppEntry(app, dst, entry)
@@ -146,6 +193,8 @@ object AzuDateTakenKeep {
                         if (entry == AppEntry.Delete) app.dateTakensDB.deletePath(dst)
                         // movePath 是 UPDATE OR REPLACE：目的路徑的舊紀錄被來源的蓋掉（目的現在就是來源那張）
                         app.updateDBMediaPath(src, dst)
+                        // 來源那筆搬之前就被別的重新整理清掉的話 movePath 沒東西可搬：用動作前讀好的值補上
+                        if (known && entry is AppEntry.Put) applyAppEntry(app, dst, entry)
                     }
                 } catch (ignored: Exception) {
                 }
@@ -160,10 +209,10 @@ object AzuDateTakenKeep {
         }
     }
 
-    private fun queryUri(context: Context, uri: Uri): Taken? = try {
-        context.contentResolver.query(uri, arrayOf(MediaStore.Images.ImageColumns.DATE_TAKEN), null, null, null)
-            ?.use { c -> if (c.moveToFirst()) Taken.of(c.isNull(0), c.getLong(0)) else Taken.Absent }
-    } catch (e: Exception) {
-        Taken.Failed
-    }
+    /** 用網址查（azu27 審查 Codex 第 7 項：失敗先重試，還是失敗才算查詢失敗） */
+    private fun queryUri(context: Context, uri: Uri): Taken =
+        AzuTakenKeep.retry(AzuTakenKeep.QUERY_TRIES) {
+            context.contentResolver.query(uri, arrayOf(MediaStore.Images.ImageColumns.DATE_TAKEN), null, null, null)
+                ?.use { c -> if (c.moveToFirst()) Taken.of(c.isNull(0), c.getLong(0)) else Taken.Absent }
+        } ?: Taken.Failed
 }

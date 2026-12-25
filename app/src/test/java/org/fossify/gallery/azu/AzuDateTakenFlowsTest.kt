@@ -45,19 +45,33 @@ class AzuDateTakenFlowsTest {
         listOf("activities/ViewPagerActivity.kt", "adapters/DirectoryAdapter.kt", "adapters/MediaAdapter.kt").forEach { f ->
             val c = code(f)
             val copy = c.substringAfter("tryCopyMoveFilesTo(fileDirItems, isCopyOperation) {").substringBefore("\n    }\n")
-            assertTrue(f, copy.contains("results ->"))
-            assertTrue(f, copy.contains("AzuDateTakenKeep.afterCopyMove(activity, results, isCopyOperation)") || copy.contains("AzuDateTakenKeep.afterCopyMove(this, results, isCopyOperation)"))
+            assertTrue(f, copy.contains("results, sourceDates ->"))
+            // azu27 審查（Claude 第 1 項）：用動作前讀好的來源 App 日期紀錄
+            assertTrue(f, copy.contains("AzuDateTakenKeep.afterCopyMove(activity, results, isCopyOperation, sourceDates)") || copy.contains("AzuDateTakenKeep.afterCopyMove(this, results, isCopyOperation, sourceDates)"))
+            // 重新整理資料夾（會清掉「快取有、資料夾已沒有」的日期紀錄）要等日期表搬好才做：只能在 afterCopyMove 的回呼裡
+            val firstRescan = copy.indexOf("rescanFolderMedia(")
+            if (firstRescan >= 0) assertTrue(f, firstRescan > copy.indexOf("AzuDateTakenKeep.afterCopyMove("))
             // 不再用「目的資料夾/原檔名」猜（保留兩者時是 A(1).jpg）
             assertFalse(f, copy.contains("/\${it.name}\""))
             assertFalse(f, copy.contains("/\${currPath.getFilenameFromPath()}\""))
             assertFalse(f, copy.contains("updateFavoritePaths("))
         }
         val act = code("extensions/Activity.kt")
-        assertTrue(act.substringAfter("fun BaseSimpleActivity.tryCopyMoveFilesTo(").substringBefore("\nfun ").contains("callback(dest, copyMoveResults)"))
+        val tryCopy = act.substringAfter("fun BaseSimpleActivity.tryCopyMoveFilesTo(").substringBefore("\nfun ")
+        assertTrue(tryCopy.contains("callback(dest, copyMoveResults, sourceDates)"))
+        // 來源的 App 日期紀錄在背景、動作開始之前讀
+        assertTrue(tryCopy.indexOf("ensureBackgroundThread {") in 0 until tryCopy.indexOf("AzuDateTakenKeep.readAppDates("))
+        assertTrue(tryCopy.indexOf("AzuDateTakenKeep.readAppDates(") < tryCopy.indexOf("copyMoveFilesTo(fileDirItems"))
+        val media = code("adapters/MediaAdapter.kt").substringAfter("tryCopyMoveFilesTo(fileDirItems, isCopyOperation) {").substringBefore("\n    }\n")
+        val callback = media.substringAfter("AzuDateTakenKeep.afterCopyMove(activity, results, isCopyOperation, sourceDates) {")
+        assertTrue(callback.contains("app.rescanFolderMedia(destinationPath)"))
+        assertTrue(callback.contains("app.rescanFolderMedia(sourceFolder)"))
         val keep = code("azu/AzuDateTakenKeep.kt")
         val after = keep.substringAfter("fun afterCopyMove(").substringBefore("\n    private fun ")
         // App 表：來源沒有紀錄就刪掉目的路徑的舊紀錄；搬移時收藏、標籤跟著實際路徑走
         assertTrue(after.contains("appEntryFor(sourceTaken, sameFile = false)"))
+        assertTrue(after.contains("val sourceTaken = if (known) sourceDates!![src] else app.dateTakensDB.getDateTakenOf(src)?.taken"))
+        assertTrue(after.contains("if (known && entry is AppEntry.Put) applyAppEntry(app, dst, entry)"))
         assertTrue(after.contains("app.dateTakensDB.deletePath(dst)"))
         assertTrue(after.contains("app.updateDBMediaPath(src, dst)"))
         assertTrue(after.contains("app.rescanPaths(scan)"))
@@ -124,22 +138,26 @@ class AzuDateTakenFlowsTest {
     fun contentChangesRegisterBeforeWritingAndCommitAfter() {
         val act = code("extensions/Activity.kt")
         // 同檔名縮小（單張、多張都走 resizeImage）、旋轉兩條路：寫檔（AzuSafeWrite.replace）之前登記，成功才 commit
+        // azu27 審查（Codex 第 7 項）：登記改用 startOrNull（Android 8～10 查不到原本的值就不做，見 AzuDateRulesTest）
         val resize = act.substringAfter("fun BaseSimpleActivity.resizeImage(").substringBefore("\nfun ")
-        assertTrue(resize.indexOf("AzuTakenKeep.start(this, newPath, from = if (newPath == oldPath) newPath else oldPath)") in 0 until resize.indexOf("AzuSafeWrite.replace("))
-        assertTrue(resize.contains("if (ok) org.fossify.commons.helpers.AzuTakenKeep.commit(newPath, takenOp) else org.fossify.commons.helpers.AzuTakenKeep.forget(listOf(newPath))"))
+        assertTrue(resize.indexOf("AzuTakenKeep.startOrNull(this, newPath, from = if (newPath == oldPath) newPath else oldPath)") in 0 until resize.indexOf("AzuSafeWrite.replace("))
+        // 成功才 commit（另存的再換 App 日期表，Codex 第 15 項），失敗就丟掉登記；最後才回呼
+        assertTrue(resize.contains("if (ok) {\n            org.fossify.commons.helpers.AzuTakenKeep.commit(newPath, takenOp)\n"))
+        assertTrue(resize.contains("} else {\n            org.fossify.commons.helpers.AzuTakenKeep.forget(listOf(newPath))\n        }\n        callback(ok)"))
         assertFalse(resize.substringAfter("val done: (Boolean) -> Unit").substringAfter("callback(ok)").contains("callback("))
         val rotate = act.substringAfter("fun BaseSimpleActivity.saveRotatedImageToFile(").substringBefore("\nfun ")
-        assertTrue(rotate.indexOf("AzuTakenKeep.start(this, newPath, from = if (newPath == oldPath) newPath else oldPath)") in 0 until rotate.indexOf("AzuSafeWrite.replace("))
+        assertTrue(rotate.indexOf("AzuTakenKeep.startOrNull(this, newPath, from = if (newPath == oldPath) newPath else oldPath)") in 0 until rotate.indexOf("AzuSafeWrite.replace("))
         assertTrue(rotate.indexOf("AzuTakenKeep.commit(newPath, takenOp)") in rotate.indexOf("if (result != AzuSafeWrite.Result.OK)") until rotate.indexOf("rescanPaths("))
         val exif = act.substringAfter("fun Activity.tryRotateByExif(").substringBefore("\nfun ")
-        assertTrue(exif.indexOf("AzuTakenKeep.start(this, path)") in 0 until exif.indexOf("AzuSafeWrite.replace("))
+        assertTrue(exif.indexOf("AzuTakenKeep.startOrNull(this, path) ?: return false") in 0 until exif.indexOf("AzuSafeWrite.replace("))
         assertTrue(exif.indexOf("AzuTakenKeep.commit(path, takenOp)") in 0 until exif.indexOf("rescanPaths("))
         val rescanUpdate = act.substringAfter("fun BaseSimpleActivity.rescanPathsAndUpdateLastModified(").substringBefore("\nfun ")
         assertTrue(rescanUpdate.contains("rescanPaths(paths, callback)"))
-        // 復原成原始照片
+        // 復原成原始照片（azu27 審查 Codex 第 3 項：登記的是備份原圖當下記的值，見 AzuDateRulesTest）
         val pager = code("activities/ViewPagerActivity.kt")
         val revert = pager.substringAfter("ensureBackgroundThread {\n                // Azu 相簿（12/25）：寫回原圖前").substringBefore("private fun azuRevertBySaf(")
-        assertTrue(revert.indexOf("AzuTakenKeep.start(this, path)") in 0 until revert.indexOf("AzuOriginals.writeBack("))
+        assertTrue(revert.length > 200)
+        assertTrue(revert.indexOf("AzuOriginals.keepForRevert(path, dates)") in 0 until revert.indexOf("AzuOriginals.writeBack("))
         assertTrue(revert.indexOf("AzuTakenKeep.commit(path, takenOp)") in revert.indexOf("when (safe)") until revert.indexOf("afterWritten()\n"))
         assertTrue(pager.substringAfter("private fun azuRevertBySaf(").contains("AzuTakenKeep.commit(path, takenOp)"))
     }

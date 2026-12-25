@@ -534,7 +534,7 @@ class EditActivity : BaseCropActivity() {
 
     /**
      * Codex 審查 12/25 第 5 項：先在 App 自己的暫存區壓縮好、把原圖 EXIF（拍攝日期、時區、次秒）抄上去並讀回確認，
-     * 確認過才拿去寫目標檔。[mustKeepDates]（要蓋掉已經存在的檔）時，EXIF 讀不到或抄不進去就回傳 null，目標檔完全不碰。
+     * 確認過才拿去寫目標檔。[mustKeepDates]（除了裁切給別的 App 都是，另存新檔也是）時，EXIF 讀不到或抄不進去就回傳 null，目標檔完全不碰。
      */
     private fun azuEncodeWithExif(mustKeepDates: Boolean, compress: (OutputStream) -> Boolean): File? {
         if (!org.fossify.gallery.azu.AzuIntentGuard.mayWrite(mustKeepDates, azuExifReadFailed, datesVerified = true)) {
@@ -1350,9 +1350,18 @@ class EditActivity : BaseCropActivity() {
         ensureBackgroundThread {
             try {
                 val file = File(path)
-                // Codex 審查 12/25 第 5 項：要蓋掉已經存在的檔，原圖 EXIF 卻讀不到（出錯，不是本來就沒有）就不寫
-                if (!org.fossify.gallery.azu.AzuIntentGuard.mayWrite(file.exists(), azuExifReadFailed, datesVerified = true)) {
+                // Codex 審查 12/25 第 5 項：原圖 EXIF 讀不到（出錯，不是本來就沒有）就不寫。
+                // azu27 審查（Codex 第 6 項）：另存新檔也一樣（副本的拍攝日期也不能不見），只有裁切給別的 App 不管
+                if (!org.fossify.gallery.azu.AzuIntentGuard.mayWrite(!isCropIntent, azuExifReadFailed, datesVerified = true)) {
                     toast(R.string.azu_edit_keep_date_failed)
+                    return@ensureBackgroundThread
+                }
+                // 寫檔之前記下拍攝時間（azu27 審查第 6 項）：只有真的覆蓋原圖才記它自己的；
+                // 另存成新檔、或另存時蓋掉別張已經存在的檔，內容和 EXIF 都是原圖的，記原圖的值
+                val snap = org.fossify.gallery.azu.AzuDateTakenKeep.snapshot(this, azuSourceFile()?.absolutePath, azuSourceUri, file.absolutePath)
+                // azu27 審查（Codex 第 7 項）：Android 8～10 重試過還是查不到原本的拍攝時間，存完就放不回去：不存（原檔不動、也不先備份）
+                if (!isCropIntent && org.fossify.commons.helpers.AzuTakenKeep.mustStop(snap.store)) {
+                    toast(getString(org.fossify.commons.R.string.azu_taken_unknown_skipped, 1))
                     return@ensureBackgroundThread
                 }
                 // Azu 相簿：要蓋掉一個已經存在的檔案（「儲存」覆蓋，或另存時選了已有的檔名）一律先備份，備份失敗就不寫
@@ -1361,9 +1370,6 @@ class EditActivity : BaseCropActivity() {
                     return@ensureBackgroundThread
                 }
                 azuSavedTime = azuTimeAfterSave(file)
-                // 寫檔之前記下拍攝時間（azu27 審查第 6 項）：只有真的覆蓋原圖才記它自己的；
-                // 另存成新檔、或另存時蓋掉別張已經存在的檔，內容和 EXIF 都是原圖的，記原圖的值
-                val snap = org.fossify.gallery.azu.AzuDateTakenKeep.snapshot(this, azuSourceFile()?.absolutePath, azuSourceUri, file.absolutePath)
                 azuTakenBefore = snap
                 // 裁切給別的 App 只照系統掃描，不登記
                 azuTakenOp = if (isCropIntent) 0L else org.fossify.commons.helpers.AzuTakenKeep.newOp().also {
@@ -1390,7 +1396,7 @@ class EditActivity : BaseCropActivity() {
                         AzuSafeWrite.Result.NO_DIRECT_ACCESS -> {
                         // 換不上（檔案系統不支援改名）：照原本的方式直接寫（要蓋掉的檔上面已經備份）。
                         // 先在暫存區壓好、抄好 EXIF 並確認，才打開目標檔（打開就會清空），抄不進去就不碰目標檔
-                        val encoded = azuEncodeWithExif(mustKeepDates = file.exists()) { azuCompressTo(bitmap, file, it) }
+                        val encoded = azuEncodeWithExif(mustKeepDates = !isCropIntent) { azuCompressTo(bitmap, file, it) }
                         if (encoded != null) {
                             val fileDirItem = FileDirItem(path, path.getFilenameFromPath())
                             getFileOutputStream(fileDirItem, true) {
@@ -1465,6 +1471,8 @@ class EditActivity : BaseCropActivity() {
                 val quality = if (isCropCommit) 100 else 90
                 encoded = azuEncodeWithExif(mustKeepDates = !isCropCommit) { bitmap.compress(getCompressionFormatFromUri(uri), quality, it) }
                     ?: return@ensureBackgroundThread
+                // azu27 審查（Codex 第 16 項）：內容換過的修改時間 = 寫入前「這個目標」的時間 + 1 秒，打開（清空）之前讀
+                val azuTargetBefore = if (!isCropCommit && !isCropIntent && uri == azuSourceUri) AzuKeepDates.sourceTime(this, uri) else 0L
                 out = contentResolver.openOutputStream(uri, "wt")
                     ?: contentResolver.openOutputStream(uri)
                 if (out == null) {
@@ -1483,8 +1491,8 @@ class EditActivity : BaseCropActivity() {
                 if (!isCropCommit && !isCropIntent && uri == azuSourceUri) {
                     out.close()
                     out = null
-                    // 內容換過：原本的時間再加 1 秒（Google 相簿才會換新圖，見 AzuMediaDates.afterContentChange）
-                    AzuKeepDates.restoreContentUri(this, uri, org.fossify.gallery.azu.AzuMediaDates.afterContentChange(azuSourceLastModified))
+                    // 內容換過：寫入前的時間再加 1 秒（Google 相簿才會換新圖，見 AzuMediaDates.afterContentChange）
+                    AzuKeepDates.restoreContentUri(this, uri, org.fossify.gallery.azu.AzuMediaDates.afterContentChange(azuTargetBefore))
                     // 存回原本那張：修改時間改回原本的，縮圖鍵要換（見 AzuThumbKeys.contentChanged）
                     try {
                         getRealPathFromURI(uri)?.let { org.fossify.gallery.azu.AzuThumbKeys.contentChanged(it) }
@@ -1524,15 +1532,11 @@ class EditActivity : BaseCropActivity() {
 
     /**
      * 存檔前呼叫（[file] 還沒被蓋掉）：存好的檔要用的修改時間。
-     * 新檔照原圖的時間。蓋掉已經存在的檔：原圖的時間再加 1 秒（12/22 使用者同意的例外，Google 相簿才會換新圖）；
-     * 蓋的就是原圖本身時，也不早於它現在的時間，時間只往後走（見 AzuMediaDates.afterContentChange）。
+     * 新檔照原圖的時間。蓋掉已經存在的檔：那個檔寫入前的時間再加 1 秒（12/22 使用者同意的例外，Google 相簿才會換新圖）。
+     * azu27 審查（Codex 第 16 項）：另存蓋掉別張時不再拿原圖的時間（原本會讓那張的時間跳回原圖的年份），跟 AzuSafeWrite 同一個算法。
      */
-    private fun azuTimeAfterSave(file: File): Long {
-        val source = azuSourceLastModified
-        if (!file.exists()) return source
-        val sameAsSource = azuSourceFile()?.absolutePath == file.absolutePath
-        return org.fossify.gallery.azu.AzuMediaDates.afterContentChange(source, if (sameAsSource) file.lastModified() else 0L)
-    }
+    private fun azuTimeAfterSave(file: File): Long =
+        org.fossify.gallery.azu.AzuMediaDates.afterSave(file.exists(), file.lastModified(), azuSourceLastModified)
 
     private fun editWith() {
         openEditor(uri.toString(), true)
