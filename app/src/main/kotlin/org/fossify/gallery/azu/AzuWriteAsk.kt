@@ -20,6 +20,15 @@ import org.fossify.commons.extensions.isAccessibleWithSAFSdk30
  *    系統確認框問的是一筆不存在的東西。改成目標不存在不問；存在，只問媒體庫裡真的查得到的那一筆。
  *
  * 判斷（[beforeRewrite]、[beforeSaveTo]、[unique]、[collectionOf]）不碰系統，單元測試直接跑；查媒體庫、查授權在 [look]。
+ *
+ * azu27 第十輪（Codex 抽查 A3）：多選旋轉查不到授權對象的還是直接開始。
+ * - 原本只分「要問」和「不用問」：媒體庫查不到那一筆（查詢出錯、同一個路徑不只一筆、不是圖片／影片／音樂）的沒有東西可以問，
+ *   就當成不用問、照樣動手，輪到它才寫不進去。現在每一張分三種（[State]）：已可寫、需要授權、無法確認；
+ *   無法確認的動手前就明確略過、告訴使用者是哪幾張，其餘照做（[plan]、[outcome]）。整個查不出來＝全部無法確認（[unknown]）。
+ * - 選到的照片裡有 OTG 的，原本只問第一張那一顆的資料夾授權就直接開始：另一顆（記憶卡和 OTG 混選）沒問，
+ *   Android 11 以上連其餘照片的系統寫入授權也跳過。現在要資料夾授權的磁碟一顆一顆問完（[rootSamples]、[askEach]），
+ *   之後其餘照片照樣走上面那一套。
+ * 整個順序寫在 [flow]（要碰的系統由 [Io] 給，單元測試給假的照情境跑），畫面那邊（azuAskWriteFirst）只接線。
  */
 object AzuWriteAsk {
     /** Android 11：分區儲存開始的版本，更舊的不用這一套 */
@@ -34,22 +43,212 @@ object AzuWriteAsk {
      * [mine]：那一筆是這個 App 自己建的（照路徑就寫得進去，不用問）。
      * [granted]：已經有那一筆的寫入授權（這次開機問過、使用者允許了）。
      * [folderWay]：這個位置已經給過資料夾授權，App 會走資料夾那條寫。
+     * [writable]（azu27 第十輪）：照路徑探過、現在就寫得進去。只有上面三種都不是、又沒有 [uri] 可以問的才探（[needsProbe]）：
+     * App 自己資料夾、回收桶裡的檔不在媒體庫，照路徑就寫得進去。
      */
-    data class Photo<U>(val path: String, val uri: U?, val mine: Boolean = false, val granted: Boolean = false, val folderWay: Boolean = false)
+    data class Photo<U>(
+        val path: String, val uri: U?, val mine: Boolean = false, val granted: Boolean = false, val folderWay: Boolean = false,
+        val writable: Boolean = false,
+    )
+
+    /** 一張要改寫的照片現在的狀況（azu27 第十輪，Codex 抽查 A3） */
+    enum class State {
+        /** 已可寫：自己建的、已經允許過、有資料夾授權可走，或照路徑探過寫得進去 */
+        READY,
+
+        /** 需要授權：媒體庫查得到那一筆，可以跟系統要它的寫入授權 */
+        ASK,
+
+        /** 無法確認：現在寫不進去，也沒有東西可以拿去問（媒體庫查不到、查詢出錯、同一個路徑不只一筆、不是圖片／影片／音樂） */
+        UNSURE,
+    }
+
+    /** [p] 是哪一種。有 [Photo.uri] 可以問的一律問（跟第九輪一樣），沒有的才看探到的 [Photo.writable] */
+    fun <U : Any> stateOf(p: Photo<U>): State = when {
+        p.mine || p.granted || p.folderWay -> State.READY
+        p.uri != null -> State.ASK
+        p.writable -> State.READY
+        else -> State.UNSURE
+    }
+
+    /** 要不要照路徑探一次寫不寫得進去（[look] 用）：已經知道可寫的、有東西可以問的都不用探 */
+    fun needsProbe(hasUri: Boolean, mine: Boolean, granted: Boolean, folderWay: Boolean): Boolean = !hasUri && !mine && !granted && !folderWay
 
     /**
-     * 原地改寫 [photos]（多選旋轉）之前，要一次問完的那幾筆；空的 = 不用問。
-     * Android 10 以下、有「所有檔案」權限的不用問；自己建的、已經允許過的、有資料夾授權可走的不問；
-     * 媒體庫查不到的沒有東西可以問（照原本的流程寫，寫不進去會照實說，這次留的備份會撤掉）。同一筆只問一次，順序照 [photos]。
+     * 多選改寫動手之前的打算（azu27 第十輪，Codex 抽查 A3）。
+     * [ask]：要跟系統一次問完的那幾筆（同一筆只問一次）；[go]：授權拿到之後可以動手的（已可寫的＋需要授權的）；
+     * [unsure]：無法確認、這次明確略過的。[go]、[unsure] 都照原本的順序，每一張只會在其中一邊。
      */
-    fun <U : Any> beforeRewrite(sdk: Int, allFiles: Boolean, photos: List<Photo<U>>): List<U> {
-        if (sdk < SCOPED_SDK || allFiles) return emptyList()
+    class Plan<U>(val ask: List<U>, val go: List<String>, val unsure: List<String>)
+
+    /**
+     * 原地改寫 [photos]（多選旋轉）之前的打算。Android 10 以下、有「所有檔案」權限的照路徑就寫得進去：全部可以動手、不用問。
+     * 其他照 [stateOf] 一張一張分（只走一遍）。
+     */
+    fun <U : Any> plan(sdk: Int, allFiles: Boolean, photos: List<Photo<U>>): Plan<U> {
+        if (sdk < SCOPED_SDK || allFiles) return Plan(emptyList(), photos.map { it.path }, emptyList())
         val ask = LinkedHashSet<U>()
+        val go = ArrayList<String>()
+        val unsure = ArrayList<String>()
         for (p in photos) {
-            if (p.mine || p.granted || p.folderWay) continue
-            p.uri?.let { ask.add(it) }
+            when (stateOf(p)) {
+                State.READY -> go.add(p.path)
+                State.ASK -> {
+                    p.uri?.let { ask.add(it) }
+                    go.add(p.path)
+                }
+                State.UNSURE -> unsure.add(p.path)
+            }
         }
-        return ask.toList()
+        return Plan(ask.toList(), go, unsure)
+    }
+
+    /** 整個查不出來（查媒體庫、查授權的那一段丟了例外）：每一張都是無法確認，一張都不動 */
+    fun <U> unknown(paths: List<String>): Plan<U> = Plan(emptyList(), emptyList(), paths)
+
+    /**
+     * 原地改寫 [photos]（多選旋轉）之前，要一次問完的那幾筆；空的 = 不用問（[plan] 的 [Plan.ask]）。
+     * Android 10 以下、有「所有檔案」權限的不用問；自己建的、已經允許過的、有資料夾授權可走的不問；
+     * 媒體庫查不到的沒有東西可以問（azu27 第十輪起：探不出寫得進去的就是無法確認，動手前略過，見 [plan]）。同一筆只問一次，順序照 [photos]。
+     */
+    fun <U : Any> beforeRewrite(sdk: Int, allFiles: Boolean, photos: List<Photo<U>>): List<U> = plan(sdk, allFiles, photos).ask
+
+    /**
+     * 問完之後要做什麼（azu27 第十輪，Codex 抽查 A3）。[go]：動手的那幾張（空的 = 一張都不動）；
+     * [skipped]：無法確認、略過的（要告訴使用者是哪幾張）；[denied]：要問的沒有拿到授權（整批不做）。
+     */
+    class Outcome(val go: List<String>, val skipped: List<String>, val denied: Boolean)
+
+    /**
+     * [granted]：系統寫入授權問到的答案；不用問（[Plan.ask] 是空的）傳 null。
+     * 要問的沒拿到（拒絕、確認框跳不出來）：整批不做（跟第九輪一樣），什麼都還沒動。
+     * 其他：[Plan.go] 動手，[Plan.unsure] 略過。
+     */
+    fun <U> outcome(plan: Plan<U>, granted: Boolean?): Outcome =
+        if (plan.ask.isNotEmpty() && granted != true) Outcome(emptyList(), emptyList(), denied = true)
+        else Outcome(plan.go, plan.unsure, denied = false)
+
+    /** 問完之後要跟使用者說什麼（[sayOf]） */
+    enum class Say {
+        /** 不用說：都可以動手，或使用者自己在資料夾選擇畫面按了取消 */
+        NOTHING,
+
+        /** 沒有拿到修改這些照片的權限，一張都沒有動 */
+        DENIED,
+
+        /** 有幾張無法確認、略過了，其餘照常處理 */
+        UNSURE_SOME,
+
+        /** 選的每一張都無法確認，一張都沒有動 */
+        UNSURE_ALL,
+    }
+
+    /** [o] 這個結果要跟使用者說哪一種話 */
+    fun sayOf(o: Outcome): Say = when {
+        o.denied -> Say.DENIED
+        o.skipped.isEmpty() -> Say.NOTHING
+        o.go.isEmpty() -> Say.UNSURE_ALL
+        else -> Say.UNSURE_SOME
+    }
+
+    /** 記憶卡那一顆（[treeRoot]） */
+    const val ROOT_SD = "sd"
+
+    /** OTG 那一顆（[treeRoot]） */
+    const val ROOT_OTG = "otg"
+
+    /**
+     * 這張在哪一顆要先拿資料夾授權的磁碟上（[rootSamples] 用）。[needsTree]：這個路徑要走資料夾授權才寫得進去
+     * （Android 10 以下的記憶卡、各版本的 OTG）；[onOtg]：在 OTG 上。不用資料夾授權的是 null；
+     * 記憶卡、OTG 各有各的授權，各算一顆。
+     */
+    fun treeRoot(needsTree: Boolean, onOtg: Boolean): String? = when {
+        !needsTree -> null
+        onOtg -> ROOT_OTG
+        else -> ROOT_SD
+    }
+
+    /**
+     * 要先拿資料夾授權的磁碟（記憶卡、OTG）各挑一張當代表，照 [paths] 的順序：一顆問一次。
+     * [rootOf]：這張在哪一顆要資料夾授權的磁碟上；不用的回傳 null。
+     * azu27 第十輪（Codex 抽查 A3）：原本只拿第一張要授權的去問，另一顆上的沒問就開始。
+     */
+    fun <R : Any> rootSamples(paths: List<String>, rootOf: (String) -> R?): List<String> {
+        val seen = HashSet<R>()
+        val samples = ArrayList<String>()
+        for (p in paths) {
+            val root = rootOf(p) ?: continue
+            if (seen.add(root)) samples.add(p)
+        }
+        return samples
+    }
+
+    /**
+     * 一個一個問（[ask] 問一個，答案交給它拿到的回呼；可能當場回、也可能之後才回）。
+     * 都答應了 [done] 拿到 true；有一個沒答應就停下，後面的不再問，[done] 拿到 false。[done] 只會叫一次。
+     */
+    fun <T> askEach(items: List<T>, ask: (T, (Boolean) -> Unit) -> Unit, done: (Boolean) -> Unit) {
+        fun from(i: Int) {
+            if (i >= items.size) {
+                done(true)
+                return
+            }
+            ask(items[i]) { ok -> if (ok) from(i + 1) else done(false) }
+        }
+        from(0)
+    }
+
+    /** [flow] 要碰的系統：畫面給真的，單元測試給假的 */
+    class Io<U : Any>(
+        /** 這張在哪一顆要先拿資料夾授權的磁碟上（記憶卡、OTG）；不用的是 null */
+        val rootOf: (String) -> Any?,
+        /** 拿這一張去問它那一顆磁碟的資料夾授權；答案交給回呼（已經有授權的當場回 true） */
+        val askRoot: (String, (Boolean) -> Unit) -> Unit,
+        val sdk: Int,
+        /** 有沒有「所有檔案」權限 */
+        val allFiles: () -> Boolean,
+        /** 查每一張現在的狀況（[look]）；[flow] 會在 [background] 裡叫 */
+        val look: (List<String>) -> List<Photo<U>>,
+        /** 跟系統一次問完這幾筆的寫入授權（一個確認框）；答案交給回呼 */
+        val askWrite: (List<U>, (Boolean) -> Unit) -> Unit,
+        /** 丟到背景執行緒做 */
+        val background: (() -> Unit) -> Unit,
+        /** 回到主執行緒做 */
+        val main: (() -> Unit) -> Unit,
+    )
+
+    /**
+     * 多選改寫（旋轉）動手之前把授權拿齊，[done] 拿到結果（[Outcome]）。順序：
+     * 1. 要資料夾授權的磁碟（記憶卡、OTG）一顆一顆問（[rootSamples]、[askEach]）。有一顆沒給：一張都不動
+     *    （[Outcome.denied] 是 false：使用者自己在資料夾選擇畫面按了取消，不另外提示，跟原本一樣）。
+     * 2. Android 10 以下、有「所有檔案」權限：全部可以動手。
+     * 3. 其他（Android 11 以上）：在背景查每一張的狀況、分三種（[plan]）；查的時候丟了例外＝全部無法確認（[unknown]）。
+     *    要問的一次問完；沒給就一張都不動。無法確認的略過，其餘動手（[outcome]）。
+     * 這時什麼都還沒動（沒有備份、沒有標記）。
+     */
+    fun <U : Any> flow(paths: List<String>, io: Io<U>, done: (Outcome) -> Unit) {
+        askEach(rootSamples(paths, io.rootOf), io.askRoot) { roots ->
+            if (!roots) {
+                done(Outcome(emptyList(), emptyList(), denied = false))
+            } else if (io.sdk < SCOPED_SDK || io.allFiles()) {
+                done(Outcome(paths, emptyList(), denied = false))
+            } else {
+                io.background {
+                    val planned = try {
+                        plan(io.sdk, io.allFiles(), io.look(paths))
+                    } catch (e: Exception) {
+                        unknown<U>(paths)
+                    }
+                    io.main {
+                        if (planned.ask.isEmpty()) {
+                            done(outcome(planned, null))
+                        } else {
+                            io.askWrite(planned.ask) { granted -> done(outcome(planned, granted)) }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /**
@@ -87,7 +286,8 @@ object AzuWriteAsk {
 
     /**
      * 查 [paths] 每一張現在的狀況（Android 11 以上才叫；要查媒體庫，多張的在背景執行緒叫）。
-     * 媒體庫一批查 [CHUNK] 個路徑，資料夾授權一個資料夾查一次，不是一張查一次。查詢出錯的那一批當成查不到。
+     * 媒體庫一批查 [CHUNK] 個路徑，資料夾授權一個資料夾查一次，不是一張查一次。查詢出錯的那一批當成查不到
+     * （azu27 第十輪：查不到、又探不出寫得進去的就是無法確認，見 [stateOf]——原本查不到的直接當成不用問）。
      */
     fun look(context: Context, paths: List<String>): List<Photo<Uri>> {
         val rows = ArrayList<Pair<String, Row>>()
@@ -129,8 +329,18 @@ object AzuWriteAsk {
                     false
                 }
             }
-            Photo(path, uri, mine = row?.owner == me, granted = granted, folderWay = folderWay)
+            val mine = row?.owner == me
+            // azu27 第十輪（Codex 抽查 A3）：沒有東西可以問、也不是已經知道可寫的：照路徑探一次現在寫不寫得進去
+            val writable = needsProbe(uri != null, mine, granted, folderWay) && canWriteNow(path)
+            Photo(path, uri, mine = mine, granted = granted, folderWay = folderWay, writable = writable)
         }
+    }
+
+    /** 照路徑現在寫不寫得進去（探不出來算寫不進去） */
+    private fun canWriteNow(path: String): Boolean = try {
+        java.io.File(path).canWrite()
+    } catch (e: Exception) {
+        false
     }
 
     private fun itemUri(row: Row): Uri? = when (collectionOf(row.mediaType)) {

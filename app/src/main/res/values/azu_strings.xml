@@ -422,6 +422,9 @@
     <string name="azu_direct_denied">No permission to write here, so nothing was saved</string>
     <!-- azu27 第九輪（舊問題①）：多選旋轉前跟系統要寫入授權，使用者沒給 -->
     <string name="azu_write_ask_denied">Permission to change these photos was not given, so none of them were touched</string>
+    <!-- azu27 第十輪（Codex 抽查 A3）：多選旋轉前，無法確認能不能寫入的那幾張明確略過 -->
+    <string name="azu_write_unsure_skipped">%1$d photo(s) were skipped and left untouched (for example %2$s): the system has no record of them, so the app can\'t tell whether it may change them and can\'t ask for permission. The other %3$d will be processed. Try again later, or allow Azu Gallery \"All files access\"</string>
+    <string name="azu_write_unsure_all">None of the %1$d selected photo(s) were touched (for example %2$s): the system has no record of them, so the app can\'t tell whether it may change them and can\'t ask for permission. Try again later, or allow Azu Gallery \"All files access\"</string>
     <string name="azu_saved_time_not_kept">Saved, but this location doesn\'t let the app set the modification time (it isn\'t the original time + 1 second). The app will try again the next time it is opened</string>
     <string name="azu_resized_time_not_kept">%1$d photo(s) were resized, but this location doesn\'t let the app set their modification time</string>
     <string name="azu_direct_recovered_restored">%1$d photo(s) whose saving was interrupted last time were put back the way they were</string>

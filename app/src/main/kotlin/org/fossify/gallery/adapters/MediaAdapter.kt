@@ -494,20 +494,15 @@ class MediaAdapter(
         if (paths.size < images.size) activity.toast(R.string.azu_rotate_unsupported)
         if (paths.isEmpty()) return
 
-        if (paths.any { activity.needsStupidWritePermissions(it) }) {
-            activity.handleSAFDialog(paths.first { activity.needsStupidWritePermissions(it) }) {
-                if (it) {
-                    handleRotate(paths, degrees)
-                }
-            }
-        } else {
-            // azu27 第九輪（實測發現的舊問題①）：先拿授權再動。Android 11 以上，別的 App 建的照片、資料夾又沒給過授權時，
-            // 原本什麼都不問就開始：每一張都寫不進去，卻已經留了原圖備份、標成「編輯過」。
-            // 現在寫不進去的一次問完（一個系統確認框）；不給就整批不做，什麼都不動
-            activity.azuAskWriteFirst(paths) { granted ->
-                if (granted) {
-                    handleRotate(paths, degrees)
-                }
+        // azu27 第九輪（實測發現的舊問題①）：先拿授權再動。Android 11 以上，別的 App 建的照片、資料夾又沒給過授權時，
+        // 原本什麼都不問就開始：每一張都寫不進去，卻已經留了原圖備份、標成「編輯過」。
+        // 現在寫不進去的一次問完（一個系統確認框）；不給就整批不做，什麼都不動。
+        // azu27 第十輪（Codex 抽查 A3）：只剩這一個入口。原本選到的照片裡有 OTG 的走另一支：只問第一張那一顆的資料夾授權
+        // 就直接開始，其餘照片（另一顆磁碟上的、要系統寫入授權的）都沒檢查。現在資料夾授權、系統寫入授權都在 azuAskWriteFirst 裡
+        // 依序拿齊；拿不到的整批不做，無法確認的那幾張略過（會說是哪幾張），只轉回傳的那幾張
+        activity.azuAskWriteFirst(paths) { go ->
+            if (go.isNotEmpty()) {
+                handleRotate(go, degrees)
             }
         }
     }

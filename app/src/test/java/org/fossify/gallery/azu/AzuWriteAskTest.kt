@@ -361,29 +361,83 @@ class AzuWriteAskTest {
 
     // ---------------------------------------------------------------- 接線（讀原始碼釘住）
 
+    /**
+     * azu27 第十輪（Codex 抽查 A3）換掉，比原本嚴。原本釘的是「兩個入口」：記憶卡／OTG 的資料夾授權拿到之後、系統寫入授權拿到之後。
+     * 「資料夾授權那一支問完第一張那一顆就直接開始」正是這一輪要修的——選到的照片裡有 OTG 的，其餘照片都沒檢查。
+     * 現在只准有一個入口，而且只能轉 azuAskWriteFirst 交回來的那幾張（原本是整批）。
+     */
     @Test
     fun realCode_multiSelectRotate_asksBeforeItTouchesAnything() {
         val adapter = code("adapters/MediaAdapter.kt")
         val rotate = adapter.substringAfter("private fun rotateSelection(degrees: Int) {").substringBefore("\n    private fun ")
         assertTrue(
-            "多選旋轉：先拿授權，拿到了才開始",
-            rotate.contains("activity.azuAskWriteFirst(paths) { granted ->\n                if (granted) {\n                    handleRotate(paths, degrees)\n                }\n            }"),
+            "多選旋轉：先拿授權，只轉交回來、可以動手的那幾張",
+            rotate.contains("activity.azuAskWriteFirst(paths) { go ->\n            if (go.isNotEmpty()) {\n                handleRotate(go, degrees)\n            }\n        }"),
         )
-        assertFalse("不能再有「什麼都不問就開始」那一支", rotate.contains("} else {\n            handleRotate(paths, degrees)"))
-        assertEquals("開始旋轉只有兩個入口：記憶卡授權拿到之後、系統寫入授權拿到之後", 2, rotate.split("handleRotate(paths, degrees)").size - 1)
+        assertFalse("不能再有「什麼都不問就開始」那一支", rotate.contains("} else {\n            handleRotate("))
+        assertEquals("開始旋轉只有一個入口", 1, rotate.split("handleRotate(").size - 1)
+        assertFalse("不能再整批照轉", rotate.contains("handleRotate(paths, degrees)"))
+        assertFalse("不能再有「問完第一顆磁碟就直接開始」那一支", rotate.contains("handleSAFDialog("))
     }
 
+    /**
+     * azu27 第十輪（Codex 抽查 A3）換掉，比原本嚴。原本逐行釘 azuAskWriteFirst 的寫法，其中「查不出來就當成不用問、照樣開始」
+     * （例外 → emptyList() → callback(true)）正是這一輪要修的。現在整個順序在 AzuWriteAsk.flow：這裡拿假的系統真的跑一遍
+     * （查詢在背景、三筆一次問完、沒給就一張都不動而且要說一聲），再釘住畫面那邊把真的系統接上去的那幾行。
+     * 其餘情境（查不到、查詢失敗、OTG 混選…）在 AzuWriteAskRound10Test。
+     */
     @Test
     fun realCode_askWriteFirst_asksOnceForTheWholeBatch_andReportsARefusal() {
+        val paths = listOf("$dir/001.jpg", "$dir/002.jpg", "$dir/003.jpg")
+        fun run(answer: Boolean): Pair<List<String>, AzuWriteAsk.Outcome> {
+            val log = ArrayList<String>()
+            var where = "main"
+            val results = ArrayList<AzuWriteAsk.Outcome>()
+            val io = AzuWriteAsk.Io<String>(
+                rootOf = { null },
+                askRoot = { _, a -> a(true) },
+                sdk = 34,
+                allFiles = { false },
+                look = { ps ->
+                    log.add("look@$where")
+                    ps.map { AzuWriteAsk.Photo(it, "images/" + it.substringAfterLast('/')) }
+                },
+                askWrite = { uris, a ->
+                    log.add("write:" + uris.joinToString(",") + "@$where")
+                    a(answer)
+                },
+                background = { block ->
+                    where = "background"
+                    block()
+                    where = "main"
+                },
+                main = { block ->
+                    val was = where
+                    where = "main"
+                    block()
+                    where = was
+                },
+            )
+            AzuWriteAsk.flow(paths, io) { results.add(it) }
+            return log to results.single()
+        }
+        val (log, yes) = run(true)
+        assertEquals("查媒體庫在背景做；三筆一次問完（一個請求）", listOf("look@background", "write:images/001.jpg,images/002.jpg,images/003.jpg@main"), log)
+        assertEquals("允許了：三張都動手", paths, yes.go)
+        val (_, no) = run(false)
+        assertEquals("沒給：一張都不動", emptyList<String>(), no.go)
+        assertEquals("沒給：要說一聲", AzuWriteAsk.Say.DENIED, AzuWriteAsk.sayOf(no))
+
         val act = code("extensions/Activity.kt")
         val ask = act.substringAfter("fun BaseSimpleActivity.azuAskWriteFirst(").substringBefore("\n/**")
-        assertTrue(ask.contains("if (!isRPlus() || isExternalStorageManager()) {\n        callback(true)\n        return\n    }"))
-        assertTrue("挑出要問的：查到的狀況交給 AzuWriteAsk.beforeRewrite", ask.contains("AzuWriteAsk.beforeRewrite(android.os.Build.VERSION.SDK_INT, isExternalStorageManager(), AzuWriteAsk.look(this, paths))"))
-        assertTrue("查媒體庫在背景做", ask.indexOf("ensureBackgroundThread {") in 0 until ask.indexOf("AzuWriteAsk.look("))
-        assertTrue("不用問就直接開始", ask.contains("if (ask.isEmpty()) {\n                callback(true)"))
-        assertTrue("一次問完（一個請求）", ask.contains("updateSDK30Uris(ask) { granted ->"))
+        assertTrue("真的查詢接上去", ask.contains("look = { AzuWriteAsk.look(this, it) },"))
+        assertTrue("查詢丟到背景", ask.contains("background = { block -> ensureBackgroundThread { block() } },"))
+        assertTrue("一次問完（一個請求）", ask.contains("askWrite = { uris, answer -> updateSDK30Uris(uris) { answer(it) } },"))
         assertEquals(1, ask.split("updateSDK30Uris(").size - 1)
-        assertTrue("沒給：說一聲，回報沒拿到", ask.contains("if (!granted) toast(R.string.azu_write_ask_denied, android.widget.Toast.LENGTH_LONG)\n                    callback(granted)"))
+        assertFalse("不能自己回答（查不出來就當成可以開始）", ask.contains("callback("))
+        val done = act.substringAfter("private fun BaseSimpleActivity.azuWriteAskDone(").substringBefore("\n/**")
+        assertTrue("沒給：說一聲", done.contains("AzuWriteAsk.Say.DENIED -> toast(R.string.azu_write_ask_denied, android.widget.Toast.LENGTH_LONG)"))
+        assertTrue("回報可以動手的那幾張（沒給就是空的）", done.trimEnd().endsWith("    callback(o.go)\n}"))
         for (lang in listOf("values", "values-zh-rTW")) {
             assertTrue("$lang 要有沒拿到授權的提示", strings(lang).contains("<string name=\"azu_write_ask_denied\">"))
         }

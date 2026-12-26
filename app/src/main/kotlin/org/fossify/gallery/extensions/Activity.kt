@@ -1445,34 +1445,52 @@ fun BaseSimpleActivity.copyFile(source: String, destination: String) {
 
 /**
  * azu27 第九輪（實測發現的舊問題①）：原地改寫 [paths]（多選旋轉）之前先拿授權。Android 11 以上，現在寫不進去的那幾張
- * （別的 App 建的、所在資料夾沒給過資料夾授權、這次開機也還沒允許過；見 AzuWriteAsk.beforeRewrite）一次跟系統要，
+ * （別的 App 建的、所在資料夾沒給過資料夾授權、這次開機也還沒允許過；見 AzuWriteAsk.plan）一次跟系統要，
  * 只有一個系統確認框（跟其他系統確認一樣排隊送，見 updateSDK30Uris）。
- * 不用問、使用者允許了：[callback] 拿到 true。拒絕、框跳不出來：false——這時什麼都還沒動（沒有備份、沒有標記），呼叫的人整批不做。
- * [callback] 在主執行緒叫。
+ *
+ * azu27 第十輪（Codex 抽查 A3）：
+ * 1. 記憶卡、OTG 這類要資料夾授權的磁碟先一顆一顆問完（原本在呼叫的地方只問第一張那一顆，而且問完就直接開始，
+ *    其餘照片下面這一段整個跳過）；有一顆沒給就整批不做。
+ * 2. Android 11 以上（沒有「所有檔案」權限）每一張分成已可寫、需要授權、無法確認三種（AzuWriteAsk.stateOf）。
+ *    原本媒體庫查不到的當成不用問、照樣動手；整個查不出來也當成不用問。現在無法確認的動手前就略過，用對話框說是哪幾張；
+ *    整個查不出來＝全部無法確認。
+ * [callback]（主執行緒）拿到這次可以動手的那幾張（照 [paths] 的順序）。空的＝一張都不動：沒給授權、框跳不出來、全部無法確認——
+ * 這時什麼都還沒動（沒有備份、沒有標記）。
  */
-fun BaseSimpleActivity.azuAskWriteFirst(paths: List<String>, callback: (granted: Boolean) -> Unit) {
-    if (!isRPlus() || isExternalStorageManager()) {
-        callback(true)
-        return
+fun BaseSimpleActivity.azuAskWriteFirst(paths: List<String>, callback: (go: List<String>) -> Unit) {
+    // 順序和判斷都在 AzuWriteAsk.flow（單元測試拿假的系統照情境跑）；這裡只把真的系統接上去
+    AzuWriteAsk.flow(
+        paths,
+        AzuWriteAsk.Io<Uri>(
+            rootOf = { AzuWriteAsk.treeRoot(needsStupidWritePermissions(it), isPathOnOTG(it)) },
+            askRoot = { sample, answer -> handleSAFDialog(sample) { answer(it) } },
+            sdk = android.os.Build.VERSION.SDK_INT,
+            allFiles = { isExternalStorageManager() },
+            // 查媒體庫、查授權（整批分幾次查，不是一張查一次）；flow 會丟到背景做
+            look = { AzuWriteAsk.look(this, it) },
+            askWrite = { uris, answer -> updateSDK30Uris(uris) { answer(it) } },
+            background = { block -> ensureBackgroundThread { block() } },
+            main = { block -> runOnUiThread { block() } },
+        ),
+    ) { outcome -> azuWriteAskDone(outcome, callback) }
+}
+
+/**
+ * [azuAskWriteFirst] 問完之後（主執行緒）：沒拿到授權說一聲；有無法確認、略過的，用對話框說幾張、舉一個檔名
+ * （不用一閃而過的提示：緊接著就會跳「儲存中」，而且字多）；然後把可以動手的交給 [callback]。
+ * 說哪一種話在 AzuWriteAsk.sayOf
+ */
+private fun BaseSimpleActivity.azuWriteAskDone(o: AzuWriteAsk.Outcome, callback: (go: List<String>) -> Unit) {
+    val example = o.skipped.firstOrNull()?.getFilenameFromPath().orEmpty()
+    when (AzuWriteAsk.sayOf(o)) {
+        AzuWriteAsk.Say.NOTHING -> {}
+        AzuWriteAsk.Say.DENIED -> toast(R.string.azu_write_ask_denied, android.widget.Toast.LENGTH_LONG)
+        AzuWriteAsk.Say.UNSURE_SOME ->
+            org.fossify.gallery.azu.AzuNotice.postDialog(getString(R.string.azu_write_unsure_skipped, o.skipped.size, example, o.go.size))
+        AzuWriteAsk.Say.UNSURE_ALL ->
+            org.fossify.gallery.azu.AzuNotice.postDialog(getString(R.string.azu_write_unsure_all, o.skipped.size, example))
     }
-    ensureBackgroundThread {
-        // 查媒體庫、查授權在背景做（整批分幾次查，不是一張查一次）；查不出來的當成沒有東西可以問，照原本的流程寫
-        val ask = try {
-            AzuWriteAsk.beforeRewrite(android.os.Build.VERSION.SDK_INT, isExternalStorageManager(), AzuWriteAsk.look(this, paths))
-        } catch (e: Exception) {
-            emptyList()
-        }
-        runOnUiThread {
-            if (ask.isEmpty()) {
-                callback(true)
-            } else {
-                updateSDK30Uris(ask) { granted ->
-                    if (!granted) toast(R.string.azu_write_ask_denied, android.widget.Toast.LENGTH_LONG)
-                    callback(granted)
-                }
-            }
-        }
-    }
+    callback(o.go)
 }
 
 /**
