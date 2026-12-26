@@ -131,9 +131,14 @@ object AzuTrashWhy {
     fun text(context: Context, whys: Collection<Why>): String =
         tally(whys).joinToString("\n") { (why, n) -> if (why in PAUSES) context.getString(textOf(why)) else context.getString(textOf(why), n) }
 
-    /** 整個回收桶現在暫停的原因，寫成給使用者看的話 */
-    fun pausedText(context: Context): String =
-        context.getString(textOf(ofPause(AzuTrashJournal.pause() ?: AzuTrashJournal.Pause.RECORD)))
+    /**
+     * 整個回收桶現在暫停的原因（照處理中紀錄現在的狀態；沒在暫停的時候不該叫，當成最常見的那一種）。
+     * 丟進回收桶、清空回收桶被擋下來的時候講的就是這個——三種暫停要怎麼辦不一樣，不能一律說「重新開機後會恢復」
+     */
+    fun pausedWhy(): Why = ofPause(AzuTrashJournal.pause() ?: AzuTrashJournal.Pause.RECORD)
+
+    /** [pausedWhy] 寫成給使用者看的話 */
+    fun pausedText(context: Context): String = context.getString(textOf(pausedWhy()))
 
     /**
      * 這幾個回收桶路徑裡動不了的，用對話框照原因講（都動得了就不講），順便叫一次結算（「馬上會整理好」的那種才真的會動）。

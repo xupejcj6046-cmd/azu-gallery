@@ -163,17 +163,31 @@ class AzuTrashWhyTest {
         launch()
         assertEquals(Why.PAUSED_RECORD, why(e.trash))
         assertEquals("沒有紀錄的那些也一樣動不了", Why.PAUSED_RECORD, why(free))
+        // azu27 第八輪補的（故意弄壞驗證時發現沒有測試看得到）：丟進回收桶、清空回收桶被擋下來的時候講的原因（pausedWhy）
+        // 也要照現在實際是哪一種暫停——原本這一句不管哪一種都可能被寫死成「重新開機後會恢復」而沒有測試會失敗
+        assertEquals(Why.PAUSED_RECORD, AzuTrashWhy.pausedWhy())
         // 開機次數讀不到：那一筆證明不了是舊的，重新開機也不一定會好
         boot = -1
         launch()
         assertEquals(Why.PAUSED_STUCK, why(e.trash))
         assertEquals(Why.PAUSED_STUCK, why(free))
+        assertEquals("重新開機也不一定會好的，不能說成重新開機後會恢復", Why.PAUSED_STUCK, AzuTrashWhy.pausedWhy())
         // 紀錄資料夾讀不到
         AzuTrashJournal.resetForTest(null)
         AzuTrashJournal.start({ throw IllegalStateException("拿不到資料夾") }, { bin }, { 5 })
         assertEquals(Why.PAUSED_DIR, why(e.trash))
         assertEquals(Why.PAUSED_DIR, why(free))
+        assertEquals("紀錄資料夾讀不到跟重新開機沒有關係", Why.PAUSED_DIR, AzuTrashWhy.pausedWhy())
         assertEquals("暫停的時候不用問開機次數、原檔在不在", 0, bootAsked + presenceAsked)
+        // 三種講的是三句不一樣的話
+        assertEquals(3, setOf(Why.PAUSED_DIR, Why.PAUSED_RECORD, Why.PAUSED_STUCK).map { AzuTrashWhy.textOf(it) }.toSet().size)
+        assertEquals(R.string.azu_bin_paused_broken, AzuTrashWhy.textOf(Why.PAUSED_RECORD))
+        assertEquals(R.string.azu_bin_why_paused_stuck, AzuTrashWhy.textOf(Why.PAUSED_STUCK))
+        assertEquals(R.string.azu_bin_why_paused_dir, AzuTrashWhy.textOf(Why.PAUSED_DIR))
+        // 給使用者看的那一句就是照這個原因換成文字（要 Context 才拿得到字串，單元測試跑不到，釘住接線）
+        val root = listOf(File("src/main"), File("app/src/main")).first { it.isDirectory }
+        val code = File(root, "kotlin/org/fossify/gallery/azu/AzuTrashWhy.kt").readText().replace("\r\n", "\n")
+        assertTrue(code.contains("fun pausedText(context: Context): String = context.getString(textOf(pausedWhy()))"))
     }
 
     @Test
