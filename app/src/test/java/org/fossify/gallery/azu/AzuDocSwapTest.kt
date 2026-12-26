@@ -18,6 +18,9 @@ class AzuDocSwapTest {
         var renames = 0
         var refuse: (String) -> Boolean = { false }
 
+        /** 有的文件提供者改名時會直接蓋掉同名的檔（預設不會） */
+        var replacesOnRename = false
+
         override fun exists(name: String) = name in files
         override fun create(name: String): OutputStream? {
             if (name in files) return null
@@ -32,7 +35,7 @@ class AzuDocSwapTest {
 
         override fun open(name: String): InputStream? = files[name]?.inputStream()
         override fun rename(from: String, to: String): Boolean {
-            if (!canRename || from !in files || to in files || refuse(from)) return false
+            if (!canRename || from !in files || (to in files && !replacesOnRename) || refuse(from)) return false
             renames++
             if (renames == killAtRename) throw Killed()
             files[to] = files.remove(from)!!
@@ -241,6 +244,58 @@ class AzuDocSwapTest {
         AzuDocSwap.recover(docs, names) { _, _ -> told = true }
         assertTrue(told)
         assertEquals(setOf("a.jpg", "a-原圖.jpg", "a-編輯後.jpg"), docs.files.keys)
+    }
+
+    @Test
+    fun allThreeThere_onlyTheOriginalCannotBeRenamed_theEditedCopyIsNotMovedEither_andNothingIsDeletedLater() {
+        // 只有原檔改不了名（新內容改得了）：新內容也不能先改名。
+        // 先改了的話，下次看到的是「目標＋換下來的舊檔」，會被當成「已經換上了、只剩舊的沒刪」把原檔刪掉
+        val docs = FakeDocs().apply {
+            files["a.jpg"] = "someone else's".toByteArray()
+            files[names.tmp] = "new".toByteArray()
+            files[names.old] = "old".toByteArray()
+            refuse = { it == names.old }
+        }
+        var told = false
+        AzuDocSwap.recover(docs, names) { _, _ -> told = true }
+        assertEquals("原檔沒改成名字，新內容也留在原地", setOf("a.jpg", names.tmp, names.old), docs.files.keys)
+        assertFalse("沒改成就不能說改好了", told)
+        // 下次再開（原檔還是改不了名）：一樣一個都不刪
+        AzuDocSwap.recover(docs, names) { _, _ -> told = true }
+        assertEquals(setOf("a.jpg", names.tmp, names.old), docs.files.keys)
+        assertArrayEquals("原檔還在", "old".toByteArray(), docs.files[names.old])
+        assertArrayEquals("new".toByteArray(), docs.files[names.tmp])
+        assertArrayEquals("別人放的不動", "someone else's".toByteArray(), docs.files["a.jpg"])
+        assertFalse(told)
+        // 改得了名了：兩份都改成看得到的名字
+        docs.refuse = { false }
+        AzuDocSwap.recover(docs, names) { _, _ -> told = true }
+        assertTrue(told)
+        assertEquals(setOf("a.jpg", "a-原圖.jpg", "a-編輯後.jpg"), docs.files.keys)
+        assertArrayEquals("old".toByteArray(), docs.files["a-原圖.jpg"])
+        assertArrayEquals("new".toByteArray(), docs.files["a-編輯後.jpg"])
+    }
+
+    @Test
+    fun setAsideNames_neverOverwrite_evenWhenTheProviderWouldReplaceOnRename() {
+        // 有的文件提供者改名時會直接蓋掉同名的檔：改名之前自己先看名字有沒有被佔，不靠提供者擋
+        val docs = FakeDocs().apply {
+            replacesOnRename = true
+            files["a.jpg"] = "someone else's".toByteArray()
+            files[names.tmp] = "new".toByteArray()
+            files[names.old] = "old".toByteArray()
+            files["a-原圖.jpg"] = "user's own".toByteArray()
+            files["a-編輯後.jpg"] = "user's own edit".toByteArray()
+        }
+        val aside = ArrayList<Pair<String, String?>>()
+        AzuDocSwap.recover(docs, names) { original, edited -> aside.add(original to edited) }
+        assertArrayEquals("原本就叫這個名字的不能被蓋掉", "user's own".toByteArray(), docs.files["a-原圖.jpg"])
+        assertArrayEquals("原本就叫這個名字的不能被蓋掉", "user's own edit".toByteArray(), docs.files["a-編輯後.jpg"])
+        assertArrayEquals("old".toByteArray(), docs.files["a-原圖(1).jpg"])
+        assertArrayEquals("new".toByteArray(), docs.files["a-編輯後(1).jpg"])
+        assertArrayEquals("別人放的不動", "someone else's".toByteArray(), docs.files["a.jpg"])
+        assertEquals(listOf<Pair<String, String?>>("a-原圖(1).jpg" to "a-編輯後(1).jpg"), aside)
+        assertEquals("一個都沒少、也沒有留在暫存檔名上的", setOf("a.jpg", "a-原圖.jpg", "a-編輯後.jpg", "a-原圖(1).jpg", "a-編輯後(1).jpg"), docs.files.keys)
     }
 
     @Test
