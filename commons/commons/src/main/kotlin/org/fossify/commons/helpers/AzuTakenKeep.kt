@@ -126,6 +126,16 @@ object AzuTakenKeep {
     fun mayWriteTaken(sdk: Int = android.os.Build.VERSION.SDK_INT): Boolean = sdk < 30
 
     /**
+     * azu27 第九輪（Android 8.0 模擬器、記憶卡實測）：只改修改時間的媒體庫更新，要不要走「檔案」網址（content://media/external/file）。
+     * Android 8 的媒體庫用「圖片／影片」網址更新、有帶修改時間卻沒帶拍攝時間時，會自己把拍攝時間改成「修改時間 × 1000」；
+     * 同樣的更新走「檔案」網址（同一張表）拍攝時間不動。記憶卡上的照片檔案時間改不了，掃描完還要再補一次媒體庫的修改時間
+     * （AzuKeepDates.afterRescan），那一次之後沒有人再把拍攝時間放回去，所以每存一次拍攝時間就變成修改時間。
+     * 跟 [mayWriteTaken] 同一條線：Android 8～10 走「檔案」網址（9、10 沒有機器驗過會不會也這樣改；走「檔案」網址沒有壞處，
+     * 複製搬移、回收桶還原本來就這樣寫）。Android 11 以上照舊照類型選（實測沒有這個行為）
+     */
+    fun modifiedOnlyViaFiles(sdk: Int = android.os.Build.VERSION.SDK_INT): Boolean = sdk < 30
+
+    /**
      * azu27 審查（Codex 第 7 項）：會覆蓋、搬走、刪掉原檔的動作，動作前查不到原本的拍攝時間（查詢失敗，重試過了）要不要停手。
      * Android 8～10 掃描完要靠記的值放回去，不知道原本的值就做不到，停手；
      * Android 11 以上本來就不寫（[mayWriteTaken]），拍攝時間交給系統照 EXIF 算，查不到也不影響結果，照做並記 log。

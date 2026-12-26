@@ -226,9 +226,32 @@ object AzuKeepDates {
         if (uri.authority == MediaStore.AUTHORITY) {
             try {
                 val values = ContentValues().apply { put(MediaStore.MediaColumns.DATE_MODIFIED, time / 1000) }
-                context.contentResolver.update(uri, values, null, null)
+                context.contentResolver.update(modifiedOnlyUri(uri), values, null, null)
             } catch (ignored: Exception) {
             }
         }
+    }
+
+    /**
+     * azu27 第九輪（Android 8 模擬器實測）：只改修改時間時要用的媒體庫網址。Android 8～10 把「圖片／影片」的那一筆
+     * 換成「檔案」的同一筆（編號是同一個），不然 Android 8 的媒體庫會連帶把拍攝時間改成修改時間
+     * （見 AzuTakenKeep.modifiedOnlyViaFiles）。認不得的樣子、Android 11 以上原樣回傳
+     */
+    fun modifiedOnlyUri(uri: Uri): Uri {
+        val segments = filesItemSegments(uri.pathSegments) ?: return uri
+        return uri.buildUpon().path(segments.joinToString("/", prefix = "/")).build()
+    }
+
+    /**
+     * [modifiedOnlyUri] 的判斷（不碰系統，測試直接跑）：[segments] 是媒體庫網址的路徑分段，
+     * `<儲存區>/images|video/media/<編號>` → `<儲存區>/file/<編號>`；其他樣子（已經是「檔案」的、沒有編號的整張表、音樂）回傳 null＝不換
+     */
+    fun filesItemSegments(segments: List<String>, sdk: Int = android.os.Build.VERSION.SDK_INT): List<String>? {
+        if (!org.fossify.commons.helpers.AzuTakenKeep.modifiedOnlyViaFiles(sdk)) return null
+        if (segments.size != 4 || segments[2] != "media") return null
+        if (segments[1] != "images" && segments[1] != "video") return null
+        val id = segments[3].toLongOrNull() ?: return null
+        if (id <= 0L) return null
+        return listOf(segments[0], "file", id.toString())
     }
 }

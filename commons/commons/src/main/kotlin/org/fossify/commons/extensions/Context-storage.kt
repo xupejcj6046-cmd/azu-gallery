@@ -493,7 +493,10 @@ fun Context.updateLastModified(path: String, lastModified: Long) {
         put(MediaColumns.DATE_MODIFIED, lastModified / 1000)
     }
     File(path).setLastModified(lastModified)
-    val uri = getFileUri(path)
+    // Azu 相簿（azu27 第九輪，Android 8 模擬器實測）：這裡只改修改時間。原本一律照類型選網址（圖片就是「圖片」網址），
+    // Android 8 的媒體庫會因此自己把拍攝時間改成「修改時間 × 1000」。Android 8～10 改走「檔案」網址，拍攝時間不動
+    // （見 AzuTakenKeep.modifiedOnlyViaFiles）
+    val uri = if (AzuTakenKeep.modifiedOnlyViaFiles()) Files.getContentUri("external") else getFileUri(path)
     val selection = "${MediaColumns.DATA} = ?"
     val selectionArgs = arrayOf(path)
 
