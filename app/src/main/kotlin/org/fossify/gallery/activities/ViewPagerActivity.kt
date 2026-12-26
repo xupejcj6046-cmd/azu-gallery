@@ -1517,7 +1517,12 @@ class ViewPagerActivity : BaseViewerActivity(), ViewPager.OnPageChangeListener, 
 
     private fun handleDeletion(fileDirItem: FileDirItem) {
         // azu27 第五輪（Codex 第 3 項）：回收桶裡剛抄進來、原檔還在等刪的那一份不能在這裡永久刪掉
-        if (org.fossify.gallery.azu.AzuTrashLock.isPending(fileDirItem.path)) return
+        // azu27 第七輪（Claude 小問題 5）：講一聲為什麼沒反應（原本直接不動）
+        if (org.fossify.gallery.azu.AzuTrashLock.isPending(fileDirItem.path)) {
+            val paused = org.fossify.gallery.azu.AzuTrashJournal.brokenCount() > 0
+            toast(if (paused) getString(R.string.azu_bin_paused_broken) else getString(R.string.azu_bin_item_busy, 1), android.widget.Toast.LENGTH_LONG)
+            return
+        }
         checkManageMediaOrHandleSAFDialogSdk30(fileDirItem.path) {
             if (!it) {
                 return@checkManageMediaOrHandleSAFDialogSdk30

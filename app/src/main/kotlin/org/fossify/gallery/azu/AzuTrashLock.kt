@@ -24,21 +24,79 @@ object AzuTrashLock {
      * - 不再因為時間到就解除（原本 30 分鐘就不擋了，系統確認框可能還開著）；App 重開也還在。
      * - 結果收不到的（UNKNOWN）照樣受保護，等 [AzuTrashReconcile] 照實際檔案狀態結算才拿掉。
      */
-    fun markPending(entry: AzuTrashJournal.Entry): Boolean = AzuTrashJournal.put(entry)
+    fun markPending(entry: AzuTrashJournal.Entry): Boolean {
+        // 先登記「這個行程的流程還在跑」再寫紀錄：紀錄一出現，結算就可能看到它，那時它一定已經在名單上
+        flying.add(entry.op)
+        if (AzuTrashJournal.put(entry)) return true
+        flying.remove(entry.op)
+        return false
+    }
+
+    /**
+     * azu27 第七輪（原則 1）：這個行程裡「丟回收桶的流程還在跑」的那幾筆（剛抄好、在等刪原檔、在排隊等系統確認、等結果回來）。
+     * [AzuTrashReconcile] 不碰它們（流程自己會結算）；流程結束——不管是結算完、結果不明還是中途出錯——就從這裡拿掉，
+     * 留下來的紀錄才交給 [AzuTrashReconcile]。只在記憶體：App 被砍掉再開，上一個行程的流程一定已經不在了。
+     */
+    private val flying: MutableSet<String> = java.util.Collections.synchronizedSet(HashSet())
+
+    fun isFlying(op: String): Boolean = op in flying
+
+    /** 單元測試用：像 App 重開（上一個行程的流程都不在了） */
+    fun resetForTest() {
+        flying.clear()
+    }
+
+    /** 這幾筆的流程結束了（紀錄還在的就交給 [AzuTrashReconcile]）。流程中途出錯也要叫，不然那幾筆永遠沒人結算 */
+    fun flowEnded(ops: Collection<String>) {
+        flying.removeAll(ops.toSet())
+    }
 
     /** 結算完：拿掉這一次（[op]）的紀錄；別次丟進來的同名照片不受影響 */
-    fun clearPending(op: String) = AzuTrashJournal.remove(op)
+    fun clearPending(op: String) {
+        AzuTrashJournal.remove(op)
+        flying.remove(op)
+    }
 
-    /** 結果收不到：留著保護，標成「結果不明」 */
-    fun markUnsure(op: String) = AzuTrashJournal.setState(op, AzuTrashJournal.State.UNKNOWN)
+    /** 結果收不到：留著保護，標成「結果不明」（之後由 [AzuTrashReconcile] 等那個系統請求確定結束才結算） */
+    fun markUnsure(op: String): Boolean {
+        val ok = AzuTrashJournal.setState(op, AzuTrashJournal.State.UNKNOWN)
+        flying.remove(op)
+        return ok
+    }
 
+    /** azu27 第七輪：原檔確定不在了，但回收桶那份跟抄進去時記下的雜湊不一樣：留著保護（只開放還原） */
+    fun markDamaged(op: String): Boolean {
+        val ok = AzuTrashJournal.setState(op, AzuTrashJournal.State.DAMAGED)
+        flying.remove(op)
+        return ok
+    }
+
+    /** 清空、自動清理、永久刪除、同名照片再丟進來都不能碰的（有處理中紀錄指著它；有讀不懂的紀錄時每一份都算） */
     fun isPending(trashPath: String): Boolean = AzuTrashJournal.protects(trashPath)
 
-    fun pendingCount(): Int = AzuTrashJournal.count()
+    /**
+     * azu27 第七輪：這一份現在不能還原嗎。處理中的不行（原檔可能還在等刪：還原會把回收桶那份刪掉）；
+     * 「回收桶那份對不上」的（[AzuTrashJournal.State.DAMAGED]）例外——原檔已經確定不在了，這是唯一剩下的一份，
+     * 要讓使用者拿得出來。有讀不懂的紀錄時全部先不給還原。
+     */
+    fun blocksRestore(trashPath: String): Boolean {
+        if (AzuTrashJournal.brokenCount() > 0) return true
+        val e = AzuTrashJournal.entryOf(trashPath) ?: return false
+        return e.state != AzuTrashJournal.State.DAMAGED
+    }
+
+    /** 還原成功、回收桶那份已經刪掉之後：這個路徑上「對不上」的紀錄可以拿掉了（別的狀態不碰） */
+    fun clearDamaged(trashPath: String) {
+        val e = AzuTrashJournal.entryOf(trashPath) ?: return
+        if (e.state == AzuTrashJournal.State.DAMAGED) clearPending(e.op)
+    }
+
+    /** 受保護的有幾份；讀不懂的紀錄也算（不知道它保護哪一份：清空回收桶不能說「全部清掉了」） */
+    fun pendingCount(): Int = AzuTrashJournal.count() + AzuTrashJournal.brokenCount()
 
     /** 這一次（[op]）還擁有回收桶的 [trashPath] 那份嗎（結算時撤回、改紀錄之前要確認，Codex 第 2 項） */
     fun owns(op: String, trashPath: String): Boolean =
-        AzuTrashJournal.get(op)?.let { File(it.trash).path == File(trashPath).path } == true
+        AzuTrashJournal.get(op)?.let { AzuTrashJournal.keyOf(it.trash) == AzuTrashJournal.keyOf(trashPath) } == true
 
     /**
      * 自動清理刪檔前（鎖裡面）重新核對：這個回收桶路徑「現在」那一筆的刪除時間還是過期的嗎？

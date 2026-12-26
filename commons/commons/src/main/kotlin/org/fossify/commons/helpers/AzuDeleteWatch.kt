@@ -25,6 +25,18 @@ class AzuDeleteWatch(
     val unknown: MutableSet<String> = Collections.synchronizedSet(LinkedHashSet())
     val skipped: MutableSet<String> = Collections.synchronizedSet(LinkedHashSet())
 
+    /**
+     * 系統確認回了「允許」的那幾張（系統說它刪了）。呼叫端看不到原檔的時候拿來當證據用：
+     * 只允許部分相片、沒有完整讀取權的時候，「看不到」本身不能當成「不在了」。
+     */
+    val allowed: MutableSet<String> = Collections.synchronizedSet(LinkedHashSet())
+
+    /**
+     * 這個 App 自己直接刪掉、刪除動作回報成功的那幾張（File.delete() 回 true）。跟 [allowed] 一樣是「原檔不在了」的證據：
+     * 沒有完整讀取權的時候，刪完「看不到」本身不能當成「不在了」，但自己刪成功的可以。
+     */
+    val deleted: MutableSet<String> = Collections.synchronizedSet(LinkedHashSet())
+
     /** 這一張現在可以刪嗎（核對出錯也算不行）；不行就記進 [skipped] */
     fun passes(path: String): Boolean {
         val ok = try {
@@ -59,5 +71,13 @@ class AzuDeleteWatch(
 
     fun markUnknown(paths: Collection<String>) {
         unknown.addAll(paths)
+    }
+
+    fun markAllowed(paths: Collection<String>) {
+        allowed.addAll(paths)
+    }
+
+    fun markDeleted(path: String) {
+        deleted.add(path)
     }
 }

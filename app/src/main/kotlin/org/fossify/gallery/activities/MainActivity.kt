@@ -1876,6 +1876,9 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
                                 val current = mediaDB.azuDeletedTsOf(listed.path)
                                 if (!org.fossify.gallery.azu.AzuTrashLock.stillExpired(current, listed.deletedTS, threshold)) return@withLock
                                 val file = File(listed.path.replaceFirst(RECYCLE_BIN, recycleBinPath))
+                                // azu27 第七輪（原則 1）：還在處理中的（原檔還沒確定刪掉、回收桶那份對不上、紀錄讀不懂）不自動清——
+                                // 保留天數設成 1 天、或手機時間被往後調的時候，剛丟進來的也會「過期」
+                                if (org.fossify.gallery.azu.AzuTrashLock.isPending(file.path)) return@withLock
                                 if (file.delete() || !file.exists()) {
                                     mediaDB.deleteMediumPath(listed.path)
                                     org.fossify.gallery.azu.AzuTrashTaken.remove(applicationContext, file.path)

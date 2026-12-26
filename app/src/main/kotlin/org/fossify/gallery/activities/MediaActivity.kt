@@ -1308,6 +1308,12 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
             )
             toast(deletingItems)
             // azu27 第五輪（Codex 第 3 項）：回收桶裡剛抄進來、原檔還在等刪的那幾份不能在這裡永久刪掉
+            // azu27 第七輪（Claude 小問題 5）：被跳過的講一聲（原本直接略過，看起來像沒反應）
+            val azuBusy = filtered.count { org.fossify.gallery.azu.AzuTrashLock.isPending(it.path) }
+            if (azuBusy > 0) {
+                val paused = org.fossify.gallery.azu.AzuTrashJournal.brokenCount() > 0
+                toast(if (paused) getString(R.string.azu_bin_paused_broken) else getString(R.string.azu_bin_item_busy, azuBusy), android.widget.Toast.LENGTH_LONG)
+            }
             deleteFilteredFiles(filtered.filter { !org.fossify.gallery.azu.AzuTrashLock.isPending(it.path) } as ArrayList<FileDirItem>)
         }
     }

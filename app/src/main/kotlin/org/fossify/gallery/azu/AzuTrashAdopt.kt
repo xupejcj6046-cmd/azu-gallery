@@ -180,4 +180,12 @@ object AzuTrashAdopt {
      */
     fun canClearAll(left: List<File>, pending: Int, rowFiles: List<File>): Boolean =
         left.isEmpty() && pending == 0 && rowFiles.none { it.exists() }
+
+    /**
+     * azu27 第七輪（Codex 第 27 項）：清空之後回報給畫面「還留著幾個」。[cleared] 是 [canClearAll] 的結果，
+     * [counted] 是數得到的（刪不掉的＋跳過的處理中）。原本只回報 [counted]：處理中的紀錄還在、但它的檔剛好列不到，
+     * 或資料庫裡還有一筆的檔沒被清到的時候，[canClearAll] 說不能整個清、回報的卻是 0——畫面照樣說「清空了」，
+     * 「清空並停用」還會把回收桶關掉。現在兩邊用同一個判斷：不能整個清就至少回報 1。
+     */
+    fun leftAfterEmpty(cleared: Boolean, counted: Int): Int = if (cleared && counted <= 0) 0 else maxOf(1, counted)
 }

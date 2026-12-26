@@ -68,7 +68,8 @@ open class SimpleActivity : BaseSimpleActivity() {
             org.fossify.gallery.azu.AzuRefreshRate.apply(this)
         }
         // azu27 第六輪（原則 2）：丟回收桶結果不明的（上次被砍掉、系統確認結果收不到），照實際檔案狀態結算（不刪任何一份）
-        org.fossify.gallery.azu.AzuTrashReconcile.onResume(this) { getDoesFilePathExist(it) }
+        // azu27 第七輪（原則 1）：只結算「系統請求確定結束了」的（不再看 App 的隊伍空不空）；要算雜湊的都在背景執行緒
+        org.fossify.gallery.azu.AzuTrashReconcile.onResume(this)
         // 開 App 時背景救回照片的結果：等 App 的畫面在前面才顯示（剛開時可能還在啟動畫面，或行程是在背景被叫起來的）
         org.fossify.gallery.azu.AzuNotice.onResume(this)
     }

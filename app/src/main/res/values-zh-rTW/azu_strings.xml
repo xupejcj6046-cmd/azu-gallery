@@ -388,6 +388,10 @@
     <string name="azu_bin_reason_unsure">%1$d 張還不確定系統有沒有刪掉原檔，兩份都先留著</string>
     <string name="azu_bin_reason_busy">%1$d 張有同名的照片還在丟進回收桶</string>
     <string name="azu_bin_unsure_settled">先前有 %1$d 張照片沒確定刪掉：原檔還在原處，回收桶裡也留了一份。多出來的那份可以到回收桶刪掉。</string>
+    <string name="azu_bin_settled_different">先前有 %1$d 張照片沒確定刪掉：原檔還在原處，回收桶裡也留了一份，但兩份內容不一樣，所以兩份都留著。</string>
+    <string name="azu_bin_copy_damaged">有 %1$d 張的原檔已經不在了，但回收桶裡那份跟丟進去時不一樣（可能已經損壞）。這幾張不會被清空或自動清除，可以到回收桶還原出來看。</string>
+    <string name="azu_bin_paused_broken">回收桶有一筆處理中的紀錄讀不出來。為了不誤刪照片，回收桶先暫停（不能丟入、還原、清空），重新開機後會恢復。</string>
+    <string name="azu_bin_item_busy">有 %1$d 張還在處理中（原檔還沒確定刪掉），現在不能還原或永久刪除，請稍後再試。</string>
     <string name="azu_restore_need_permission">有 %1$d 張還沒放回去：要先允許存取記憶卡或資料夾，允許後再按一次還原</string>
     <string name="azu_restore_trash_left">有 %1$d 張已經放回原處，但回收桶裡那份刪不掉，之後可以在回收桶清掉</string>
     <string name="azu_empty_bin_partial_not_disabled">有 %1$d 個刪不掉，回收桶先不關閉（關了這些就看不到了）</string>

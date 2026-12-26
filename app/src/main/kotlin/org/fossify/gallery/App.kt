@@ -38,6 +38,12 @@ class App : FossifyApp() {
         // Azu 相簿：整理編輯時保留的原圖紀錄（背景）
         org.fossify.gallery.azu.AzuOriginals.cleanupInBackground(this)
         org.fossify.gallery.azu.AzuTempFiles.cleanupInBackground(this)
+        // azu27 第七輪（原則 1、2）：丟回收桶送出的系統刪除確認，照編號記在檔案裡——
+        // 還掛著的編號不給新的系統確認用；那個編號晚到的結果進來，才知道那個請求真的結束了、可以照實際狀態結算。
+        // 另外記著每個畫面在哪個工作裡（之後才看得出「那個工作裡還有沒有系統畫面」）。要在任何畫面建立之前接好
+        org.fossify.gallery.azu.AzuTaskWatch.register(this)
+        org.fossify.commons.helpers.AzuSystemAsk.reserved = { org.fossify.gallery.azu.AzuTrashJournal.reservedRequest(it) }
+        org.fossify.commons.helpers.AzuSystemAsk.onLate = { id, answer -> org.fossify.gallery.azu.AzuTrashReconcile.lateResult(this, id, answer) }
         // Azu 相簿：改名改到一半被關掉的檔案（停在 temp… 暫時檔名）修好，做了什麼記在 azu_rename_recovery.log。
         // 紀錄裡有檔名，放在不會被系統雲端備份帶走的地方
         org.fossify.commons.helpers.AzuRenameJournal.init(noBackupFilesDir)

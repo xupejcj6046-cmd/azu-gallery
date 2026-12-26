@@ -797,7 +797,8 @@ fun BaseSimpleActivity.deleteFilesBg(
                     }
                 }
             } else {
-                deleteFilesCasual(files, allowDeleteFolder, callback, watch)
+                // azu27 第七輪（Codex 第 24 項）：授權框真的跳出來過的話，這裡是主執行緒；刪之前的核對要整份讀檔算雜湊，一律回背景做
+                ensureBackgroundThread { deleteFilesCasual(files, allowDeleteFolder, callback, watch) }
             }
         }
     }
@@ -842,7 +843,10 @@ private fun BaseSimpleActivity.azuDeleteSDK30Paths(
         uris
     }) { answer, requestId, wasSent ->
         val unknown = answer == org.fossify.commons.helpers.AzuSystemAsk.Answer.UNKNOWN
-        if (unknown) watch.markUnknown(ArrayList(sent))
+        // 「結果不明」只算真的送給系統的：等太久、畫面被關掉但從來沒送出去的，系統沒看過這個要求，確定沒刪
+        // （不然這幾張會被當成「系統可能還會刪」一直留著兩份）
+        if (unknown && wasSent) watch.markUnknown(ArrayList(sent))
+        if (answer == org.fossify.commons.helpers.AzuSystemAsk.Answer.YES) watch.markAllowed(ArrayList(sent))
         // 系統回了允許或取消、或根本沒送出去：這個系統請求確定結束了。送出去卻收不到結果的不算結束
         if (requestId != 0) watch.requestDone(requestId, !unknown || !wasSent)
         callback(answer, sent.size == files.size)
@@ -891,6 +895,10 @@ fun BaseSimpleActivity.deleteFile(
     }
 }
 
+/** 有核對（watch）的刪除：這個檔要不要跳過「先核對、直接刪」那一步（見 [deleteFileBg]）。單元測試直接測這個 */
+fun azuSkipDirectDelete(isRPlus: Boolean, onOtg: Boolean, exists: Boolean, canWrite: Boolean): Boolean =
+    isRPlus && !onOtg && exists && !canWrite
+
 fun BaseSimpleActivity.deleteFileBg(
     fileDirItem: FileDirItem,
     allowDeleteFolder: Boolean = false,
@@ -913,12 +921,25 @@ fun BaseSimpleActivity.deleteFileBg(
             callback?.invoke(false)
             return
         }
-        if (watch != null && getDoesFilePathExist(path) && !watch.passes(path)) {
+        // azu27 第七輪（原則 7；Claude 建議 5）：Android 11 以上、這個 App 寫不了的檔（不是自己建的、也沒有「所有檔案」權限），
+        // 直接刪一定失敗，最後還是要送系統確認——那裡送出前會核對一次。這裡就不白白先核對一次（大檔每核對一次要整份讀過），
+        // 也不試著直接刪（沒核對就不刪），直接往下走到要授權、要系統確認的那幾條路（每一條刪之前都會核對）。
+        val skipDirect = watch != null && azuSkipDirectDelete(isRPlus(), isPathOnOTG(path), file.exists(), file.canWrite())
+        if (!skipDirect && watch != null && getDoesFilePathExist(path) && !watch.passes(path)) {
             callback?.invoke(false)
             return
         }
 
-        var fileDeleted = !isPathOnOTG(path) && ((!file.exists() && file.length() == 0L) || file.delete())
+        var fileDeleted = false
+        if (!skipDirect && !isPathOnOTG(path)) {
+            if (!file.exists() && file.length() == 0L) {
+                fileDeleted = true
+            } else if (file.delete()) {
+                fileDeleted = true
+                // 自己刪成功的記下來：呼叫端看不到原檔的時候（沒有完整讀取權）拿來當「原檔不在了」的證據
+                watch?.markDeleted(path)
+            }
+        }
         if (fileDeleted) {
             deleteFromMediaStore(path) { needsRescan ->
                 if (needsRescan) {

@@ -131,17 +131,25 @@ class AzuDateTakenFlowsTest {
     fun recycleBinPeeksAndVerifiesBeforeRemoving() {
         val act = code("extensions/Activity.kt")
         val trash = act.substringAfter("fun BaseSimpleActivity.movePathsInRecycleBin(").substringBefore("\nfun ")
-        // 丟進去之前查（原檔那筆之後會被刪）、每條路（正常、OTG、出錯）都存；NULL 也記
+        // 丟進去之前查（原檔那筆之後會被刪）
         assertTrue(trash.indexOf("AzuTakenKeep.queryRows(") in 0 until trash.indexOf("for (source in paths)"))
-        assertTrue(trash.contains("it == org.fossify.commons.helpers.AzuTakenKeep.Taken.Null"))
-        // azu27 第五輪（Codex 第 4 項）：每一張抄好、驗證過，就在回收桶的鎖裡馬上記（兩個分支各一次；原本整批最後在鎖外面一起寫）
+        // azu27 第七輪（Codex 第 13 項）換成更嚴的。原本比對幾行字：「it == …Taken.Null」（NULL 也記）、兩個分支各一個 put、各在自己的鎖後面。
+        // 現在：
+        // - 要記成什麼收成 AzuTrashTaken.storeToSave：有值、NULL、0、沒有這一筆都照實記，只有查詢失敗不記
+        //   （行為見 AzuTrashTakenTest.whatGetsRecorded_andWhatIsPutBack）。
+        // - 記的動作整個檔只有一處，接在 AzuTrashCopy.Io 的 putTaken；AzuTrashCopy.one 只在回收桶的鎖裡被叫，所以一定在鎖裡、
+        //   抄好驗證過之後、處理中紀錄和資料庫之前，而且要「確實寫進去」才往下（順序、寫不進去整張撤回是真的跑的行為測試：
+        //   AzuTrashCopyTest.copies_verifies_thenRecordsInOrder、takenNotSaved_isRolledBack_beforeAnyOtherRecord）。
+        assertTrue(trash.contains("org.fossify.gallery.azu.AzuTrashTaken.storeToSave(takenBefore.taken(source))"))
         assertFalse(trash.contains("AzuTrashTaken.saveAll("))
-        val puts = Regex("""AzuTrashTaken\.put\(this, """).findAll(trash).map { it.range.first }.toList()
-        val locks = Regex("""AzuTrashLock\.withLock""").findAll(trash).map { it.range.first }.toList()
-        assertEquals(2, puts.size)
-        assertEquals(2, locks.size)
-        assertTrue(puts[0] > locks[0] && puts[0] < locks[1])
-        assertTrue(puts[1] > locks[1])
+        assertEquals("整個檔只有這一處記拍攝時間", 1, Regex("""AzuTrashTaken\.put\(""").findAll(act).count())
+        val putTaken = trash.substringAfter("putTaken = { source, trash, op ->").substringBefore("\n        },")
+        assertTrue(putTaken.trimEnd().endsWith("org.fossify.gallery.azu.AzuTrashTaken.put(this, trash.path, s)"))
+        assertEquals(1, Regex("""AzuTrashLock\.withLock""").findAll(trash).count())
+        assertTrue(trash.indexOf("org.fossify.gallery.azu.AzuTrashCopy.one(source, trashFile, op, io)") > trash.indexOf("org.fossify.gallery.azu.AzuTrashLock.withLock {"))
+        assertEquals(1, Regex("""AzuTrashCopy\.one\(""").findAll(act).count())
+        assertTrue(code("azu/AzuTrashCopy.kt").contains("""if (!io.putTaken(source, trashFile, op)) throw Stop("拍攝時間記不下來")"""))
+        assertTrue(code("azu/AzuTrashTaken.kt").substringAfter("fun put(").substringBefore("\n    fun ").contains("val written = editor.commit()"))
         // azu27 審查（Claude 第 2 項）：App 日期表原路徑那筆不在丟入時刪（原檔還沒刪），原檔確定刪掉才清（見 AzuTrashSafetyTest）
         assertFalse(trash.contains("dateTakensDB.deletePath"))
         // 還原的本體在 azuRestoreRecycleBinPaths（restoreRecycleBinPaths 只是轉過去、沒放回去的跳提示）
@@ -170,7 +178,8 @@ class AzuDateTakenFlowsTest {
     @Test
     fun trashRecordsKeepNullApartFromUnknown() {
         val utc = 1684059630000L
-        // 有效值、NULL、App 表的值都能存回來；查詢失敗、沒有這一筆、0 不記
+        // 有效值、NULL、App 表的值都能存回來
+        // （azu27 第七輪 Codex 第 13 項：0、沒有這一筆也照實記了，只有查詢失敗不記，見 AzuTrashTakenTest.whatGetsRecorded_andWhatIsPutBack）
         assertEquals(AzuTrashTaken.Saved(Taken.Value(utc), null), AzuTrashTaken.decode(AzuTrashTaken.encode(AzuTrashTaken.Saved(Taken.Value(utc), null))))
         assertEquals(AzuTrashTaken.Saved(Taken.Null, null), AzuTrashTaken.decode(AzuTrashTaken.encode(AzuTrashTaken.Saved(Taken.Null, null))))
         assertEquals(AzuTrashTaken.Saved(Taken.Null, 1684030830000L), AzuTrashTaken.decode(AzuTrashTaken.encode(AzuTrashTaken.Saved(Taken.Null, 1684030830000L))))

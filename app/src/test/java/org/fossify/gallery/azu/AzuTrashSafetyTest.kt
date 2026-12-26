@@ -64,19 +64,42 @@ class AzuTrashSafetyTest {
         assertArrayEquals("也不能蓋掉另一張", byteArrayOf(2), taken.readBytes())
     }
 
+    /**
+     * azu27 第七輪換成更嚴的版本。原本比對的是 movePathsInRecycleBin 裡的幾行字（copyRecursively(internalFile, false)、
+     * 兩個分支各一個 if (!room(、兩行刪半份的程式）：只能證明那幾行字還在。現在「抄一張」收成 AzuTrashCopy.one 一個入口
+     * （一般路徑和 USB 同一套），不蓋舊檔、半份刪掉、出錯整張撤回都改成真的跑一次的行為測試
+     * （AzuTrashCopyTest：neverOverwritesWhatIsAlreadyThere、readBreaksOrStallsHalfway_theHalfCopyIsRemoved、
+     * databaseFailsAfterTheJournal_everythingIsRolledBack…）。這裡留下接線的檢查，而且比原本嚴：
+     * 整個檔只能有這一個抄的入口、它前面一定先把位置空出來、函式裡不准再有任何自己寫檔的程式。
+     */
     @Test
     fun dropIn_neverOverwritesAndKeepsOldOnFailure() {
         val act = code("extensions/Activity.kt")
         val move = act.substringAfter("fun BaseSimpleActivity.movePathsInRecycleBin(").substringBefore("\n}\n")
-        assertFalse("不准用覆蓋模式抄進回收桶", move.contains("copyRecursively(internalFile, true)"))
-        assertTrue(move.contains("copyRecursively(internalFile, false)"))
+        // 不准用覆蓋模式抄進回收桶：現在連 copyRecursively 都不准出現，抄只走 AzuTrashCopy.one（它一定新建，已經有檔就失敗）
+        assertFalse(move.contains("copyRecursively("))
+        assertFalse(move.contains("OutputStream"))
+        assertFalse(move.contains(".copyTo("))
+        assertFalse(move.contains("renameTo("))
+        assertEquals("抄的入口只有一個", 1, Regex("""AzuTrashCopy\.one\(""").findAll(act).count())
+        val copyAt = move.indexOf("org.fossify.gallery.azu.AzuTrashCopy.one(source, trashFile, op, io)")
+        assertTrue(copyAt >= 0)
         // azu27 第六輪（Codex 第 2 項）：上一份還在處理中也不放（Busy，行為見 AzuTrashBatchTest.sameNameTrashedAgainWhilePending_isBusyAndTheFirstCopyStaysPut）
-        assertEquals("兩個分支（OTG、一般）都要先確定舊檔移開了", 2, Regex("""if \(!room\(""").findAll(move).count())
+        // 原本兩個分支（OTG、一般）各一個 if (!room(；現在只有一條路，那一個一定在抄之前、同一把鎖裡
+        assertEquals(1, Regex("""if \(!room\(""").findAll(move).count())
+        val roomAt = move.indexOf("if (!room(trashFile)) return@withLock null")
+        assertTrue(roomAt in move.indexOf("org.fossify.gallery.azu.AzuTrashLock.withLock {") until copyAt)
         assertTrue(act.contains("private fun BaseSimpleActivity.azuKeepOlderRecycleBinCopy(trashFile: File): org.fossify.gallery.azu.AzuTrashLock.Room"))
         assertTrue(move.contains("org.fossify.gallery.azu.AzuTrashLock.Room.Busy -> {"))
-        // Claude 第 5 項：抄到一半失敗的半份刪掉
-        assertTrue(move.contains("internalFile.takeIf { it.isFile }?.delete()"))
-        assertTrue(move.contains("if (created && !recorded) File(destination).delete()"))
+        assertTrue(move.contains("org.fossify.gallery.azu.AzuTrashLock.Room.Blocked -> {"))
+        // Claude 第 5 項：抄到一半失敗的半份刪掉——只刪這一次自己新建的那個檔（位置上原本就有的不能刪）
+        val copy = code("azu/AzuTrashCopy.kt")
+        val createdAt = copy.indexOf("if (!trashFile.createNewFile()) throw FileAlreadyExistsException(trashFile)\n            created = true")
+        assertTrue(createdAt >= 0)
+        assertTrue(createdAt < copy.indexOf("FileOutputStream(trashFile)"))
+        assertTrue(copy.contains("if (created) quiet { trashFile.delete() }"))
+        assertEquals("刪回收桶那份只有撤回這一處", 1, Regex("""trashFile\.delete\(\)""").findAll(copy).count())
+        assertFalse("不准用附加的方式打開", copy.contains("FileOutputStream(trashFile, true)"))
     }
 
     // ---------------- 第 10 項：自動清理 ----------------
@@ -100,13 +123,23 @@ class AzuTrashSafetyTest {
         assertTrue(lockAt >= 0)
         assertTrue("鎖裡面重新查現在那一筆", clean.indexOf("mediaDB.azuDeletedTsOf(listed.path)") > lockAt)
         assertTrue(clean.indexOf("AzuTrashLock.stillExpired(") in clean.indexOf("mediaDB.azuDeletedTsOf(listed.path)") until clean.indexOf(".delete()"))
+        // azu27 第七輪（原則 1）：還在處理中的（原檔還沒確定刪掉、回收桶那份對不上、紀錄讀不懂）不自動清：在鎖裡、刪之前判斷
+        val pendingAt = clean.indexOf("if (org.fossify.gallery.azu.AzuTrashLock.isPending(file.path)) return@withLock")
+        assertTrue(pendingAt in lockAt until clean.indexOf("file.delete()"))
     }
 
     @Test
     fun everyTrashWriterUsesTheSameLock() {
         val act = code("extensions/Activity.kt")
         fun body(sig: String) = act.substringAfter(sig).substringBefore("\n}\n")
-        assertEquals("丟入兩個分支", 2, Regex("""AzuTrashLock\.withLock""").findAll(body("fun BaseSimpleActivity.movePathsInRecycleBin(")).count())
+        // azu27 第七輪換成更嚴的：原本 OTG、一般兩個分支各鎖一次（數 2 個）；現在抄只有 AzuTrashCopy.one 一條路（行為見 AzuTrashCopyTest），
+        // 鎖剛好一個、唯一的抄和「先把位置空出來」都在它裡面（鎖的大括號收起來之前）
+        val move = body("fun BaseSimpleActivity.movePathsInRecycleBin(")
+        assertEquals("丟入只有一條路、一把鎖", 1, Regex("""AzuTrashLock\.withLock""").findAll(move).count())
+        val inLock = move.substring(move.indexOf("org.fossify.gallery.azu.AzuTrashLock.withLock {")).substringBefore("\n        }\n")
+        assertTrue(inLock.contains("org.fossify.gallery.azu.AzuTrashCopy.one(source, trashFile, op, io)"))
+        assertTrue(inLock.contains("if (!room(trashFile)) return@withLock null"))
+        assertEquals(1, Regex("""AzuTrashCopy\.one\(""").findAll(act).count())
         assertTrue("還原", body("fun BaseSimpleActivity.azuRestoreRecycleBinPaths(").contains("AzuTrashLock.withLock"))
         assertTrue("清空", body("private fun BaseSimpleActivity.azuEmptyTheRecycleBin(").contains("AzuTrashLock.withLock"))
         assertTrue("補建", code("azu/AzuTrashAdopt.kt").substringAfter("fun adopt(").substringBefore("\n    fun ").contains("AzuTrashLock.withLock"))
@@ -161,8 +194,25 @@ class AzuTrashSafetyTest {
         val act = code("extensions/Activity.kt")
         val empty = act.substringAfter("private fun BaseSimpleActivity.azuEmptyTheRecycleBin(").substringBefore("\n}\n")
         // azu27 第五輪（Codex 第 3、17 項）：全部刪乾淨、沒有正在處理的、每一列的檔都確定不在了，才全部清（規則見 canClearAll 的行為測試）
-        val ifAll = empty.indexOf("if (org.fossify.gallery.azu.AzuTrashAdopt.canClearAll(left, org.fossify.gallery.azu.AzuTrashLock.pendingCount(), rowFiles)) {")
-        assertTrue(ifAll >= 0)
+        // azu27 第七輪（Codex 第 27 項）換成更嚴的：canClearAll 的結果先收進 cleared，「能不能整個清掉紀錄」和「回報還留著幾個」
+        // 用同一個值（原本回報只看數得到的檔：處理中的紀錄還在卻回報 0，畫面說清空了、還把回收桶關掉）。
+        // 規則的行為測試見 AzuTrashAdoptTest.leftAfterEmpty_isZeroOnlyWhenEverythingWasCleared
+        val clearedAt = empty.indexOf("val cleared = org.fossify.gallery.azu.AzuTrashAdopt.canClearAll(left, org.fossify.gallery.azu.AzuTrashLock.pendingCount(), rowFiles)")
+        val ifAll = empty.indexOf("if (cleared) {")
+        assertTrue(clearedAt >= 0)
+        assertTrue(ifAll > clearedAt)
+        assertEquals(1, Regex("""canClearAll\(""").findAll(empty).count())
+        val reportAt = empty.indexOf("org.fossify.gallery.azu.AzuTrashAdopt.leftAfterEmpty(cleared, left.size + skipped.size)")
+        assertTrue("回報的數字在兩種清法之後、用同一個 cleared", reportAt > empty.indexOf("AzuTrashTaken.removeMissing(this)"))
+        // azu27 第七輪（Codex 第 21 項）：有讀不懂的處理中紀錄時一份都不刪、紀錄都不清，回報至少 1
+        assertTrue(empty.indexOf("val paused = org.fossify.gallery.azu.AzuTrashJournal.brokenCount() > 0") in 0 until empty.indexOf("val left = if (paused) {"))
+        val pausedBranch = empty.substring(empty.indexOf("val left = if (paused) {"), empty.indexOf("} else {"))
+        assertTrue(pausedBranch.contains("maxOf(1, mediaDB.getDeletedMediaCount().toInt())"))
+        assertFalse(pausedBranch.contains("emptyBin("))
+        assertFalse(pausedBranch.contains("clearRecycleBin"))
+        assertFalse(pausedBranch.contains("deleteMediumPath"))
+        assertTrue(empty.indexOf("AzuTrashAdopt.emptyBin(") > empty.indexOf("} else {"))
+        assertTrue(empty.contains("paused -> toast(R.string.azu_bin_paused_broken"))
         assertTrue("正在處理的不碰", empty.contains("skip = { org.fossify.gallery.azu.AzuTrashLock.isPending(it.path) }"))
         // 逐列清只清檔案不在的
         assertTrue(empty.indexOf("if (!rowFiles[i].exists()) mediaDB.deleteMediumPath(row.path)") > ifAll)
@@ -243,7 +293,32 @@ class AzuTrashSafetyTest {
         assertTrue("停回那一張", back.contains("binding.viewPager.currentItem = index"))
         // Codex 第 3 項：回收桶裡剛抄進來、原檔還在等刪的那一份不能在這裡永久刪掉
         val handle = pager.substringAfter("private fun handleDeletion(").substringBefore("checkManageMediaOrHandleSAFDialogSdk30")
-        assertTrue(handle.contains("AzuTrashLock.isPending(fileDirItem.path)) return"))
+        // azu27 第七輪（Claude 小問題 5）換成更嚴的：原本只要求「處理中就 return」（使用者看起來像按了沒反應）；
+        // 現在要先講原因（處理中，或紀錄讀不懂、整個回收桶暫停）再 return，而且這段一定在要權限、真的去刪之前（handle 只取到那之前）
+        val guardAt = handle.indexOf("if (org.fossify.gallery.azu.AzuTrashLock.isPending(fileDirItem.path)) {")
+        assertTrue(guardAt >= 0)
+        val guard = handle.substring(guardAt).substringBefore("\n        }")
+        assertTrue(guard.contains("R.string.azu_bin_item_busy"))
+        assertTrue(guard.contains("R.string.azu_bin_paused_broken"))
+        assertTrue(guard.contains("toast("))
+        assertTrue("講完一定要離開，不能往下刪", guard.trimEnd().endsWith("return"))
+    }
+
+    /** azu27 第七輪：回收桶畫面多選「永久刪除」——處理中的那幾份先濾掉才刪，而且被跳過的要講一聲 */
+    @Test
+    fun binScreenNeverForeverDeletesWhatIsStillPending() {
+        val media = code("activities/MediaActivity.kt")
+        val tellAt = media.indexOf("val azuBusy = filtered.count { org.fossify.gallery.azu.AzuTrashLock.isPending(it.path) }")
+        val deleteAt = media.indexOf("deleteFilteredFiles(filtered.filter { !org.fossify.gallery.azu.AzuTrashLock.isPending(it.path) } as ArrayList<FileDirItem>)")
+        assertTrue(tellAt in 0 until deleteAt)
+        val tell = media.substring(tellAt, deleteAt)
+        assertTrue(tell.contains("R.string.azu_bin_item_busy, azuBusy"))
+        assertTrue(tell.contains("R.string.azu_bin_paused_broken"))
+        // 這個畫面叫 deleteFilteredFiles 的只有這一處（另一個是它自己的定義）：沒有別的路可以繞過這個過濾
+        assertEquals(2, Regex("""deleteFilteredFiles\(""").findAll(media).count())
+        assertTrue(media.contains("private fun deleteFilteredFiles(filtered: ArrayList<FileDirItem>) {"))
+        // 搜尋畫面列的是「全部」，不含回收桶（所以那邊的永久刪除碰不到處理中的那幾份）
+        assertTrue(code("asynctasks/GetMediaAsynctask.kt").contains("mediaFetcher.getFoldersToScan().filter { it != RECYCLE_BIN && "))
     }
 
     @Test

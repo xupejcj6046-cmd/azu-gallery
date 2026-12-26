@@ -18,13 +18,19 @@ import java.io.File
  * - Android 8～10 丟進來之前重試過還是查不到原本的值，那一張不丟（azu27 審查 Codex 第 7 項）。
  * - 還原時先 [peek] 不刪，確認整份放回去、掃描完讀回確認了才 [remove]。
  * 清空回收桶時一起清掉；回收桶裡已經沒有的檔順手清。舊版存的 Long 值照樣讀得到。
+ *
+ * azu27 第七輪（原則 5；Codex 第 13 項）：
+ * - 丟進去時的紀錄要「確實寫到儲存裝置上」才算數（[put] 改成等寫完、回報成敗）；寫不進去那一張就不丟（原檔不動）。
+ *   原本排到背景慢慢寫、出錯也不管：原檔刪掉之後 App 剛好被砍，記的拍攝時間就沒了。
+ * - 媒體庫原本是 0（1970 年的壞資料）、沒有這一筆，也照實記下來（原本這兩種不記，跟「沒記到」分不出來）。
+ *   還原時要放回什麼看 [toPutBack]。
  */
 object AzuTrashTaken {
     private const val PREFS = "azu_trash_taken"
     private const val TRIM_OVER = 3000
 
     /**
-     * 記下的值：[store] 媒體庫的（只會是 Value 或 Null），[app] App 日期表的（沒有是 null），
+     * 記下的值：[store] 媒體庫的（Value、Null、Zero、Absent；null = 沒記到），[app] App 日期表的（沒有是 null），
      * [op] 這次丟的操作編號（azu27 第五輪 Codex 第 4 項：清紀錄時比對，只清自己那一次記的；舊版記的沒有編號）
      */
     data class Saved(val store: Taken?, val app: Long?, val op: String? = null)
@@ -39,6 +45,8 @@ object AzuTrashTaken {
         val store = when (val s = saved.store) {
             is Taken.Value -> "v:${s.millis}"
             Taken.Null -> "null"
+            Taken.Zero -> "zero"
+            Taken.Absent -> "absent"
             else -> null
         }
         val app = saved.app?.takeIf { it > 0L }?.let { "a:$it" }
@@ -56,6 +64,8 @@ object AzuTrashTaken {
         raw.split('|').forEach { part ->
             when {
                 part == "null" -> store = Taken.Null
+                part == "zero" -> store = Taken.Zero
+                part == "absent" -> store = Taken.Absent
                 part.startsWith("v:") -> part.removePrefix("v:").toLongOrNull()?.takeIf { it > 0L }?.let { store = Taken.Value(it) }
                 part.startsWith("a:") -> app = part.removePrefix("a:").toLongOrNull()?.takeIf { it > 0L }
                 part.startsWith("o:") -> op = part.removePrefix("o:").takeIf { it.isNotEmpty() }
@@ -64,22 +74,42 @@ object AzuTrashTaken {
         return if (store == null && app == null) null else Saved(store, app, op)
     }
 
+    /**
+     * 丟進回收桶前查到的媒體庫拍攝時間，要記成什麼：有值、NULL、0、沒有這一筆都照實記；查詢失敗不記（不知道原本是什麼）。
+     * azu27 第七輪（Codex 第 13 項）：原本只記有值、NULL 兩種，0 和沒有這一筆跟「沒記到」分不出來。
+     */
+    fun storeToSave(queried: Taken?): Taken? = queried.takeIf { it !is Taken.Failed }
+
     private fun prefs(context: Context) = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
     /**
      * azu27 第五輪（Codex 第 4 項）：丟進回收桶時每一張在回收桶的鎖裡馬上記（原本整批最後才一起寫、已經在鎖外面，
      * 前一批晚寫的會蓋掉後一批同一路徑剛記好的）。[saved] 兩種值都沒有就清掉這個路徑上的舊紀錄（以前別張的）
      */
-    fun put(context: Context, trashPath: String, saved: Saved) {
-        try {
-            val p = prefs(context)
-            val v = encode(saved)
-            val editor = p.edit()
-            if (v != null) editor.putString(key(trashPath), v) else editor.remove(key(trashPath))
-            editor.apply()
-            if (p.all.size > TRIM_OVER) trimMissing(context)
-        } catch (ignored: Exception) {
-        }
+    fun put(context: Context, trashPath: String, saved: Saved): Boolean = try {
+        val p = prefs(context)
+        val v = encode(saved)
+        val editor = p.edit()
+        if (v != null) editor.putString(key(trashPath), v) else editor.remove(key(trashPath))
+        // azu27 第七輪（Codex 第 13 項）：等它真的寫到儲存裝置上（背景執行緒呼叫）；寫不進去回傳 false，呼叫的地方就不刪原檔
+        val written = editor.commit()
+        if (written && p.all.size > TRIM_OVER) trimMissing(context)
+        written
+    } catch (e: Exception) {
+        false
+    }
+
+    /**
+     * 還原時媒體庫的拍攝時間要放回什麼（Android 8～10 才會真的寫；null = 不放回任何值，照系統掃描）：
+     * - 有值、NULL：放回同一個。
+     * - 0（1970 年的壞資料）：原本就沒有能用的拍攝日期，放回 NULL（一樣是「沒有日期」，不寫成 1970；跟原圖備份同一條規則）。
+     * - 沒有這一筆（放在隱藏資料夾、系統還沒掃到）：原本媒體庫裡根本沒有這張，沒有值可以放回；還原後照系統掃描
+     *   （跟「沒丟過、系統後來自己掃到」的結果一樣）。
+     */
+    fun toPutBack(store: Taken?): Taken? = when (store) {
+        is Taken.Value, Taken.Null -> store
+        Taken.Zero -> Taken.Null
+        else -> null
     }
 
     /**

@@ -390,6 +390,10 @@
     <string name="azu_bin_reason_unsure">%1$d could not be confirmed as deleted, so both copies are kept for now</string>
     <string name="azu_bin_reason_busy">%1$d have a photo with the same name that is still being moved to the recycle bin</string>
     <string name="azu_bin_unsure_settled">%1$d photo(s) were not confirmed as deleted earlier: the original is still in place and the recycle bin also has a copy. You can delete the extra copy from the recycle bin.</string>
+    <string name="azu_bin_settled_different">%1$d photo(s) were not confirmed as deleted earlier: the original is still in place and the recycle bin also has a copy, but the two differ, so both are kept.</string>
+    <string name="azu_bin_copy_damaged">%1$d original(s) are gone, but the copy in the recycle bin differs from what was moved in (it may be damaged). These will not be emptied or deleted automatically; you can restore them from the recycle bin to check.</string>
+    <string name="azu_bin_paused_broken">A pending record of the recycle bin cannot be read. To avoid deleting photos by mistake, the recycle bin is paused (no moving in, restoring or emptying) until the device is restarted.</string>
+    <string name="azu_bin_item_busy">%1$d item(s) are still being processed (the original is not confirmed as deleted yet) and cannot be restored or deleted permanently right now. Please try again later.</string>
     <string name="azu_restore_need_permission">%1$d item(s) were not put back yet: storage access is needed. Allow it, then tap Restore again</string>
     <string name="azu_restore_trash_left">%1$d item(s) were put back, but their copies in the recycle bin could not be deleted. You can remove them from the recycle bin later</string>
     <string name="azu_empty_bin_partial_not_disabled">%1$d item(s) could not be deleted, so the recycle bin stays on (turning it off would hide them)</string>

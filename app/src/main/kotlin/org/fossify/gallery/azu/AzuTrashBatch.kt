@@ -1,6 +1,6 @@
 package org.fossify.gallery.azu
 
-import java.util.concurrent.atomic.AtomicLong
+import java.util.UUID
 
 /**
  * azu27 第五輪（Codex 第 1、3、5 項，Claude 第 1 項）：丟進回收桶的逐張結果和結算規則（純邏輯，單元測試直接跑）。
@@ -10,13 +10,23 @@ import java.util.concurrent.atomic.AtomicLong
  * 回收桶裡剛好有一張同名、同大小的舊檔時，會把這次根本沒抄的新照片刪掉。
  * 改成：抄的那一步逐張回報「這次真的抄好、驗證過」的清單（[Copied]），5 個入口都只照這份清單刪原檔，
  * 刪之前、刪之後各核對一次（[readyToDelete]、[after]）。
+ *
+ * azu27 第七輪（原則 1、3、7；Codex 第 21、22、23 項，Claude 建議 1、5）：
+ * - 抄的時候邊抄邊算內容雜湊、記下來（[Copied.sha]），之後都拿現在的檔算雜湊跟它比，不再兩份整份讀出來逐位元組比。
+ * - 原檔在不在分三種（[Presence]）：確定在、確定不在、看不出來（記憶卡拔了、沒有完整的讀取權…）。看不出來的不結算。
+ * - 系統刪除確認送出去了、結果收不到的，不管原檔現在看起來在不在，一律等那個請求確定結束才結算（[After.UNSURE]）。
+ * - 原檔確定不在了，還要回收桶那份的雜湊跟記下的一樣才算丟進去了；不一樣是 [After.DAMAGED]（繼續保護，告訴使用者）。
  */
 object AzuTrashBatch {
     /**
      * 這次真的抄進回收桶、驗證過的一張：[source] 原檔，[trash] 回收桶那份，
-     * [size]／[modified] 抄的時候原檔的大小和修改時間（刪之前核對原檔還是不是這一份），[op] 這次的操作編號（記拍攝時間用）
+     * [size]／[modified] 抄的時候原檔的大小和修改時間（刪之前核對原檔還是不是這一份），[op] 這次的操作編號（記拍攝時間用），
+     * [sha] 抄的時候算的內容雜湊（回收桶那份讀回來也是這個值才算抄好）
      */
-    data class Copied(val source: String, val trash: String, val size: Long, val modified: Long, val op: String)
+    data class Copied(val source: String, val trash: String, val size: Long, val modified: Long, val op: String, val sha: String)
+
+    /** 原檔現在在不在：確定在、確定不在、看不出來（儲存裝置沒掛著、沒有完整的讀取權、查的時候出錯） */
+    enum class Presence { PRESENT, ABSENT, UNKNOWN }
 
     /**
      * 抄的結果：[copied] 抄好的；沒抄的照原因分：[unknownTaken] 查不到拍攝時間、[keepFailed] 同名舊檔移不開、[failed] 抄失敗、
@@ -27,10 +37,12 @@ object AzuTrashBatch {
     /** 一個檔現在的大小和修改時間 */
     data class Stat(val size: Long, val modified: Long)
 
-    private val counter = AtomicLong()
-
-    /** 每一張每一次丟都不一樣的編號（之後清拍攝時間紀錄時比對，免得清到同一路徑後來又丟進來的另一張） */
-    fun newOp(now: Long = System.currentTimeMillis()): String = "$now-${counter.incrementAndGet()}"
+    /**
+     * 每一張每一次丟都不一樣的編號（之後清拍攝時間紀錄時比對，免得清到同一路徑後來又丟進來的另一張）。
+     * azu27 第七輪（Codex 第 23 項）：改用 UUID——原本是「時間＋這個行程裡的流水號」，App 重開後同一毫秒可能撞號，
+     * 紀錄檔會互相蓋掉。
+     */
+    fun newOp(): String = UUID.randomUUID().toString()
 
     /**
      * 刪原檔之前（Codex 第 3 項）：原檔還是抄的那一份（大小、修改時間都沒變），回收桶那份還在、一樣大，才可以刪。
@@ -55,26 +67,48 @@ object AzuTrashBatch {
          * 兩份都留，回收桶那份繼續受保護（不撤回、不解除處理中），之後照實際檔案狀態結算（[AzuTrashReconcile]）。
          */
         UNSURE,
+
+        /**
+         * azu27 第七輪（原則 1）：原檔確定不在了，但回收桶那份跟抄進去時記下的雜湊不一樣（或讀不出來）。
+         * 這是唯一剩下的一份：繼續受保護（清空、自動清理、永久刪除都不碰），只開放還原，並告訴使用者。
+         */
+        DAMAGED,
     }
 
     /**
-     * 刪完原檔之後，每一張怎麼結算。[sourceExists] 原檔現在在不在；[trashExists] 回收桶那份在不在；
-     * [sameBytes] 兩份內容是不是一模一樣（要的時候才比，比不出來回傳 false）。
-     * 撤回會刪掉回收桶那份，所以要「原檔確定還在，而且是同一份內容」才撤回；只要有一點不確定就兩份都留著。
+     * 刪完原檔（或系統確認有結果、結果收不到）之後，每一張怎麼結算。
+     * [source] 原檔現在在不在（三種）；[sourceNow] 原檔現在的大小和修改時間；[trashExists] 回收桶那份在不在；
+     * [unknown] 這一張的系統刪除確認真的送出去了、結果收不到；
+     * [sourceSha]／[trashSha] 原檔、回收桶那份現在的內容雜湊（要的時候才算，算不出來回傳 null）。
+     *
+     * - 回收桶那份已經不見了：沒有要保護的東西。原檔確定在＝撤回只是把紀錄改回原處（不刪任何檔）；確定不在＝照原檔不在算。
+     * - 結果收不到、原檔看不出在不在：[After.UNSURE]（絕不撤回：回收桶那份刪了之後系統還可能刪原檔；
+     *   也不因為原檔「現在看不到」就當成丟進去了，Codex 第 22 項）。
+     * - 原檔確定不在：回收桶那份的雜湊跟記下的一樣才是 [After.GONE]，不然 [After.DAMAGED]。
+     * - 原檔確定在：大小、修改時間沒變，而且原檔和回收桶那份的雜湊都跟記下的一樣（＝回收桶那份是多出來的一模一樣的副本）才 [After.UNDO]；
+     *   只要有一點不確定就兩份都留著（[After.KEEP_BOTH]）。
      */
-    fun after(c: Copied, sourceExists: Boolean, sourceNow: Stat?, trashExists: Boolean, sameBytes: () -> Boolean): After =
-        after(c, sourceExists, sourceNow, trashExists, unknown = false, sameBytes = sameBytes)
+    fun after(
+        c: Copied,
+        source: Presence,
+        sourceNow: Stat?,
+        trashExists: Boolean,
+        unknown: Boolean,
+        sourceSha: () -> String?,
+        trashSha: () -> String?,
+    ): After = when {
+        !trashExists -> when (source) {
+            Presence.PRESENT -> After.UNDO
+            Presence.ABSENT -> After.GONE
+            Presence.UNKNOWN -> After.UNSURE
+        }
 
-    /**
-     * [unknown]：這一張的系統刪除確認結果收不到（azu27 第六輪 原則 2）。原檔不在了＝真的丟進去了；
-     * 原檔還在＝[After.UNSURE]（絕不撤回：回收桶那份刪了之後系統還可能刪原檔）。
-     * 回收桶那份已經不見了的話，撤回只是把紀錄改回原處（不刪任何檔），照舊 [After.UNDO]。
-     */
-    fun after(c: Copied, sourceExists: Boolean, sourceNow: Stat?, trashExists: Boolean, unknown: Boolean, sameBytes: () -> Boolean): After = when {
-        !sourceExists -> After.GONE
-        !trashExists -> After.UNDO
-        unknown -> After.UNSURE
-        sourceNow != null && sourceNow.size == c.size && sourceNow.modified == c.modified && sameBytes() -> After.UNDO
+        unknown || source == Presence.UNKNOWN -> After.UNSURE
+        source == Presence.ABSENT -> if (c.sha.isNotEmpty() && trashSha() == c.sha) After.GONE else After.DAMAGED
+        // 兩份都要對得上：回收桶那份壞了（一樣大、內容不一樣）的不撤回，兩份都留著
+        sourceNow != null && sourceNow.size == c.size && sourceNow.modified == c.modified &&
+            c.sha.isNotEmpty() && sourceSha() == c.sha && trashSha() == c.sha -> After.UNDO
+
         else -> After.KEEP_BOTH
     }
 
@@ -87,7 +121,8 @@ object AzuTrashBatch {
 
     /**
      * 刪完原檔之後逐張結算，回傳原檔確定不在了的原檔路徑。每一張都在 [inLock]（回收桶的鎖）裡看、撤回、解除「處理中」：
-     * [look] 算出這張怎麼結算（出錯當成兩份都留著）；結果是 [After.UNDO] 才叫 [undo]；[done] 不管結果、出不出錯都叫。
+     * [look] 算出這張怎麼結算（出錯當成結果不明：兩份都留、繼續受保護）；結果是 [After.UNDO] 才叫 [undo]；
+     * 結果不明叫 [unsure]、回收桶那份對不上叫 [damaged]（都繼續受保護），其他的叫 [done]（解除處理中）。
      */
     fun settle(
         copied: List<Copied>,
@@ -97,6 +132,7 @@ object AzuTrashBatch {
         done: (Copied) -> Unit,
         unsure: (Copied) -> Unit = {},
         outcome: ((Copied, After) -> Unit)? = null,
+        damaged: (Copied) -> Unit = {},
     ): List<String> {
         val gone = ArrayList<String>()
         copied.forEach { c ->
@@ -104,7 +140,10 @@ object AzuTrashBatch {
                 val r = try {
                     look(c)
                 } catch (e: Exception) {
-                    After.KEEP_BOTH
+                    // azu27 第七輪（原則 1）：看的時候出錯＝不知道現在是什麼狀態。兩份都不動，而且**繼續受保護**
+                    // （原本當成「兩份都留著」就解除處理中；這一張的系統請求萬一還沒結束，回收桶那份就沒人保護了）。
+                    // 之後由 AzuTrashReconcile 照實際狀態結算
+                    After.UNSURE
                 }
                 var result = r
                 try {
@@ -113,43 +152,64 @@ object AzuTrashBatch {
                     // 撤回出錯（回收桶那份刪不掉…）：兩份都還在（Codex 第 16 項：提示要說兩份都留著）
                     result = After.KEEP_BOTH
                 } finally {
-                    // 結果不明的繼續受保護（不解除處理中），其他的都解除
-                    if (r == After.UNSURE) unsure(c) else done(c)
+                    // 結果不明的、回收桶那份對不上的繼續受保護（不解除處理中），其他的都解除
+                    when (r) {
+                        After.UNSURE -> unsure(c)
+                        After.DAMAGED -> damaged(c)
+                        else -> done(c)
+                    }
                 }
                 result
             }
             outcome?.invoke(c, a)
-            if (a == After.GONE) gone.add(c.source)
+            // 原檔確定不在了的（回收桶那份對不上的也是：原處已經沒有這張）
+            if (a == After.GONE || a == After.DAMAGED) gone.add(c.source)
         }
         return gone
     }
 
     /**
-     * azu27 第六輪（原則 3；Codex 第 4 項）：刪這一張原檔之前最後一刻的核對（[org.fossify.commons.helpers.AzuDeleteWatch] 用）：
-     * 原檔還是抄的那一份（大小、修改時間）、回收桶那份還在而且還歸這一次管（[AzuTrashLock.owns]）、兩份逐位元組一樣，
-     * 而且比完之後原檔的大小、修改時間還是沒變（比的時候被換掉也抓得到）。
+     * azu27 第六輪（原則 3；Codex 第 4 項）：刪這一張原檔之前最後一刻的核對（[org.fossify.commons.helpers.AzuDeleteWatch] 用）。
+     * azu27 第七輪（原則 3、7）：原檔還是抄的那一份（大小、修改時間）、回收桶那份還在、一樣大、而且還歸這一次管
+     * （[AzuTrashLock.owns]）、**原檔和回收桶那份現在的內容雜湊都等於抄的時候記下的**，而且算完之後原檔的大小、修改時間
+     * 還是沒變（算的時候被換掉也抓得到）。兩份各讀一次算雜湊（原本兩份整份讀出來逐位元組比，讀的量一樣，但不用兩邊同時開著比）。
      */
-    fun stillSameBeforeDelete(c: Copied, sourceStat: (String) -> Stat?, trashStat: (String) -> Stat?, sameBytes: (Copied) -> Boolean): Boolean {
+    fun stillSameBeforeDelete(
+        c: Copied,
+        sourceStat: (String) -> Stat?,
+        trashStat: (String) -> Stat?,
+        sourceSha: (Copied) -> String?,
+        trashSha: (Copied) -> String?,
+    ): Boolean {
         val before = sourceStat(c.source)
-        return readyToDelete(c, before, trashStat(c.trash)) && AzuTrashLock.owns(c.op, c.trash) && sameBytes(c) && sourceStat(c.source) == before
+        return readyToDelete(c, before, trashStat(c.trash)) && AzuTrashLock.owns(c.op, c.trash) &&
+            c.sha.isNotEmpty() && trashSha(c) == c.sha && sourceSha(c) == c.sha && sourceStat(c.source) == before
     }
 
     /**
      * azu27 第六輪（原則 2；Codex 第 1、2 項，Claude 必修 1）：刪完（或系統確認有結果、結果收不到）之後的結算，azuTrashPaths 跟單元測試跑同一個。
      * - 回收桶那份已經不歸這一次管：兩份都留，不撤回、不改紀錄（Codex 第 2 項）。
-     * - [unknown] 裡的（系統確認結果收不到）原檔還在：[After.UNSURE]，回收桶那份繼續受保護、標成結果不明，之後由 [AzuTrashReconcile] 結算。
-     * - 其他照 [after]：撤回只在「系統確實沒刪、兩份一模一樣」的時候。
+     * - [unknown] 裡的（系統確認真的送出去了、結果收不到）：[After.UNSURE]，回收桶那份繼續受保護，
+     *   等那個請求確定結束才由 [AzuTrashReconcile] 結算（azu27 第七輪：原檔現在看起來不在也一樣）。
+     * - 其他照 [after]：撤回只在「系統確實沒刪、原檔的雜湊跟記下的一樣」的時候。
+     * - [deleted]（azu27 第七輪）：有證據已經刪掉的原檔路徑——系統確認對它回了「允許」、或這個 App 自己刪成功了。
+     *   先記在處理中紀錄上（[AzuTrashJournal.Entry.gone]）；看不出原檔在不在的時候（沒有完整的讀取權），照「不在了」算。
+     *   看得到原檔的時候照看到的算。
      * 回傳（原檔確定不在了的原檔路徑, 每一張的結果）。
      */
     fun settleAfterDelete(
         copied: List<Copied>,
         unknown: Set<String>,
         inLock: (() -> After) -> After,
-        sourceExists: (String) -> Boolean,
+        source: (Copied) -> Presence,
         sourceStat: (String) -> Stat?,
         trashExists: (String) -> Boolean,
-        sameBytes: (Copied) -> Boolean,
+        sourceSha: (Copied) -> String?,
+        trashSha: (Copied) -> String?,
         undo: (Copied) -> Unit,
+        /** 這一張還有系統請求掛著（請求檔還在＝那個請求可能還沒結束）：不管呼叫的地方怎麼說，一律當成結果不明 */
+        requestOpen: (Copied) -> Boolean = { AzuTrashJournal.requestOf(it.op) != null },
+        deleted: Set<String> = emptySet(),
     ): Pair<List<String>, List<After>> {
         val outcomes = ArrayList<After>()
         val gone = settle(
@@ -159,13 +219,20 @@ object AzuTrashBatch {
                 if (!AzuTrashLock.owns(c.op, c.trash)) {
                     After.KEEP_BOTH
                 } else {
-                    after(c, sourceExists(c.source), sourceStat(c.source), trashExists(c.trash), unknown = c.source in unknown) { sameBytes(c) }
+                    if (c.source in deleted) AzuTrashJournal.setGone(c.op)
+                    val seen = source(c)
+                    val now = if (seen == Presence.UNKNOWN && AzuTrashJournal.get(c.op)?.gone == true) Presence.ABSENT else seen
+                    after(
+                        c, now, sourceStat(c.source), trashExists(c.trash),
+                        unknown = c.source in unknown || requestOpen(c), sourceSha = { sourceSha(c) }, trashSha = { trashSha(c) },
+                    )
                 }
             },
             undo = undo,
             done = { AzuTrashLock.clearPending(it.op) },
             unsure = { AzuTrashLock.markUnsure(it.op) },
             outcome = { _, a -> outcomes.add(a) },
+            damaged = { AzuTrashLock.markDamaged(it.op) },
         )
         return gone to outcomes
     }
@@ -175,6 +242,7 @@ object AzuTrashBatch {
      * azu27 第六輪（Codex 第 16 項、Claude 小問題 5）：分開講——
      * [undone] 原檔沒刪、回收桶那份撤回了（只剩原處那張）；[bothKept] 兩份都留著（原檔中途被改過、比不出來、撤回失敗）；
      * [unsure] 系統刪除確認結果收不到，兩份都先留著（之後照實際狀態結算）；[busy] 同名照片還在處理中。
+     * azu27 第七輪：[damaged] 原檔不在了，但回收桶那份跟丟進去時不一樣（算在 [gone] 裡：原處已經沒有這張；另外提示）。
      */
     data class Summary(
         val gone: Int,
@@ -185,6 +253,7 @@ object AzuTrashBatch {
         val bothKept: Int = 0,
         val unsure: Int = 0,
         val busy: Int = 0,
+        val damaged: Int = 0,
     ) {
         val kept get() = unknownTaken + keepFailed + failed + notDeleted + busy
         val undone get() = (notDeleted - bothKept - unsure).coerceAtLeast(0)
@@ -195,12 +264,13 @@ object AzuTrashBatch {
 
     /** 照每一張的結算結果算（[outcomes] 是 [settle] 的 outcome 收集到的） */
     fun summary(result: Result, outcomes: Collection<After>): Summary {
-        val gone = outcomes.count { it == After.GONE }
+        val gone = outcomes.count { it == After.GONE || it == After.DAMAGED }
         return Summary(
             gone, result.unknownTaken, result.keepFailed, result.failed, (result.copied.size - gone).coerceAtLeast(0),
             bothKept = outcomes.count { it == After.KEEP_BOTH },
             unsure = outcomes.count { it == After.UNSURE },
             busy = result.busy,
+            damaged = outcomes.count { it == After.DAMAGED },
         )
     }
 }

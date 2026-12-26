@@ -104,13 +104,30 @@ class AzuTrashAdoptTest {
         val settings = code("activities/SettingsActivity.kt").substringAfter("private fun setupEmptyRecycleBin() {")
         assertTrue(settings.indexOf("AzuTrashAdopt.adopt(applicationContext)") in 0 until settings.indexOf("mediaDB.getDeletedMedia()"))
         val act = code("extensions/Activity.kt")
-        // 丟進回收桶兩個分支（OTG、一般）都補建
+        // azu27 第七輪換成更嚴的：原本 OTG、一般兩個分支各補建一次（數 2 個）；現在抄只有 AzuTrashCopy.one 一條路，
+        // 補建接在它的 moveRow（抄好的每一張都會走到；資料庫出錯整張撤回的行為見 AzuTrashCopyTest.databaseFailsAfterTheJournal_everythingIsRolledBack）
         val move = act.substringAfter("fun BaseSimpleActivity.movePathsInRecycleBin(").substringBefore("\n}\n")
-        assertEquals(2, Regex("""azuEnsureTrashRow\(""").findAll(move).count())
+        assertEquals(1, Regex("""azuEnsureTrashRow\(""").findAll(move).count())
+        val moveRow = move.substringAfter("moveRow = { source, trash, op ->").substringBefore("\n        },")
+        assertTrue(moveRow.indexOf("mediaDB.updateDeleted(") in 0 until moveRow.indexOf("azuEnsureTrashRow(trash, source, deletedTs, savedByOp[op])"))
+        assertEquals(1, Regex("""AzuTrashCopy\.one\(""").findAll(act).count())
+        assertTrue(code("azu/AzuTrashCopy.kt").contains("io.moveRow(source, trashFile, op)\n            return One.Done(done)"))
         // 清空不再整個 filesDir 刪掉（實際做事的是 azuEmptyTheRecycleBin，emptyTheRecycleBin 只是轉過去）
         assertTrue(act.substringAfter("fun BaseSimpleActivity.emptyTheRecycleBin(").substringBefore("\n}\n").contains("azuEmptyTheRecycleBin"))
         val empty = act.substringAfter("private fun BaseSimpleActivity.azuEmptyTheRecycleBin(").substringBefore("\n}\n")
         assertFalse(empty.contains("recycleBin.deleteRecursively()"))
         assertTrue(empty.contains("AzuTrashAdopt.emptyBin("))
+    }
+
+    /** azu27 第七輪（Codex 第 27 項）：清空之後回報「還留著幾個」——不能整個清掉紀錄就一定不是 0 */
+    @Test
+    fun leftAfterEmpty_isZeroOnlyWhenEverythingWasCleared() {
+        assertEquals(0, AzuTrashAdopt.leftAfterEmpty(cleared = true, counted = 0))
+        // 處理中的紀錄還在、但它的檔剛好列不到（數得到的是 0）：不能回報 0（畫面會說清空了、「清空並停用」會把回收桶關掉）
+        assertEquals(1, AzuTrashAdopt.leftAfterEmpty(cleared = false, counted = 0))
+        assertEquals(3, AzuTrashAdopt.leftAfterEmpty(cleared = false, counted = 3))
+        // 不該發生（能整個清、卻數到還有檔）：照數到的報，不能報 0
+        assertEquals(2, AzuTrashAdopt.leftAfterEmpty(cleared = true, counted = 2))
+        assertEquals(1, AzuTrashAdopt.leftAfterEmpty(cleared = false, counted = -5))
     }
 }
