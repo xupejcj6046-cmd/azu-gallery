@@ -138,6 +138,40 @@ class AzuTakenKeepTest {
         assertNull(AzuTakenKeep.sourceOf(p, 11L, idA))
     }
 
+    // ---------------- azu27 第九輪（Codex 抽查第 5 項） ----------------
+
+    @Test
+    fun plannedIsWhatThisOperationRegistered_untilItIsCommitted() {
+        // 把甲另存、蓋到乙上：動手前在乙的路徑登記「寫完之後該有的拍攝時間」＝甲的。寫壞了要另存「這次編輯的結果」時帶這個值
+        val b = "/sdcard/DCIM/b.jpg"
+        val now = 3_000_000_000L
+        assertNull("沒登記", AzuTakenKeep.planned(b, now))
+        val op = AzuTakenKeep.newOp()
+        AzuTakenKeep.keep(b, Taken.Value(systemUtc), op, source = "/sdcard/DCIM/a.jpg", now = now)
+        assertEquals(Taken.Value(systemUtc), AzuTakenKeep.planned(b, now + 1_000))
+        assertNull("別的路徑沒有", AzuTakenKeep.planned("/sdcard/DCIM/c.jpg", now + 1_000))
+        // 只看不動：問過之後照常 commit、照常放回
+        assertEquals(Taken.Value(systemUtc), AzuTakenKeep.planned(b, now + 2_000))
+        // 等授權等很久：過了保留時間就不算；重新起算之後又算
+        assertNull(AzuTakenKeep.planned(b, now + 11 * 60_000L))
+        assertNull("時鐘被往回調", AzuTakenKeep.planned(b, now - 1))
+        assertTrue(AzuTakenKeep.renew(b, op, now + 11 * 60_000L))
+        assertEquals(Taken.Value(systemUtc), AzuTakenKeep.planned(b, now + 12 * 60_000L))
+        // 寫完（commit）之後那是上一個動作的值了，不是「這次要寫的」
+        assertTrue(AzuTakenKeep.commit(b, op, idA, now + 12 * 60_000L + 500))
+        assertNull(AzuTakenKeep.planned(b, now + 12 * 60_000L + 600))
+        assertEquals(true to Taken.Value(systemUtc), AzuTakenKeep.peekForTest(b, now + 12 * 60_000L + 700, idA))
+        // 原本是 NULL、查詢失敗也照登記的回傳（不會變成「沒登記」而退回去用被蓋掉那一張的值）
+        val op2 = AzuTakenKeep.newOp()
+        AzuTakenKeep.keep(b, Taken.Null, op2, now = now)
+        assertEquals(Taken.Null, AzuTakenKeep.planned(b, now + 1))
+        AzuTakenKeep.keep(b, Taken.Failed, AzuTakenKeep.newOp(), now = now)
+        assertEquals(Taken.Failed, AzuTakenKeep.planned(b, now + 1))
+        // 動作失敗拿掉登記之後就沒有了
+        AzuTakenKeep.forget(listOf(b))
+        assertNull(AzuTakenKeep.planned(b, now + 2))
+    }
+
     // ---------------- azu27 第七輪（Codex 第 16 項） ----------------
 
     @Test

@@ -1033,6 +1033,11 @@ object AzuSafeWrite {
      * 別的 App 剛好在這時候改過的會被蓋掉。證明不了就不碰目標，照第 4 步留著兩份（寫入前的版本之後匯出）。
      * [beforeRestore]：要寫回之前叫（[directLocked] 用它把紀錄改成「正在放回」）。
      * [stageSha]：有給的話，抄進去的內容雜湊要等於它（處理中紀錄裡記的就是這個值）。
+     *
+     * azu27 第九輪（Codex 抽查第 4 項）：第 2 步成功與否，看的是「目標整份讀回來，大小、雜湊等於這次要寫的內容」，
+     * 不看抄的過程有沒有丟例外。串流整份寫完、flush() 或 close() 才丟例外的（網址、記憶卡的目標比較會遇到），內容其實已經完整寫進去了；
+     * 原本抄的時候一丟例外就當成沒寫成，接著「是這次要寫的內容的開頭一段（或整份）」成立，就拿寫入前的版本把剛寫好的蓋回去。
+     * 打不開（[out] 是 null）照舊不算成功。
      */
     fun commitDirect(
         stage: File,
@@ -1069,9 +1074,17 @@ object AzuSafeWrite {
                 null
             }
         }
-        if (copied != null && (stageSha == null || copied.sha == stageSha)) {
+        // 這次要寫的內容的雜湊、大小。有打開才有（打不開就沒有寫，不會成功）。抄完整份的：抄的時候算到的，而且要等於紀錄記的
+        // （不一樣＝暫存檔在記下之後變了，不算數）；抄到一半丟例外的（azu27 第九輪）：紀錄記的，沒有的話拿暫存檔自己算
+        val wantSha: String? = when {
+            out == null -> null
+            copied != null -> copied.sha.takeIf { stageSha == null || it == stageSha }
+            else -> stageSha ?: AzuHash.sha256({ stage.inputStream() })
+        }
+        val wantSize = copied?.size ?: stage.length()
+        if (wantSha != null) {
             var n = -1L
-            if (AzuHash.sha256(read) { n = it } == copied.sha && n == copied.size) {
+            if (AzuHash.sha256(read) { n = it } == wantSha && n == wantSize) {
                 cleanStage()
                 (before as? Before.Kept)?.file?.delete()
                 return Direct.OK
@@ -1085,7 +1098,7 @@ object AzuSafeWrite {
         // azu27 第八輪（Claude 小 1）：整份其實寫進去了（抄的時候沒出錯、雜湊也對），只是上面讀回確認的那一次剛好讀失敗
         // （網址、記憶卡的目標比較會遇到）。這一次讀到的就是整份新內容，讀的前後也沒有人在動它：寫成功了，照成功走。
         // 原本會因為下面「是這次要寫的內容的開頭一段（或整份）」成立，拿寫入前的版本把剛寫好的蓋回去，回報沒存成
-        if (copied != null && (stageSha == null || copied.sha == stageSha) && steady && size == copied.size && sha == copied.sha) {
+        if (wantSha != null && steady && size == wantSize && sha == wantSha) {
             cleanStage()
             (before as? Before.Kept)?.file?.delete()
             return Direct.OK
@@ -1122,7 +1135,13 @@ object AzuSafeWrite {
                 if (o == null) {
                     false
                 } else {
-                    o.use { w -> before.file.inputStream().use { AzuHash.copy(it, w) } }
+                    // azu27 第九輪（Codex 抽查第 4 項的同一類）：抄的時候丟例外不直接當成沒放回——整份寫完、關檔才出錯的，
+                    // 內容其實已經放回了（原本算成放不回去：照片明明完好，卻另外匯出兩份、這一張到重開 App 之前都不能再寫）。
+                    // 有沒有放回，一律看整份讀回來是不是寫入前的版本
+                    try {
+                        o.use { w -> before.file.inputStream().use { AzuHash.copy(it, w) } }
+                    } catch (_: Exception) {
+                    }
                     var n = -1L
                     AzuHash.sha256(read) { n = it } == before.sha && n == before.size
                 }
@@ -1156,6 +1175,8 @@ object AzuSafeWrite {
      * [expect]（azu27 第七輪，原則 3；Codex 第 11 項）：呼叫的人核對過「要蓋掉的是這一份」（復原原圖：證明過是 App 最後寫進去的那一份）。
      * 有給的話，打開目標之前存下來的寫入前版本要就是這一份（大小、雜湊都一樣），不是就不寫（核對之後又被改過）。
      * 這幾個函式都在寫入鎖裡叫；[open] 打開就清空目標，丟例外或回傳 null 都當打不開（目標沒動）。
+     * [editedTakenOf]（azu27 第九輪，Codex 抽查第 5 項）：這次寫進去的內容該有的拍攝時間狀態（另存蓋到別張上時是來源那張的）；
+     * null＝沒另外登記，跟 [takenOf] 一樣。記進處理中紀錄，救回時另存「這次編輯的結果」用。
      */
     class DirectTarget(
         val file: File?,
@@ -1172,6 +1193,7 @@ object AzuSafeWrite {
         val takenOf: () -> String = { AzuDirectJournal.NO_TAKEN },
         val mustKnowTime: Boolean = false,
         val expect: AzuHash.Copied? = null,
+        val editedTakenOf: () -> String? = { null },
     )
 
     /**
@@ -1361,12 +1383,18 @@ object AzuSafeWrite {
                 AzuDirectJournal.NO_TAKEN
             }
         }
+        // azu27 第九輪（Codex 抽查第 5 項）：這次寫進去的內容該有的拍攝時間另外記（另存蓋到別張上時，它是來源那張的，跟上面那個不一樣）
+        val editedTaken = try {
+            t.editedTakenOf()
+        } catch (_: Exception) {
+            null
+        }
         val entry = try {
             AzuDirectJournal.Entry(
                 op, targetId, t.file == null, t.name,
                 kept?.file?.path ?: "", kept?.size ?: 0L, kept?.sha ?: "", beforeTime,
                 stage.path, keepStage, stage.length(), sha256(stage), newTime, processToken, System.currentTimeMillis(),
-                taken = taken,
+                taken = taken, editedTaken = editedTaken,
             )
         } catch (_: Exception) {
             null
@@ -1434,7 +1462,10 @@ object AzuSafeWrite {
                 // 下次寫這一張之前、下次開 App 再試（Codex 第 9 項：原本直接拿掉紀錄）；改成了才拿掉
                 dropPendingTime(targetId)
                 val pending = newTime > 0L && !applied && AzuDirectJournal.put(
-                    entry.copy(phase = AzuDirectJournal.TIME_NEW, wroteTime = timeNow(), before = "", stage = "", taken = AzuDirectJournal.NO_TAKEN)
+                    entry.copy(
+                        phase = AzuDirectJournal.TIME_NEW, wroteTime = timeNow(), before = "", stage = "",
+                        taken = AzuDirectJournal.NO_TAKEN, editedTaken = null,
+                    )
                 )
                 if (!pending) AzuDirectJournal.remove(op)
                 if (existed && t.file != null) AzuThumbKeys.contentChanged(t.file.absolutePath)
@@ -1460,7 +1491,10 @@ object AzuSafeWrite {
                             AzuDirectJournal.put(older.copy(wroteTime = timeNow()))
                         } else {
                             pending = AzuDirectJournal.put(
-                                entry.copy(phase = AzuDirectJournal.TIME_BEFORE, wroteTime = timeNow(), before = "", stage = "", taken = AzuDirectJournal.NO_TAKEN)
+                                entry.copy(
+                                    phase = AzuDirectJournal.TIME_BEFORE, wroteTime = timeNow(), before = "", stage = "",
+                                    taken = AzuDirectJournal.NO_TAKEN, editedTaken = null,
+                                )
                             )
                         }
                     }
@@ -1495,11 +1529,13 @@ object AzuSafeWrite {
                     var leftInCache: File? = null
                     var editedWaiting = false
                     if (!keepStage) {
-                        val after = File(rescueDir, "after-" + stage.name).takeIf { it.isFile } ?: stage.takeIf { it.isFile }
+                        val moved = File(rescueDir, "after-" + stage.name)
+                        val after = moved.takeIf { it.isFile } ?: stage.takeIf { it.isFile }
                         if (after != null) {
-                            // 編輯結果是同一張照片，也帶著寫入前媒體庫的拍攝時間（原本不帶：Android 8～10 系統會照 EXIF 重算）
+                            // 編輯結果也帶拍攝時間（原本不帶：Android 8～10 系統會照 EXIF 重算）。azu27 第九輪（Codex 抽查第 5 項）：
+                            // 帶的是「這次寫進去的內容該有的」（另存蓋到別張上時是來源那張的），不是被蓋掉那一張寫入前的
                             val second = try {
-                                export(AzuRescueCopy.Request(after, AzuRescueCopy.editedName(t.name), newTime, taken))
+                                export(AzuRescueCopy.Request(after, AzuRescueCopy.editedName(t.name), newTime, entry.takenForEdited))
                             } catch (_: Exception) {
                                 null
                             }
@@ -1512,17 +1548,27 @@ object AzuSafeWrite {
                                 editedWaiting = true
                                 if (after.parentFile?.absolutePath != rescueDir.absolutePath) leftInCache = after
                             }
+                        } else if (!(AzuDirectRecover.surelyGone(moved) && AzuDirectRecover.surelyGone(stage))) {
+                            // azu27 第九輪（Codex 抽查第 2 項）：兩個位置都看不到那一份，可是也不能確定它不在了（現在讀不到）：
+                            // 紀錄留著，下次開 App 再看（原本當成沒有這一份，紀錄直接收掉）
+                            editedWaiting = true
                         }
                     }
                     // azu27 第八輪（Codex 第 19 項）：這次編輯的結果還沒匯出去：紀錄留著，改記成「只差這一份」（寫入前那份已經處理好），
                     // 下次開 App 只補它——檔名、該有的修改時間、寫入前的拍攝時間都還在。原本直接拿掉紀錄，它就變成沒有紀錄的救援檔：
-                    // 匯出時檔名是時間、不帶拍攝時間；搬不進救援資料夾的 1 小時後還會被當成殘留清掉。記不下來才照舊拿掉紀錄。
-                    // 先改記、再收掉寫入前那一份（中間被砍掉，下次開 App 不會把「寫入前的版本不見了」說成遺失）
-                    val waits = editedWaiting && AzuDirectJournal.put(AzuDirectJournal.editedOnly(entry))
-                    beforeFile?.delete()
-                    if (!waits) AzuDirectJournal.remove(op)
-                    // 還留在暫存區的：寫入前那份刪掉之後有位置了，搬進救援資料夾（暫存區會被系統清；紀錄兩個位置都認得）
-                    leftInCache?.let { moveIntoRescue(it, rescueDir) }
+                    // 匯出時檔名是時間、不帶拍攝時間；搬不進救援資料夾的 1 小時後還會被當成殘留清掉。
+                    // 先改記、再收掉寫入前那一份（中間被砍掉，下次開 App 不會把「寫入前的版本不見了」說成遺失）。
+                    // azu27 第九輪（Codex 抽查第 3 項）：改記確定寫進去了才收。記不下來（多半是空間滿了）就什麼都不收——舊紀錄、
+                    // 寫入前那一份、這次編輯的結果都原樣留著，下次開 App 照舊紀錄再做一次（寫入前的版本可能因此多匯出一份）。
+                    // 原本記不下來照樣收掉寫入前那一份、拿掉舊紀錄：編輯結果就沒有紀錄指著，留在暫存區的之後被當成殘留清掉
+                    if (!editedWaiting) {
+                        beforeFile?.delete()
+                        AzuDirectJournal.remove(op)
+                    } else if (AzuDirectJournal.put(AzuDirectJournal.editedOnly(entry))) {
+                        beforeFile?.delete()
+                        // 還留在暫存區的：寫入前那份刪掉之後有位置了，搬進救援資料夾（暫存區會被系統清；紀錄兩個位置都認得）
+                        leftInCache?.let { moveIntoRescue(it, rescueDir) }
+                    }
                 }
                 // 兩份裡哪一份沒保住都要照實說，而且說得出是幾份
                 val timeLost = (if (exported?.timeKept == false) 1 else 0) + (if (editedTimeKept) 0 else 1)
@@ -1552,6 +1598,8 @@ object AzuSafeWrite {
         expect: AzuHash.Copied? = null,
         timeOf: () -> Long = { File(path).lastModified() },
         setTime: (Long) -> Boolean = { setTimeChecked(File(path), it) },
+        // azu27 第九輪（Codex 抽查第 5 項）：檔案路徑的寫入（編輯、另存、旋轉、縮小、復原）動手前都在 AzuTakenKeep 登記過這個路徑
+        editedTakenOf: () -> String? = { AzuDirectJournal.plannedTakenCode(path) },
     ): DirectTarget = DirectTarget(
         file = File(path), uri = null, name = File(path).name,
         presence = { if (exists()) Presence.HAS else Presence.NONE },
@@ -1561,6 +1609,7 @@ object AzuSafeWrite {
         discard = discard,
         takenOf = takenOf,
         expect = expect,
+        editedTakenOf = editedTakenOf,
     )
 
     /**

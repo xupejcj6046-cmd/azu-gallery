@@ -20,6 +20,41 @@ import java.io.File
 object AzuTempFiles {
     private const val DAY_MS = 24L * 60 * 60 * 1000
 
+    /** 編輯器把要存的圖先編碼好放的暫存資料夾（cacheDir 底下）。直接寫的處理中紀錄會指著裡面的檔，見 [cleanupCache] */
+    const val ENCODE_DIR = "azu_encode"
+
+    /** 放超過一天就清的暫存資料夾（cacheDir 底下） */
+    internal val DAY_OLD_DIRS = listOf(TEMP_FOLDER_NAME, "azu_share", "azu_motion", "azu_upload", ENCODE_DIR)
+
+    /**
+     * 清暫存區 [cache]（開 App 時、救回做完之後叫）。
+     * azu27 第九輪（Codex 抽查第 1 項）：[DAY_OLD_DIRS] 原本放超過一天的一律整個刪，沒問直接寫的處理中紀錄還要不要用（[AzuDirectJournal.uses]）。
+     * 編輯器存檔寫到一半被砍掉時，紀錄的「這次要寫的內容」就是指著 [ENCODE_DIR] 裡那個檔：那次匯不出去、隔天才再開 App，
+     * 它就被清掉，使用者那次編輯的結果就沒了。現在紀錄還要用的檔不清（紀錄資料夾列不出來時一律當成還要用）；
+     * 資料夾裡還有不能清的檔，那個資料夾就留著
+     */
+    internal fun cleanupCache(cache: File, now: Long = System.currentTimeMillis()) {
+        File(cache, "azu_edit_chain").deleteRecursively()
+        // 只能直接寫目標檔時先寫好的暫存檔（見 AzuSafeWrite.stageDirect）：正常抄完就刪，被砍掉才會留下
+        AzuSafeWrite.cleanupDirectStage(File(cache, AzuSafeWrite.DIRECT_STAGE_DIR), now)
+        for (name in DAY_OLD_DIRS) {
+            File(cache, name).listFiles()?.forEach { entry ->
+                if (now - entry.lastModified() > DAY_MS) removeUnlessInUse(entry)
+            }
+        }
+    }
+
+    /** 刪掉 [f]（資料夾連裡面一起）；直接寫的處理中紀錄還要用的檔不刪。回傳有沒有整個刪掉 */
+    private fun removeUnlessInUse(f: File): Boolean {
+        if (f.isDirectory) {
+            val children = f.listFiles() ?: return false
+            var all = true
+            children.forEach { if (!removeUnlessInUse(it)) all = false }
+            return all && f.delete()
+        }
+        return !AzuDirectJournal.uses(f) && f.delete()
+    }
+
     /**
      * 開 App 救回的結果寫成給使用者看的話，一項一行（azu27 第七輪，Codex 第 30 項：匯不出去還在等的、
      * 跟當初存的對不上的、找不到的、修改時間／拍攝日期沒保住的都要說，原本只說放回幾張、匯出幾張）
@@ -33,6 +68,7 @@ object AzuTempFiles {
                 AzuDirectRecover.Tell.EXPORTED -> app.getString(R.string.azu_direct_recovered_exported, line.count, to)
                 AzuDirectRecover.Tell.EDITED -> app.getString(R.string.azu_direct_recovered_edited, line.count)
                 AzuDirectRecover.Tell.DAMAGED -> app.getString(R.string.azu_direct_recovered_damaged, line.count, to)
+                AzuDirectRecover.Tell.EDITED_DAMAGED -> app.getString(R.string.azu_direct_recovered_edited_damaged, line.count, to)
                 AzuDirectRecover.Tell.LOST -> app.getString(R.string.azu_direct_recovered_lost, done.lost.joinToString("、"))
                 AzuDirectRecover.Tell.WAITING -> app.getString(R.string.azu_direct_recovered_waiting, line.count, AzuRescueExport.shownPath)
                 AzuDirectRecover.Tell.EDITED_WAITING -> app.getString(R.string.azu_direct_recovered_edited_waiting, line.count, AzuRescueExport.shownPath)
@@ -88,15 +124,7 @@ object AzuTempFiles {
             } catch (ignored: Exception) {
             }
             try {
-                File(cache, "azu_edit_chain").deleteRecursively()
-                val now = System.currentTimeMillis()
-                // 只能直接寫目標檔時先寫好的暫存檔（見 AzuSafeWrite.stageDirect）：正常抄完就刪，被砍掉才會留下
-                AzuSafeWrite.cleanupDirectStage(File(cache, AzuSafeWrite.DIRECT_STAGE_DIR), now)
-                for (name in listOf(TEMP_FOLDER_NAME, "azu_share", "azu_motion", "azu_upload", "azu_encode")) {
-                    File(cache, name).listFiles()?.forEach { entry ->
-                        if (now - entry.lastModified() > DAY_MS) entry.deleteRecursively()
-                    }
-                }
+                cleanupCache(cache)
             } catch (ignored: Exception) {
             }
             // 編輯存檔、旋轉、調整尺寸寫到一半被砍掉時，照片資料夾裡留下的隱藏暫存檔

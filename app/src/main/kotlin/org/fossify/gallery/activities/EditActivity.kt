@@ -549,7 +549,8 @@ class EditActivity : BaseCropActivity() {
             toast(azuDateFailedMessage(overwritingSource), android.widget.Toast.LENGTH_LONG)
             return null
         }
-        val dir = File(cacheDir, "azu_encode").apply { mkdirs() }
+        // 資料夾名稱跟開 App 清暫存的地方共用（azu27 第九輪，Codex 抽查第 1 項：處理中紀錄會指著這裡的檔，清的時候要先問紀錄）
+        val dir = File(cacheDir, org.fossify.gallery.azu.AzuTempFiles.ENCODE_DIR).apply { mkdirs() }
         val tmp = File.createTempFile("enc", ".img", dir)
         val ok = try {
             tmp.outputStream().use { compress(it) }

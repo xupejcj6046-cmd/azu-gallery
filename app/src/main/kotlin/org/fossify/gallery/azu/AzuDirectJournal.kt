@@ -29,6 +29,10 @@ import java.nio.file.StandardCopyOption
  * - 列不出紀錄資料夾、或有紀錄檔讀不出來（Claude 小 5）：不知道還有哪些紀錄、它們指著哪些檔——這次開 App 期間
  *   救援資料夾、暫存區裡的檔一律當成還有紀錄要用（[uses]），不匯出、不清。原本靜靜當成「沒有紀錄」，那些檔就被當成沒人要的處理掉。
  * - 階段多一種（Codex 第 19 項）：[EDITED]＝寫入前的版本已經處理好，只差這次編輯的結果還沒匯出去。
+ *
+ * azu27 第九輪（Codex 抽查第 5 項）：多記一欄「這次寫進去的內容該有的拍攝時間」（[Entry.editedTaken]）。原本只有 [Entry.taken]
+ * （目標寫入前的），救回時另存出去的兩份都帶它：把甲另存、蓋到日期不同的乙上時，「-編輯後」那份的內容是甲的，卻帶乙的日期。
+ * 加在最後面，舊紀錄沒有這一欄照舊讀得進來（兩份用同一個值）。
  */
 object AzuDirectJournal {
     /** 正在把新內容寫進目標（已經打開、或馬上要打開） */
@@ -90,7 +94,15 @@ object AzuDirectJournal {
         val taken: String = NO_TAKEN,
         /** 修改時間試了幾次沒改上去 */
         val tries: Int = 0,
+        /**
+         * 這次寫進去的內容該有的拍攝時間狀態（[takenCode]；azu27 第九輪，Codex 抽查第 5 項）：這次操作登記在 AzuTakenKeep 的值
+         * （另存蓋到別張上時是來源那張的）。null＝沒另外記（舊紀錄、沒登記的寫入）：跟 [taken] 一樣，見 [takenForEdited]
+         */
+        val editedTaken: String? = null,
     ) {
+        /** 另存「這次編輯的結果」時要帶的拍攝時間狀態：有另外記就用它，沒有就跟寫入前的一樣 */
+        val takenForEdited: String get() = editedTaken ?: taken
+
         /** 內容已經確認好、只差修改時間的紀錄 */
         val timeOnly: Boolean get() = phase == TIME_NEW || phase == TIME_BEFORE
 
@@ -101,11 +113,14 @@ object AzuDirectJournal {
         /** 「只差修改時間」的紀錄：目標這時候該有的內容雜湊（azu27 第八輪，Codex 第 15 項）。空的 = 沒記，證明不了是哪一份，不補 */
         val wantSha: String get() = if (phase == TIME_NEW) newSha else beforeSha
 
-        fun encode(): String = listOf(
-            op, target, isUri.toString(), name, before, beforeSize.toString(), beforeSha, beforeTime.toString(),
-            stage, keepStage.toString(), newSize.toString(), newSha, newTime.toString(), token, at.toString(),
-            phase, wroteTime.toString(), taken, tries.toString(),
-        ).joinToString("\n") { AzuTrashJournal.Entry.escape(it) }
+        // 新欄位一律加在最後面，而且沒有值就不寫：舊紀錄（少幾行）照舊讀得進來，讀進來再寫出去也一模一樣
+        fun encode(): String = (
+            listOf(
+                op, target, isUri.toString(), name, before, beforeSize.toString(), beforeSha, beforeTime.toString(),
+                stage, keepStage.toString(), newSize.toString(), newSha, newTime.toString(), token, at.toString(),
+                phase, wroteTime.toString(), taken, tries.toString(),
+            ) + listOfNotNull(editedTaken)
+            ).joinToString("\n") { AzuTrashJournal.Entry.escape(it) }
 
         companion object {
             fun decode(text: String): Entry? = try {
@@ -120,6 +135,7 @@ object AzuDirectJournal {
                         l[0], l[1], l[2].toBooleanStrict(), l[3], l[4], l[5].toLong(), l[6], l[7].toLong(),
                         l[8], l[9].toBooleanStrict(), l[10].toLong(), l[11], l[12].toLong(), l[13], l[14].toLong(),
                         phase, l.getOrNull(16)?.toLong() ?: 0L, l.getOrNull(17) ?: NO_TAKEN, l.getOrNull(18)?.toInt() ?: 0,
+                        l.getOrNull(19)?.takeIf { it.isNotEmpty() },
                     )
                 }
             } catch (e: Exception) {
@@ -136,6 +152,12 @@ object AzuDirectJournal {
      * 對不回來的（別家提供者的網址）媒體庫裡沒有對得上的那一筆，沒有值可記
      */
     fun takenCodeFor(path: String?, probe: (String) -> AzuTakenKeep.Taken): String = if (path == null) NO_TAKEN else takenCode(probe(path))
+
+    /**
+     * [path] 這次寫進去的內容該有的拍攝時間（azu27 第九輪，Codex 抽查第 5 項）：這次操作登記在 AzuTakenKeep、還沒提交的那個值
+     * （[AzuTakenKeep.planned]）。沒登記回傳 null（紀錄裡就不另外記，照舊跟目標寫入前的一樣）
+     */
+    fun plannedTakenCode(path: String): String? = AzuTakenKeep.planned(path)?.let { takenCode(it) }
 
     /** 媒體庫拍攝時間的狀態寫進紀錄用的字 */
     fun takenCode(t: AzuTakenKeep.Taken): String = when (t) {

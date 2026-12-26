@@ -561,8 +561,13 @@ class AzuDirectRound8Test {
         assertTrue(AzuDirectJournal.all().isEmpty() && rescue().listFiles().isNullOrEmpty())
     }
 
+    // azu27 第九輪（Codex 抽查第 2 項）改掉這一項，換成更嚴的。原本的名字是
+    // editedOnlyRecord_whoseCopyIsGoneOrNoLongerTheSame_isClosedWithoutExportingAnything：那一份「不見了」和「內容不同」
+    // 都要求什麼都不匯出、檔和紀錄清空。「內容不同」那一半就是抽查指出的問題本身（唯一的一份被直接刪掉，而且一時讀不到的也被算成內容不同）。
+    // 現在：不見了的照舊收掉；內容不同的照舊不能冒充成編輯的結果（「-編輯後」這個檔名不准出現），但也不准直接刪——
+    // 要照現況另存成標明的檔名，確認匯出了才收掉。讀不到、匯不出去時要留著的部分在 AzuDirectRound9Test
     @Test
-    fun editedOnlyRecord_whoseCopyIsGoneOrNoLongerTheSame_isClosedWithoutExportingAnything() {
+    fun editedOnlyRecord_whoseCopyIsGone_isClosed_andOneThatNoLongerMatches_isSetAsideNotDeleted() {
         for (how in listOf("gone", "changed")) {
             val f = photo("IMG_$how.jpg")
             writeAndDie(target(f, open = { killedAfter(f, 20) }))
@@ -570,8 +575,16 @@ class AzuDirectRound8Test {
             val kept = rescue().listFiles()!!.single { it.name.startsWith("after-") }
             if (how == "gone") kept.delete() else kept.writeBytes(other)
             val done = relaunch()
-            assertTrue("$how：壞掉的、不見的不能當成編輯的結果交出去", requests.isEmpty())
+            assertTrue("$how：壞掉的、不見的不能當成編輯的結果交出去", requests.none { it.name == "IMG_$how-編輯後.jpg" })
             assertEquals(0, done.edited + done.exported + done.editedWaiting)
+            if (how == "gone") {
+                assertTrue(requests.isEmpty())
+                assertEquals(0, done.editedDamaged)
+            } else {
+                assertEquals(listOf("IMG_$how-編輯後-可能不完整.jpg"), requests.map { it.name })
+                assertEquals(1, done.editedDamaged)
+                assertArrayEquals("內容不同的那一份原封不動另存出來，沒有被刪掉", other, File(exported, "IMG_$how-編輯後-可能不完整.jpg").readBytes())
+            }
             assertTrue(AzuDirectJournal.all().isEmpty() && rescue().listFiles().isNullOrEmpty())
         }
     }

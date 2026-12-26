@@ -215,6 +215,17 @@ object AzuTakenKeep {
         if (e.taken is Taken.Value || e.taken is Taken.Null) e.taken else null
     }
 
+    /**
+     * [path] 這次動作登記、還沒寫完（還沒 [commit]）的值（azu27 第九輪，Codex 抽查第 5 項）：這次寫進去的內容「該有的」拍攝時間——
+     * 另存蓋到別張上時登記的是來源那張的，不是被蓋掉那張的。寫壞了、要把「這次編輯的結果」另存出去時帶這個值。
+     * 沒登記、已經 commit（那是上一個動作的）、過期的回傳 null。只看不動
+     */
+    fun planned(path: String, now: Long = System.currentTimeMillis()): Taken? = synchronized(lock) {
+        val e = entries[path] ?: return@synchronized null
+        if (e.committedAt != null || now < e.at || now - e.at > KEEP_MS) return@synchronized null
+        e.taken
+    }
+
     /** 複製、搬移出來的檔的來源（App 自己的日期表要跟著抄）；檔案換過就查不到 */
     fun sourceOf(path: String, now: Long = System.currentTimeMillis(), currentId: FileId? = fileId(path)): String? = synchronized(lock) {
         val e = entries[path] ?: return@synchronized null
