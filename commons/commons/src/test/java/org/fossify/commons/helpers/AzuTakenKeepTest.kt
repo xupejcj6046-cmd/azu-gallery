@@ -271,7 +271,11 @@ class AzuTakenKeepTest {
         // 動作前的值：Android 8～10 先看上一個動作記的，沒有才查媒體庫；Android 11 以上只查媒體庫。
         // 讀回確認（回收桶還原後的確認、3 秒後的延遲檢查）看的是媒體庫現在的值，不能拿記的值自己比自己
         val keep = src("org/fossify/commons/helpers/AzuTakenKeep.kt")
-        assertTrue(keep.contains("fun before(context: Context, path: String): Taken = (if (mayWriteTaken()) pendingOriginal(path) else null) ?: stored(context, path)"))
+        // azu27 第九輪補修三：沒有記的值時，查的是「原本的值」（original：非媒體那一筆的空值不算數，見 AzuTakenOriginalTest），
+        // 不再直接拿媒體庫現在的值（stored）。原本釘「?: stored(context, path)」的那一行換成下面三行（多釘 original 怎麼查、before 不准再碰 stored）
+        assertTrue(keep.contains("fun before(context: Context, path: String): Taken = (if (mayWriteTaken()) pendingOriginal(path) else null) ?: original(context, path)"))
+        assertTrue(keep.contains("fun original(context: Context, path: String): Taken = queryRows(context, listOf(path)).original(path)"))
+        assertFalse(keep.substringAfter("fun before(context: Context, path: String): Taken = ").substringBefore("\n").contains("stored("))
         assertTrue(keep.contains("fun stored(context: Context, path: String): Taken = queryRows(context, listOf(path)).taken(path)"))
         assertTrue(keep.substringAfter("fun settled(").substringBefore("\n    }").contains("val now = stored(context, path)"))
         val recheck = keep.substringAfter("private fun scheduleRecheck(").substringBefore("\n    /**")

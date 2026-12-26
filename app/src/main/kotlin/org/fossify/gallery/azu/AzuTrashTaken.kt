@@ -189,8 +189,12 @@ object AzuTrashTaken {
         private val fresh = HashMap<String, Taken>()
         private val version = HashMap<String, AzuTrashBatch.Stat?>()
 
-        /** [path] 原本的拍攝時間（重查過的用重查的） */
-        fun taken(path: String): Taken = fresh[path] ?: rows.taken(path)
+        /**
+         * [path] 原本的拍攝時間（重查過的用重查的）。
+         * azu27 第九輪補修三：讀的是「原本的值」（Rows.original）：隱藏資料夾裡的照片在媒體庫是「非媒體」的一筆、拍攝時間本來就是空的，
+         * 那不是這張照片原本的值，照「沒有這一筆」記（還原時不放回任何值，照系統掃描，見 [toPutBack]）；原本記成 NULL，還原後會被寫回空值
+         */
+        fun taken(path: String): Taken = fresh[path] ?: rows.original(path)
 
         /** 記的值是照哪一個版本的檔查的（大小、修改時間；不知道是 null） */
         fun versionOf(path: String): AzuTrashBatch.Stat? = if (version.containsKey(path)) version[path] else seen[path]

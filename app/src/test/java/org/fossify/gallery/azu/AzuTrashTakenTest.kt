@@ -295,7 +295,10 @@ class AzuTrashTakenTest {
         val refresh = copy.indexOf("val requeried = takenBefore.refresh(source, org.fossify.gallery.azu.AzuTrashWorld.statOf(applicationContext, source, OTGPath)) { p ->")
         val room = copy.indexOf("if (!room(trashFile)) return@withLock null")
         assertTrue("鎖裡、動回收桶之前先核對", lock in 0 until refresh && refresh < room)
-        assertTrue(copy.contains("org.fossify.commons.helpers.AzuTakenKeep.queryRows(applicationContext, listOf(p)).taken(p)"))
+        // azu27 第九輪補修三：重查的也是「原本的值」（original：隱藏資料夾裡非媒體那一筆的空值不算數，見 AzuTakenOriginalFlowsTest）；
+        // 原本釘 .taken(p) 的那一行換成這兩行（多釘：不准再用 .taken(p) 重查）
+        assertTrue(copy.contains("org.fossify.commons.helpers.AzuTakenKeep.queryRows(applicationContext, listOf(p)).original(p)"))
+        assertFalse(copy.contains("listOf(p)).taken(p)"))
         assertTrue(copy.contains("if (requeried && org.fossify.commons.helpers.AzuTakenKeep.mustStop(takenBefore.taken(source))) {"))
         val put = copy.substringAfter("putTaken = { source, trash, op ->").substringBefore("removeTaken = ")
         assertTrue(

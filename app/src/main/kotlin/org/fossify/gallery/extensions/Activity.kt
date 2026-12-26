@@ -655,7 +655,7 @@ private fun BaseSimpleActivity.movePathsInRecycleBin(
             // azu27 第八輪（Codex 第 30 項）：這一張已經不是整批查拍攝時間時的那個檔（大小或修改時間變了）：只重查這一張；
             // 重查還是查不到原本的拍攝時間的（Android 8～10）一樣不丟
             val requeried = takenBefore.refresh(source, org.fossify.gallery.azu.AzuTrashWorld.statOf(applicationContext, source, OTGPath)) { p ->
-                org.fossify.commons.helpers.AzuTakenKeep.queryRows(applicationContext, listOf(p)).taken(p)
+                org.fossify.commons.helpers.AzuTakenKeep.queryRows(applicationContext, listOf(p)).original(p)
             }
             if (requeried && org.fossify.commons.helpers.AzuTakenKeep.mustStop(takenBefore.taken(source))) {
                 unknownTaken++

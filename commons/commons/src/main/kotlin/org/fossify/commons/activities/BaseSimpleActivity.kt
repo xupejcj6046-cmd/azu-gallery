@@ -1179,8 +1179,9 @@ abstract class BaseSimpleActivity : EdgeToEdgeActivity() {
                                                 newFile.setLastModified(System.currentTimeMillis())
                                             }
                                             // 搬成功才登記（綁這次操作和新檔的身分）
+                                            // azu27 第九輪補修三：登記的是「原本的值」（original：隱藏資料夾裡非媒體那一筆的空值不算數，搬出來照系統算的）
                                             org.fossify.commons.helpers.AzuTakenKeep.keepCommitted(
-                                                newFile.absolutePath, takenBefore.taken(oldFileDirItem.path), source = oldFileDirItem.path
+                                                newFile.absolutePath, takenBefore.original(oldFileDirItem.path), source = oldFileDirItem.path
                                             )
                                             updatedPaths.add(newFile.absolutePath)
                                             // 「保留兩者」改了名字的也照實際路徑交回去，呼叫的地方用這份掃描、搬日期和收藏

@@ -273,11 +273,32 @@ object AzuTakenKeep {
 
     /** 查詢結果：[rows] 有這一筆的，[failed] 查詢出錯的路徑 */
     class Rows(val rows: Map<String, Row>, val failed: Set<String>) {
+        /** 媒體庫現在的值（動作後讀回、比對用）。要當成「這張原本的值」記下來、之後放回去的，用 [original] */
         fun taken(path: String): Taken = when {
             path in failed -> Taken.Failed
             else -> rows[path]?.taken ?: Taken.Absent
         }
+
+        /**
+         * 「這張原本的拍攝時間」（動作前記下來、掃描後照 [decide] 放回用）。跟 [taken] 只差一種：
+         * 那一筆不是圖片／影片、拍攝時間又是空的（[saysNothing]），當成「沒有這一筆」（不知道原本是什麼，掃描後不寫回）。
+         * azu27 第九輪補修三（Android 8.0 模擬器實測）：隱藏資料夾（.nomedia）裡的照片、檔名用 . 開頭的檔，系統登記成
+         * 「非媒體」的一筆，那種的拍攝時間欄位本來就是空的。原本把這個空值當成「這張照片原本沒有拍攝時間」：
+         * 複製／搬出隱藏資料夾、取消隱藏、記憶卡存檔換到一半被系統重掃過再救回之後，系統算好的拍攝時間被 App 自己寫回空值。
+         * 非媒體的那一筆有值的（有日期的照片放進隱藏資料夾時 App 寫進去的）照樣是那個值，之後帶得出來。
+         */
+        fun original(path: String): Taken {
+            val row = rows[path]
+            return if (path !in failed && row != null && saysNothing(row)) Taken.Absent else taken(path)
+        }
     }
+
+    /** 這一筆是圖片或影片嗎（媒體庫的 media_type）。其他的（非媒體、音樂、播放清單……）系統不替它算拍攝時間 */
+    fun isPhotoOrVideo(mediaType: Int): Boolean =
+        mediaType == MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE || mediaType == MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO
+
+    /** 這一筆的拍攝時間說不出「原本是什麼」：不是圖片／影片，欄位又是空的（見 [Rows.original]） */
+    fun saysNothing(row: Row): Boolean = row.taken is Taken.Null && !isPhotoOrVideo(row.mediaType)
 
     /**
      * 試 [tries] 次 [block]（回傳 null 或丟例外都算失敗），每次失敗後叫 [pause]（傳入第幾次）；都失敗回傳 null。
@@ -346,15 +367,19 @@ object AzuTakenKeep {
     /** 查一個路徑現在媒體庫裡的值（要在背景執行緒）。要「這張原本的值」（動作前記下來、之後放回）用 [before] */
     fun stored(context: Context, path: String): Taken = queryRows(context, listOf(path)).taken(path)
 
+    /** 查一個路徑「原本的值」（[Rows.original]：非媒體那一筆的空值不算數；背景執行緒）。動作前用 [before]，它會先看上一個動作記的 */
+    fun original(context: Context, path: String): Taken = queryRows(context, listOf(path)).original(path)
+
     /**
-     * 動作前「這張原本的拍攝時間」（背景執行緒）。平常就是媒體庫現在的值（[stored]）。
+     * 動作前「這張原本的拍攝時間」（背景執行緒）。平常就是媒體庫現在的值（[original]；azu27 第九輪補修三起
+     * 非媒體那一筆的空值當成沒有這一筆，原本直接拿 [stored]）。
      * azu27 第七輪：Android 8～10 上一個動作剛寫完、掃描完還沒把記的值放回去的那一小段時間，媒體庫裡是系統重算的值
      * （EXIF 沒寫時區的可能差 8 小時）。連著對同一張做兩次（連按兩次旋轉、旋轉完馬上複製、縮小時順便備份原圖），
      * 第二次剛好在這時候查，重算的值就被當成「原本的」記下來，之後放回、帶到複本、記進原圖備份的都是它。
      * 所以上一個動作登記、已經 commit、檔案還是那一個的值還在（[pendingOriginal]）就用它，不查媒體庫。
      * Android 11 以上不放回（[mayWriteTaken]），媒體庫的值就是準的，照舊只查媒體庫。
      */
-    fun before(context: Context, path: String): Taken = (if (mayWriteTaken()) pendingOriginal(path) else null) ?: stored(context, path)
+    fun before(context: Context, path: String): Taken = (if (mayWriteTaken()) pendingOriginal(path) else null) ?: original(context, path)
 
     /** 動作前呼叫（背景執行緒）：記 [path] 原本的值，從 [from] 查（另存、縮小成別的檔時是原圖），回傳操作編號，寫完要 [commit] */
     fun start(context: Context, path: String, from: String = path): Long {
@@ -449,7 +474,8 @@ object AzuTakenKeep {
      */
     class Snapshot(val rows: Rows, val sizes: Map<String, Long>, val ids: Map<String, FileId?> = emptyMap()) {
         fun taken(path: String, currentId: FileId?): Taken {
-            val t = rows.taken(path)
+            // azu27 第九輪補修三：掃描前的值是要當「原本的值」放回去的，非媒體那一筆的空值不算數（[Rows.original]）
+            val t = rows.original(path)
             if (t is Taken.Failed || t is Taken.Absent) return t
             if (!sameFile(ids[path], currentId)) return Taken.Failed
             return if (trustSnapshot(rows.rows[path]?.size, sizes[path])) t else Taken.Failed
