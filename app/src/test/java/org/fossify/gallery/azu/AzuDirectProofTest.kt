@@ -115,11 +115,13 @@ class AzuDirectProofTest {
         open: () -> OutputStream?,
         setTime: (Long) -> Boolean = { AzuSafeWrite.setTimeChecked(f, it) },
         takenOf: () -> String = { AzuDirectJournal.NO_TAKEN },
+        editedTakenOf: () -> String? = { null },
     ) = AzuSafeWrite.DirectTarget(
         file = f, uri = null, name = f.name,
         presence = { if (f.exists()) AzuSafeWrite.Presence.HAS else AzuSafeWrite.Presence.NONE },
         open = open, read = { if (f.isFile) f.inputStream() else null },
         timeOf = { f.lastModified() }, setTime = setTime, discard = { f.delete() }, takenOf = takenOf,
+        editedTakenOf = editedTakenOf,
     )
 
     private fun write(t: AzuSafeWrite.DirectTarget, bytes: ByteArray = edited, stamp: AzuSafeWrite.Stamp? = null) =
@@ -151,7 +153,7 @@ class AzuDirectProofTest {
         exists: (File) -> Boolean? = { null },
         beatOf: ((AzuDirectJournal.Entry) -> Long)? = null,
         onRead: (File) -> Unit = {},
-        settle: (List<AzuDirectJournal.Entry>, Map<String, Long>) -> Unit = { _, _ -> },
+        settle: (List<AzuDirectRecover.Settled>, Map<String, Long>) -> Unit = { _, _ -> },
     ): AzuDirectRecover.Done {
         AzuDirectJournal.resetForTest(journalDir)
         opens = 0
@@ -1307,29 +1309,35 @@ class AzuDirectProofTest {
         // 兩張都寫到一半被砍掉：A 放回去了；B 打不開（放不回去，改成匯出）。
         // 媒體庫的收尾要在操作鎖還拿著的時候做，而且只收到真的動過的那一張
         // （原本救回全部做完、鎖放掉之後才做——那時候使用者可能已經又編輯過；打不開的那一張也算進去）
+        //
+        // azu27 第十輪（Codex 抽查 A1）把這一項換成更嚴的：收尾現在拿到的是 [AzuDirectRecover.Settled]（每一筆帶著該用的拍攝時間），
+        // 原本只比「收到哪幾張」。多比三樣：A 放回去的是寫入前的版本，帶的要是它寫入前的拍攝時間（不是這次要寫的內容的）、
+        // 不算新內容；B 沒動到、也沒確認內容，照舊不在裡面
         val a = photo("IMG_A.jpg")
         val b = photo("IMG_B.jpg")
-        writeAndDie(target(a, open = { killedAfter(a, 20) }))
-        writeAndDie(target(b, open = { killedAfter(b, 20) }))
+        writeAndDie(target(a, open = { killedAfter(a, 20) }, takenOf = { takenOfB }, editedTakenOf = { takenOfA }))
+        writeAndDie(target(b, open = { killedAfter(b, 20) }, takenOf = { takenOfB }, editedTakenOf = { takenOfA }))
         var settled = 0
         var held: Boolean? = null
-        var got: List<String> = emptyList()
+        var got: List<AzuDirectRecover.Settled> = emptyList()
         var times: Map<String, Long> = emptyMap()
         val done = relaunch(
             open = { if (it.name == b.name) null else FileOutputStream(it) },
-            settle = { touched, wanted ->
+            settle = { list, wanted ->
                 settled++
                 held = AzuPhotoOp.holds(listOf(a.absolutePath, b.absolutePath))
-                got = touched.map { it.target }
-                times = touched.associate { it.target to (wanted[it.op] ?: -1L) }
+                got = list
+                times = list.associate { it.entry.target to (wanted[it.entry.op] ?: -1L) }
             },
         )
         assertEquals("整批只叫一次", 1, settled)
         assertEquals("這時候兩張的操作鎖都還拿著", true, held)
         assertFalse("做完就放掉", AzuPhotoOp.holds(listOf(a.absolutePath)))
-        assertEquals("只有真的放回去的那一張", listOf(a.absolutePath), got)
+        assertEquals("只有真的放回去的那一張", listOf(a.absolutePath), got.map { it.entry.target })
+        assertEquals("放回去的是寫入前的版本：帶它寫入前的拍攝時間", takenOfB, got.single().taken)
+        assertFalse("不是新內容", got.single().fresh)
         assertEquals("帶著它現在該有的修改時間", mapOf(a.absolutePath to t0), times)
-        assertEquals(got, done.touched.map { it.target })
+        assertEquals(got.map { it.entry.target }, done.touched.map { it.target })
         assertEquals(1, done.restored)
         assertEquals(1, done.exported)
         // 收尾自己出錯不能讓救回的結果不見
@@ -1338,6 +1346,272 @@ class AzuDirectProofTest {
         val again = relaunch(settle = { _, _ -> throw IllegalStateException("媒體庫出錯") })
         assertEquals(1, again.restored)
         assertArrayEquals(original, c.readBytes())
+    }
+
+    // ---------------------------------------------------------------- azu27 第十輪（Codex 抽查 A1）：收尾用的拍攝時間照「現在留著的是哪一份」選
+
+    /** 釘原文：[wanted] 每一段（名稱 to 原文）都要在 [text] 裡；少了哪幾段一次全部列出來（故意改壞驗證時看得出每一段各自有沒有被抓到） */
+    private fun pins(text: String, vararg wanted: Pair<String, String>) {
+        val missing = wanted.filter { !text.contains(it.second) }.map { it.first }
+        assertTrue("原始碼裡少了：" + missing.joinToString("、"), missing.isEmpty())
+    }
+
+    /** 被蓋掉那一張（乙）寫入前的拍攝時間、這次寫進去的內容（甲）該有的拍攝時間 */
+    private val takenOfB = "v:1500000000000"
+    private val takenOfA = "v:1684030830000"
+
+    /** 重開 App，回傳（救回的結果, 拿去對媒體庫的清單, 每一筆該有的修改時間） */
+    private fun relaunchSettling(
+        setTime: (File, Long) -> Boolean = { f, t -> AzuSafeWrite.setTimeChecked(f, t) },
+        open: (File) -> OutputStream? = { FileOutputStream(it) },
+    ): Triple<AzuDirectRecover.Done, List<AzuDirectRecover.Settled>, Map<String, Long>> {
+        var got: List<AzuDirectRecover.Settled> = emptyList()
+        var times: Map<String, Long> = emptyMap()
+        val done = relaunch(setTime = setTime, open = open, settle = { list, wanted ->
+            got = list
+            times = list.associate { it.entry.target to (wanted[it.entry.op] ?: -1L) }
+        })
+        return Triple(done, got, times)
+    }
+
+    /** 把甲另存、蓋過乙：內容整份寫完、讀回確認過，設修改時間的那一步行程被關掉 */
+    private fun savedOverAndKilledBeforeTheTime(f: File) {
+        try {
+            write(target(f, open = { FileOutputStream(f) }, setTime = { throw Killed() }, takenOf = { takenOfB }, editedTakenOf = { takenOfA }))
+            fail("應該在設修改時間的時候被砍掉")
+        } catch (e: Killed) {
+        }
+        assertArrayEquals("內容已經是這次寫進去的", edited, f.readBytes())
+        val e = AzuDirectJournal.all().single()
+        assertEquals("紀錄還停在「正在寫」", AzuDirectJournal.WRITING, e.phase)
+        assertEquals(takenOfB, e.taken)
+        assertEquals(takenOfA, e.editedTaken)
+    }
+
+    @Test
+    fun savedOverAnotherPhoto_killedBeforeTheTimeWasSet_isSettledWithTheDateOfTheNewContent() {
+        // Codex 的情境：另存甲覆蓋乙，內容寫完後、設修改時間前 App 被終止。重開確認內容是甲、補了修改時間——
+        // 拿去對媒體庫的要是甲的拍攝時間。原本一律用紀錄裡乙的（寫入前的）
+        val f = photo("乙.jpg")
+        savedOverAndKilledBeforeTheTime(f)
+        val (done, got, times) = relaunchSettling()
+        assertEquals(1, done.finished)
+        assertEquals("修改時間補上了", t0 + 1000L, f.lastModified())
+        val s = got.single()
+        assertEquals(f.absolutePath, s.entry.target)
+        assertEquals("留著的是甲的內容：拿甲的拍攝時間，不是被蓋掉那張的", takenOfA, s.taken)
+        assertTrue("留著的是這次寫進去的新內容", s.fresh)
+        assertEquals(mapOf(f.absolutePath to t0 + 1000L), times)
+        assertTrue(AzuDirectJournal.all().isEmpty())
+    }
+
+    @Test
+    fun contentComplete_butTheTimeNeedsNoFixOrCannotBeFixed_isStillSettled() {
+        // 修改時間改不上去（Android 8 模擬器上每個位置都這樣）：目標沒被這次救回動到，原本就完全不對媒體庫——
+        // 媒體庫留著乙的拍攝時間、大小、修改時間。現在照樣拿去對，帶甲的拍攝時間和該有的修改時間
+        val stuck = photo("改不上去.jpg")
+        savedOverAndKilledBeforeTheTime(stuck)
+        val (done, got, times) = relaunchSettling(setTime = { _, _ -> false })
+        assertEquals(1, done.finished)
+        assertEquals(1, done.timePending)
+        assertTrue("這次救回沒有動到目標", done.touched.isEmpty())
+        assertEquals(listOf(stuck.absolutePath), got.map { it.entry.target })
+        assertEquals(takenOfA, got.single().taken)
+        assertTrue(got.single().fresh)
+        assertEquals("媒體庫的修改時間要補成這個", mapOf(stuck.absolutePath to t0 + 1000L), times)
+        // 留下的「只差修改時間」紀錄不再帶拍攝時間（這次就對過了；之後使用者可能自己改過）
+        val left = AzuDirectJournal.all().single()
+        assertEquals(AzuDirectJournal.TIME_NEW, left.phase)
+        assertEquals(AzuDirectJournal.NO_TAKEN, left.taken)
+        assertNull(left.editedTaken)
+        left.let { AzuDirectJournal.remove(it.op) }
+
+        // 修改時間本來就對（被關掉之前其實已經改上去了）：不用補，一樣要對拍攝時間
+        val right = photo("本來就對.jpg")
+        savedOverAndKilledBeforeTheTime(right)
+        assertTrue(right.setLastModified(t0 + 1000L))
+        val (done2, got2, times2) = relaunchSettling()
+        assertEquals(1, done2.finished)
+        assertTrue("不用改修改時間", asked.isEmpty())
+        assertTrue(done2.touched.isEmpty())
+        assertEquals(listOf(right.absolutePath), got2.map { it.entry.target })
+        assertEquals(takenOfA, got2.single().taken)
+        assertTrue(got2.single().fresh)
+        assertEquals(mapOf(right.absolutePath to t0 + 1000L), times2)
+    }
+
+    @Test
+    fun targetNeverOpened_isSettledWithTheDateFromBeforeTheWrite() {
+        // 紀錄寫好、還沒打開目標就被關掉：目標根本沒動到（還是乙）。用乙寫入前的拍攝時間，不是這次要寫的內容的
+        val f = photo("沒動到.jpg")
+        writeAndDie(target(f, open = { throw Killed() }, takenOf = { takenOfB }, editedTakenOf = { takenOfA }))
+        assertArrayEquals(original, f.readBytes())
+        val (done, got, times) = relaunchSettling()
+        assertEquals(0, done.finished + done.restored + done.exported)
+        assertTrue(done.touched.isEmpty())
+        assertTrue(asked.isEmpty())
+        val s = got.single()
+        assertEquals(f.absolutePath, s.entry.target)
+        assertEquals("留著的是寫入前的版本", takenOfB, s.taken)
+        assertFalse(s.fresh)
+        assertEquals(mapOf(f.absolutePath to t0), times)
+        assertTrue(AzuDirectJournal.all().isEmpty())
+    }
+
+    @Test
+    fun onlyTouched_withoutKnowingWhichContentIsThere_carriesNoDate() {
+        // 另存成新檔寫到一半：救回只是把那半份刪掉——動過，但沒有「確認過的內容」留在那裡，不拿任何拍攝時間去對
+        val fresh = File(tmp.root, "NEW_S.jpg")
+        writeAndDie(target(fresh, open = { killedAfter(fresh, 20) }, editedTakenOf = { takenOfA }))
+        val (done, got, _) = relaunchSettling()
+        assertFalse("半份刪掉了", fresh.exists())
+        assertEquals(listOf(fresh.absolutePath), done.touched.map { it.target })
+        assertEquals(listOf(fresh.absolutePath), got.map { it.entry.target })
+        assertEquals(AzuDirectJournal.NO_TAKEN, got.single().taken)
+        assertFalse(got.single().fresh)
+
+        // 打開了、卻沒放回成（寫回去的內容對不上）：一樣動過、沒確認內容
+        val f = photo("放不回.jpg")
+        writeAndDie(target(f, open = { killedAfter(f, 20) }, takenOf = { takenOfB }, editedTakenOf = { takenOfA }))
+        val (done2, got2, _) = relaunchSettling(open = { file ->
+            object : OutputStream() {
+                val o = FileOutputStream(file)
+                override fun write(b: Int) = o.write(b xor 1)
+                override fun close() = o.close()
+            }
+        })
+        assertEquals("沒放回成，改成匯出", 0, done2.restored + done2.restoredNoTime)
+        assertEquals(1, done2.exported)
+        assertEquals(listOf(f.absolutePath), got2.map { it.entry.target })
+        assertEquals("內容不是確認過的哪一份：不帶拍攝時間", AzuDirectJournal.NO_TAKEN, got2.single().taken)
+        assertFalse(got2.single().fresh)
+    }
+
+    private val planA = AzuTakenKeep.Taken.Value(1684030830000L)
+    private val planB = AzuTakenKeep.Taken.Value(1500000000000L)
+
+    private fun plan(taken: String, fresh: Boolean, mayWrite: Boolean): AzuDirectRecover.Plan {
+        val e = AzuDirectJournal.Entry("op", "/p/乙.jpg", false, "乙.jpg", "", 0L, "", 0L, "", false, 0L, "", 0L, "old", 0L, taken = takenOfB, editedTaken = takenOfA)
+        return AzuDirectRecover.planFor(AzuDirectRecover.Settled(e, taken, fresh), mayWrite)
+    }
+
+    /** 記的是「不知道」的三種寫法（查詢失敗、沒有那一筆、0） */
+    private val unknownCodes = listOf("absent", "zero", "failed")
+
+    @Test
+    fun planFor_android8to10_newContentWithAKnownDate_registersIt_rescans_andCompares() {
+        // 留著的是新內容：比照正常存檔——登記這份內容該有的值、重掃（媒體庫還是被蓋掉那張的資料）、掃完比對
+        plan(takenOfA, fresh = true, mayWrite = true).let {
+            assertEquals(planA, it.keep)
+            assertTrue("媒體庫還是被蓋掉那張的資料，要重掃", it.scan)
+            assertEquals(planA, it.check)
+        }
+    }
+
+    @Test
+    fun planFor_anEmptyDateIsAKnownValueToo() {
+        // 原本就沒有拍攝時間（NULL）也是知道的值：照樣登記、照樣比
+        plan("null", fresh = true, mayWrite = true).let {
+            assertEquals(AzuTakenKeep.Taken.Null, it.keep)
+            assertEquals(AzuTakenKeep.Taken.Null, it.check)
+        }
+        assertEquals(AzuTakenKeep.Taken.Null, plan("null", fresh = false, mayWrite = true).check)
+        plan("null", fresh = false, mayWrite = false).let {
+            assertEquals(AzuTakenKeep.Taken.Null, it.keep)
+            assertEquals(AzuTakenKeep.Taken.Null, it.check)
+        }
+    }
+
+    @Test
+    fun planFor_android8to10_newContentWithAnUnknownDate_rescansWithoutPuttingAnythingBack() {
+        // 記的是「不知道」：照樣重掃，登記成「沒有這一筆」——掃描後不寫任何值，
+        // 掃描前那一筆（被蓋掉那張的）也不會被當成原本的值放回去（沒登記的話 AzuTakenKeep 會拿掃描前的那一筆）
+        for (code in unknownCodes) {
+            plan(code, fresh = true, mayWrite = true).let {
+                assertEquals(code, AzuTakenKeep.Taken.Absent, it.keep)
+                assertTrue(code, it.scan)
+                assertNull(code, it.check)
+            }
+        }
+        assertEquals(AzuTakenKeep.Action.None, AzuTakenKeep.decide(AzuTakenKeep.Taken.Absent, planB))
+        assertEquals(AzuTakenKeep.Action.None, AzuTakenKeep.decide(AzuTakenKeep.Taken.Absent, AzuTakenKeep.Taken.Null))
+    }
+
+    @Test
+    fun planFor_android8to10_newContentFromARecordWithoutAnyDate_isLeftAlone() {
+        // 紀錄裡根本沒記（第六輪以前的舊紀錄）：照舊不重掃、不登記、不比
+        plan(AzuDirectJournal.NO_TAKEN, fresh = true, mayWrite = true).let {
+            assertNull(it.keep)
+            assertFalse(it.scan)
+            assertNull(it.check)
+        }
+    }
+
+    @Test
+    fun planFor_android8to10_theVersionFromBeforeTheWrite_isNotRescanned_onlyComparedOnce() {
+        // 留著的是寫入前的版本：不重掃（重掃可能蓋掉使用者手動修過的日期），只拿寫入前的值對一次
+        plan(takenOfB, fresh = false, mayWrite = true).let {
+            assertNull(it.keep)
+            assertFalse(it.scan)
+            assertEquals(planB, it.check)
+        }
+        for (code in unknownCodes + AzuDirectJournal.NO_TAKEN) {
+            plan(code, fresh = false, mayWrite = true).let {
+                assertNull(code, it.keep)
+                assertFalse(code, it.scan)
+                assertNull(code, it.check)
+            }
+        }
+    }
+
+    @Test
+    fun planFor_android11AndUp_alwaysRescans_andOnlyCompares() {
+        // Android 11 以上：一律重掃；知道的值登記、掃完只比對（App 不能寫）
+        for (fresh in listOf(true, false)) {
+            plan(takenOfA, fresh, mayWrite = false).let {
+                assertEquals(planA, it.keep)
+                assertTrue(it.scan)
+                assertEquals(planA, it.check)
+            }
+            for (code in unknownCodes + AzuDirectJournal.NO_TAKEN) {
+                plan(code, fresh, mayWrite = false).let {
+                    assertNull(code, it.keep)
+                    assertTrue(code, it.scan)
+                    assertNull(code, it.check)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun toSettle_confirmedContentWins_touchedOnlyCarriesNoDate_restAreLeftOut() {
+        fun entry(op: String) = AzuDirectJournal.Entry(op, "/p/$op.jpg", false, "$op.jpg", "", 0L, "", 0L, "", false, 0L, "", 0L, "old", 0L, taken = takenOfB, editedTaken = takenOfA)
+        val e1 = entry("1")
+        val e2 = entry("2")
+        val e3 = entry("3")
+        val e4 = entry("4")
+        val confirmed = mapOf(
+            "1" to AzuDirectRecover.Settled(e1, takenOfA, fresh = true),
+            "3" to AzuDirectRecover.Settled(e3, takenOfB, fresh = false),
+        )
+        // 1：確認過、沒動到；2：只動過；3：確認過也動過；4：兩樣都沒有
+        val list = AzuDirectRecover.toSettle(listOf(e1, e2, e3, e4), confirmed, mapOf("2" to e2, "3" to e3))
+        assertEquals("照紀錄的順序，一筆紀錄最多一筆", listOf("1", "2", "3"), list.map { it.entry.op })
+        assertEquals(listOf(takenOfA, AzuDirectJournal.NO_TAKEN, takenOfB), list.map { it.taken })
+        assertEquals(listOf(true, false, false), list.map { it.fresh })
+        assertTrue(AzuDirectRecover.toSettle(listOf(e4), emptyMap(), emptyMap()).isEmpty())
+    }
+
+    @Test
+    fun onePerPath_keepsTheOneWhoseContentWasConfirmed() {
+        // 同一個路徑有兩筆時留確認過內容的那一筆（不管紀錄列出來的順序）
+        data class It(val path: String, val confirmed: Boolean, val tag: String)
+        val picked = AzuDirectRecover.onePerPath(
+            listOf(It("/p/a", false, "只動過"), It("/p/b", true, "b"), It("/p/a", true, "確認過"), It("/p/c", false, "c")),
+            pathOf = { it.path }, confirmed = { it.confirmed },
+        )
+        assertEquals(setOf("確認過", "b", "c"), picked.map { it.tag }.toSet())
+        assertEquals(3, picked.size)
     }
 
     @Test
@@ -1398,16 +1672,44 @@ class AzuDirectProofTest {
         // 正式程式的接線（單元測試跑不到媒體庫）
         val recover = code("azu/AzuDirectRecover.kt")
         val run = recover.substringAfter("fun run(context: Context): Done {").substringBefore("private fun settleMediaStore(")
-        assertTrue(run.contains("settle = { touched, times -> settleMediaStore(app, touched, times, ::pathOf) },"))
+        // azu27 第十輪（Codex 抽查 A1）：下面釘的原文跟著收尾的新寫法換過，而且比原本多釘四樣——
+        // 拿去對的清單是「確認過內容或真的動過的」（toSettle）、每一筆要做什麼交給 planFor、
+        // 一個路徑只留一筆（確認過內容的優先）、one() 三個確認內容的出口各自記的值
+        assertTrue(run.contains("settle = { settled, times -> settleMediaStore(app, settled, times, ::pathOf) },"))
         assertFalse("不能再在鎖外面收尾", run.contains("settleMediaStore(app, done"))
         val settle = recover.substringAfter("private fun settleMediaStore(").substringBefore("fun recover(")
-        assertTrue(settle.contains("pathOf(e)?.let { Item(it, times[e.op] ?: 0L, AzuDirectJournal.takenOf(e.taken), seenOf(File(it))) }"))
-        assertTrue(settle.contains("val item = byPath[path]?.takeIf { unchanged(it.seen, File(path)) }"))
+        assertFalse("不能再直接拿紀錄裡寫入前的值", settle.contains("takenOf(e.taken)") || settle.contains(".entry.taken"))
+        pins(
+            settle,
+            "看系統版本" to "val mayWrite = AzuTakenKeep.mayWriteTaken()",
+            "每一筆交給 planFor" to
+                "pathOf(s.entry)?.let { Item(it, times[s.entry.op] ?: 0L, planFor(s, mayWrite), seenOf(File(it)), s.taken != AzuDirectJournal.NO_TAKEN) }",
+            "一個路徑一筆" to "val items = onePerPath(",
+            "確認過內容的優先" to "pathOf = { it.path }, confirmed = { it.confirmed },",
+            // 不重掃的：只對一次；要重掃的：先登記、掃完補媒體庫的修改時間、再比
+            "不重掃的只對一次" to "if (item.plan.scan) continue\n                val taken = item.plan.check ?: continue",
+            "對一次的寫法" to "val action = AzuTakenKeep.decide(taken, AzuTakenKeep.stored(app, item.path))",
+            "要重掃的清單" to "val scans = items.filter { it.plan.scan }",
+            "重掃前先登記" to "scans.forEach { item -> item.plan.keep?.let { AzuTakenKeep.keepCommitted(item.path, it) } }",
+            "只掃要重掃的" to "AzuTakenKeep.scanFiles(app, scans.map { it.path }) { path ->",
+            "掃完先看還是不是那一份" to "val item = byPath[path]?.takeIf { unchanged(it.seen, File(path)) }",
+            "掃完補媒體庫的修改時間" to "AzuKeepDates.afterRescan(app, path, item.time)",
+            "掃完比對" to "if (taken != null && !AzuTakenKeep.settled(app, path, taken)) late.incrementAndGet()",
+        )
         // 在操作鎖裡、每一筆都處理完之後叫
         val body = recover.substringAfter("fun recover(").substringBefore("rescueDir.listFiles()?.forEach")
         val lock = body.indexOf("AzuPhotoOp.run(opKeys) {")
         val loop = body.indexOf("for (e in theirs) {")
-        val call = body.indexOf("settle(touched.values.toList(), HashMap(tally.times))")
+        val call = body.indexOf("settle(toSettle(theirs, tally.settled, touched), HashMap(tally.times))")
         assertTrue(lock in 0 until loop && loop < call)
+        // one() 的三個出口：新內容完整用這份內容該有的；沒動到、放回去了用寫入前的
+        val one = recover.substringAfter("private fun one(").substringBefore("private fun editedOnly(")
+        assertEquals(1, one.split("tally.settled[e.op] = Settled(e, e.takenForEdited, fresh = true)").size - 1)
+        assertEquals(2, one.split("tally.settled[e.op] = Settled(e, e.taken, fresh = false)").size - 1)
+        assertEquals(3, one.split("tally.settled[e.op] = ").size - 1)
+        val finishedAt = one.indexOf("if (sha != null && size == e.newSize && sha == e.newSha) {")
+        val untouchedAt = one.indexOf("if (sha != null && before != null && size == e.beforeSize && sha == e.beforeSha) {")
+        val freshAt = one.indexOf("tally.settled[e.op] = Settled(e, e.takenForEdited, fresh = true)")
+        assertTrue("新內容那一筆記在「寫完了」的出口裡", freshAt in (finishedAt + 1) until untouchedAt)
     }
 }

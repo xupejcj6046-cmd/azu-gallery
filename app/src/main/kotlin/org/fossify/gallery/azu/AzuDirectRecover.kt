@@ -89,6 +89,10 @@ fun Context.azuDirectTarget(path: String, expect: org.fossify.commons.helpers.Az
  *   一時打不開的也被當成壞掉的刪掉。現在讀不到的留著下次再試；內容不同的不刪，照現況另存出去（檔名標明）、確認過才收掉。
  * - 改記成「只差這一份」確定寫進去了，才收掉寫入前那一份；記不下來就什麼都不收，下次開 App 照舊紀錄再做一次。
  * - 另存出去的「這次編輯的結果」帶它自己該有的拍攝時間（[AzuDirectJournal.Entry.takenForEdited]），不是被蓋掉那一張的。
+ *
+ * azu27 第十輪（Codex 抽查 A1）：救回之後對媒體庫的收尾，拍攝時間照「現在留在目標位置的是哪一份」選（[Settled]）。
+ * 原本每一筆都拿紀錄裡被蓋掉那一張寫入前的值：把甲另存、蓋過乙，內容寫完才被關掉的，重開確認內容是甲，對媒體庫用的卻是乙的拍攝時間。
+ * 而且只收「真的改到」的那幾筆：修改時間本來就對、或改不上去的，拍攝時間完全沒處理。
  */
 object AzuDirectRecover {
     /** 救援資料夾裡沒有紀錄指著的檔，放多久才當成上一版留下的 */
@@ -217,6 +221,9 @@ object AzuDirectRecover {
         var editedDamaged = 0
         val times = HashMap<String, Long>()
 
+        /** 這次確認過「現在留在目標位置的是哪一份」的（操作編號 → 收尾要用的那一筆，見 [Settled]） */
+        val settled = HashMap<String, Settled>()
+
         fun exportedOne(r: AzuRescueCopy.Result) {
             if (exportedTo == null) exportedTo = r.to
             if (!r.timeKept) exportTimeLost++
@@ -271,63 +278,111 @@ object AzuDirectRecover {
             opKeyOf = { e -> pathOf(e) ?: e.target },
             // azu27 第八輪（Codex 第 16 項）：媒體庫的收尾也在操作鎖裡做（原本整批救回完、鎖都放掉了才做：
             // 這時候前面救回的那幾張可能已經被使用者重新編輯、改名，舊的拍攝時間、修改時間就會寫到新的那一份上）
-            settle = { touched, times -> settleMediaStore(app, touched, times, ::pathOf) },
+            settle = { settled, times -> settleMediaStore(app, settled, times, ::pathOf) },
         )
         return done
     }
 
     /**
-     * 救回動過的目標，媒體庫要跟著對：
-     * - Android 11 以上：重新掃描（被砍掉那一刻系統已經照寫到一半的檔掃過，之後改回修改時間不會自己重掃），
-     *   修改時間、大小才會跟檔案一致。拍攝時間 App 不能寫：掃完只比對，跟寫入前記下的不一樣就告訴使用者（Codex 第 14 項）。
-     * - Android 8～10：不重新掃描（直接寫檔不會觸發系統掃描，媒體庫還是寫入前的；重掃反而可能蓋掉使用者手動修過的拍攝日期）。
-     *   但不再只是假設：拿寫入前記下的拍攝時間對一次，不一樣就放回原值（只寫「保住原值」）。
+     * 救回之後要拿去對媒體庫的一筆（azu27 第十輪，Codex 抽查 A1）。
+     * [taken]：媒體庫的拍攝時間該照哪個值（紀錄裡的寫法，[AzuDirectJournal.takenCode]），照「現在留在目標位置的是哪一份」選——
+     * - 這次寫進去的新內容（[fresh]）：這份內容自己該有的（[AzuDirectJournal.Entry.takenForEdited]；另存蓋到別張上時是來源那張的）；
+     * - 寫入前的版本（根本沒動到、放回去了）：被蓋掉那一張寫入前的（[AzuDirectJournal.Entry.taken]）；
+     * - 只動過、沒確認內容是哪一份的（刪掉寫到一半的新檔、打開了卻沒放回成、補上修改時間的舊紀錄）：[AzuDirectJournal.NO_TAKEN]，不拿任何值去對。
      */
-    private fun settleMediaStore(app: Context, touched: List<AzuDirectJournal.Entry>, times: Map<String, Long>, pathOf: (AzuDirectJournal.Entry) -> String?) {
-        // [seen]：救回剛做完、操作鎖還拿著的這一刻，檔案的樣子（Android 11 以上掃描是之後才回來的，那時候要對一下還是不是這一份）
-        class Item(val path: String, val time: Long, val taken: AzuTakenKeep.Taken?, val seen: Seen)
+    class Settled(val entry: AzuDirectJournal.Entry, val taken: String, val fresh: Boolean)
 
-        fun known(t: AzuTakenKeep.Taken?) = t is AzuTakenKeep.Taken.Value || t is AzuTakenKeep.Taken.Null
-        val items = touched.mapNotNull { e ->
-            pathOf(e)?.let { Item(it, times[e.op] ?: 0L, AzuDirectJournal.takenOf(e.taken), seenOf(File(it))) }
-        }.distinctBy { it.path }
+    /**
+     * 一筆收尾要對媒體庫做什麼（不碰 Android，單元測試直接跑）。
+     * [keep]：掃描前登記的值（掃描後由 AzuTakenKeep 放回），null＝不登記；[scan]：要不要請系統重新掃描；
+     * [check]：最後要對的值（跟媒體庫不一樣、又改不回去就告訴使用者），null＝不對
+     */
+    internal class Plan(val keep: AzuTakenKeep.Taken?, val scan: Boolean, val check: AzuTakenKeep.Taken?)
+
+    /**
+     * [mayWrite]＝Android 8～10（App 可以改媒體庫的拍攝時間，[AzuTakenKeep.mayWriteTaken]）。
+     * - Android 11 以上：一律重新掃描（被砍掉那一刻系統已經照寫到一半的檔掃過，之後改回修改時間不會自己重掃），修改時間、大小才會跟檔案一致。
+     *   拍攝時間 App 不能寫：知道的值登記、掃完只比對，不一樣就告訴使用者（第七輪 Codex 第 14 項）。
+     * - Android 8～10、留著的是寫入前的版本：不重新掃描（直接寫檔不會觸發系統掃描，媒體庫還是寫入前的；重掃反而可能蓋掉使用者手動修過的拍攝日期）。
+     *   拿寫入前記下的值對一次，不一樣就放回原值（只寫「保住原值」）。
+     * - Android 8～10、留著的是這次寫進去的新內容（azu27 第十輪）：媒體庫那一筆還是被蓋掉那一張的資料（拍攝時間、大小、修改時間），
+     *   比照正常存檔的收尾——登記這份內容該有的拍攝時間、請系統重新掃描、掃完放回。
+     *   紀錄裡記的是「不知道」（查詢失敗、沒有那一筆、0）：照樣重掃，登記成「沒有這一筆」——掃描後不寫任何值，
+     *   也不讓掃描前那一筆（可能是被蓋掉那一張的）被當成原本的值放回去。
+     *   紀錄裡根本沒記（[AzuDirectJournal.NO_TAKEN]，第六輪以前的舊紀錄）：照舊不重掃、不寫。
+     */
+    internal fun planFor(s: Settled, mayWrite: Boolean): Plan {
+        val taken = AzuDirectJournal.takenOf(s.taken)
+        val known = taken?.takeIf { it is AzuTakenKeep.Taken.Value || it is AzuTakenKeep.Taken.Null }
+        return when {
+            !mayWrite -> Plan(keep = known, scan = true, check = known)
+            !s.fresh -> Plan(keep = null, scan = false, check = known)
+            taken == null -> Plan(keep = null, scan = false, check = null)
+            else -> Plan(keep = known ?: AzuTakenKeep.Taken.Absent, scan = true, check = known)
+        }
+    }
+
+    /**
+     * 同一個路徑有兩筆收尾時留哪一筆（照理不會有；紀錄檔列出來的順序不固定）：確認過內容的優先，其餘照原本的順序。
+     * 回傳每個路徑一筆
+     */
+    internal fun <T> onePerPath(items: List<T>, pathOf: (T) -> String, confirmed: (T) -> Boolean): List<T> =
+        items.sortedByDescending { confirmed(it) }.distinctBy { pathOf(it) }
+
+    /**
+     * 救回確認過、動過的目標，媒體庫要跟著對（每一筆要做什麼見 [planFor]）。
+     * azu27 第十輪（Codex 抽查 A1）：拿來對的拍攝時間照 [Settled.taken]（現在留著的是哪一份），不是一律用被蓋掉那一張寫入前的值
+     */
+    private fun settleMediaStore(app: Context, settled: List<Settled>, times: Map<String, Long>, pathOf: (AzuDirectJournal.Entry) -> String?) {
+        // [seen]：救回剛做完、操作鎖還拿著的這一刻，檔案的樣子（掃描是之後才回來的，那時候要對一下還是不是這一份）
+        class Item(val path: String, val time: Long, val plan: Plan, val seen: Seen, val confirmed: Boolean)
+
+        val mayWrite = AzuTakenKeep.mayWriteTaken()
+        val items = onePerPath(
+            settled.mapNotNull { s ->
+                pathOf(s.entry)?.let { Item(it, times[s.entry.op] ?: 0L, planFor(s, mayWrite), seenOf(File(it)), s.taken != AzuDirectJournal.NO_TAKEN) }
+            },
+            pathOf = { it.path }, confirmed = { it.confirmed },
+        )
         if (items.isEmpty()) return
         fun tell(count: Int) {
             if (count > 0) AzuNotice.postImportant(app.getString(org.fossify.gallery.R.string.azu_direct_recovered_taken, count))
         }
         try {
-            if (org.fossify.commons.helpers.isRPlus()) {
-                items.forEach { item -> item.taken?.takeIf { known(it) }?.let { AzuTakenKeep.keepCommitted(item.path, it) } }
-                val byPath = items.associateBy { it.path }
-                val differs = java.util.concurrent.atomic.AtomicInteger(0)
-                val left = java.util.concurrent.atomic.AtomicInteger(items.size)
-                AzuTakenKeep.scanFiles(app, items.map { it.path }) { path ->
-                    try {
-                        // 掃描完才回來（這時候操作鎖已經放掉了）：檔案已經不是救回當下那一份（使用者又編輯過、換過）就不碰它的媒體庫紀錄，
-                        // 也不拿舊的拍攝時間去比（azu27 第八輪，Codex 第 16 項：原本會把救回那一份該有的修改時間寫到新的那一份上）
-                        val item = byPath[path]?.takeIf { unchanged(it.seen, File(path)) }
-                        if (item != null) {
-                            // 檔案時間改不回去的（掃描會拿現在的時間登記），把媒體庫的修改時間改回該有的
-                            AzuKeepDates.afterRescan(app, path, item.time)
-                            val taken = item.taken
-                            if (taken != null && known(taken) && !AzuTakenKeep.settled(app, path, taken)) differs.incrementAndGet()
-                        }
-                    } finally {
-                        if (left.decrementAndGet() == 0) tell(differs.get())
-                    }
+            // 不重新掃描的：拿記下的值對一次，不一樣就放回
+            var differs = 0
+            for (item in items) {
+                if (item.plan.scan) continue
+                val taken = item.plan.check ?: continue
+                try {
+                    val action = AzuTakenKeep.decide(taken, AzuTakenKeep.stored(app, item.path))
+                    if (action !is AzuTakenKeep.Action.None && !AzuTakenKeep.write(app, item.path, action)) differs++
+                } catch (ignored: Exception) {
                 }
-            } else {
-                var differs = 0
-                for (item in items) {
-                    val taken = item.taken ?: continue
-                    if (!known(taken)) continue
-                    try {
-                        val action = AzuTakenKeep.decide(taken, AzuTakenKeep.stored(app, item.path))
-                        if (action !is AzuTakenKeep.Action.None && !AzuTakenKeep.write(app, item.path, action)) differs++
-                    } catch (ignored: Exception) {
-                    }
-                }
+            }
+            val scans = items.filter { it.plan.scan }
+            if (scans.isEmpty()) {
                 tell(differs)
+                return
+            }
+            scans.forEach { item -> item.plan.keep?.let { AzuTakenKeep.keepCommitted(item.path, it) } }
+            val byPath = scans.associateBy { it.path }
+            val late = java.util.concurrent.atomic.AtomicInteger(differs)
+            val left = java.util.concurrent.atomic.AtomicInteger(scans.size)
+            AzuTakenKeep.scanFiles(app, scans.map { it.path }) { path ->
+                try {
+                    // 掃描完才回來（這時候操作鎖已經放掉了）：檔案已經不是救回當下那一份（使用者又編輯過、換過）就不碰它的媒體庫紀錄，
+                    // 也不拿舊的拍攝時間去比（azu27 第八輪，Codex 第 16 項：原本會把救回那一份該有的修改時間寫到新的那一份上）
+                    val item = byPath[path]?.takeIf { unchanged(it.seen, File(path)) }
+                    if (item != null) {
+                        // 檔案時間改不回去的（掃描會拿現在的時間登記），把媒體庫的修改時間改回該有的
+                        AzuKeepDates.afterRescan(app, path, item.time)
+                        val taken = item.plan.check
+                        if (taken != null && !AzuTakenKeep.settled(app, path, taken)) late.incrementAndGet()
+                    }
+                } finally {
+                    if (left.decrementAndGet() == 0) tell(late.get())
+                }
             }
         } catch (ignored: Exception) {
         }
@@ -341,8 +396,12 @@ object AzuDirectRecover {
         now: Long = System.currentTimeMillis(),
         inLock: (AzuDirectJournal.Entry, () -> Unit) -> Unit = { _, block -> block() },
         opKeyOf: (AzuDirectJournal.Entry) -> String = { it.target },
-        /** 每一筆都處理完、操作鎖還拿著的時候叫：真的動過的目標（和它們現在該有的修改時間），拿去對媒體庫（azu27 第八輪，Codex 第 16 項） */
-        settle: (touched: List<AzuDirectJournal.Entry>, times: Map<String, Long>) -> Unit = { _, _ -> },
+        /**
+         * 每一筆都處理完、操作鎖還拿著的時候叫（azu27 第八輪，Codex 第 16 項）：拿去對媒體庫的每一筆（[Settled]）和它們現在該有的修改時間。
+         * azu27 第十輪（Codex 抽查 A1）：除了真的動過的目標，確認過內容是哪一份的也在裡面（修改時間不用補、補不上去的也要對拍攝時間）；
+         * 試了、沒動到也沒確認內容的照舊不在
+         */
+        settle: (settled: List<Settled>, times: Map<String, Long>) -> Unit = { _, _ -> },
     ): Done {
         val tally = Tally()
         val touched = LinkedHashMap<String, AzuDirectJournal.Entry>()
@@ -390,7 +449,7 @@ object AzuDirectRecover {
                 }
             }
             try {
-                settle(touched.values.toList(), HashMap(tally.times))
+                settle(toSettle(theirs, tally.settled, touched), HashMap(tally.times))
             } catch (ignored: Exception) {
             }
         }
@@ -423,6 +482,18 @@ object AzuDirectRecover {
             tally.restoredNoTime, tally.timePending, tally.timeToTell, tally.timeFixed, tally.damaged, tally.lost, tally.edited,
             tally.exportTimeLost, tally.exportTakenDiffers, tally.editedWaiting, tally.editedDamaged,
         )
+    }
+
+    /**
+     * 這次救回要拿去對媒體庫的清單（照紀錄的順序，一筆紀錄最多一筆）：確認過內容是哪一份的（[confirmed]）照它；
+     * 沒確認內容、但真的動過目標的（[touched]）不帶拍攝時間；兩樣都沒有的不在裡面
+     */
+    internal fun toSettle(
+        entries: List<AzuDirectJournal.Entry>,
+        confirmed: Map<String, Settled>,
+        touched: Map<String, AzuDirectJournal.Entry>,
+    ): List<Settled> = entries.mapNotNull { e ->
+        confirmed[e.op] ?: touched[e.op]?.let { Settled(it, AzuDirectJournal.NO_TAKEN, fresh = false) }
     }
 
     /** 檔案某一刻的樣子（修改時間、大小；不在是 -1） */
@@ -626,14 +697,16 @@ object AzuDirectRecover {
             return false
         }
 
-        // 1. 寫完了（只差收尾）
+        // 1. 寫完了（只差收尾）。留著的是這次寫進去的新內容：媒體庫的拍攝時間照這份內容該有的（azu27 第十輪，Codex 抽查 A1）
         if (sha != null && size == e.newSize && sha == e.newSha) {
+            tally.settled[e.op] = Settled(e, e.takenForEdited, fresh = true)
             cleanup(record = settleTime(e.newTime, AzuDirectJournal.TIME_NEW))
             tally.finished++
             return
         }
-        // 2. 根本沒動到（或已經放回）
+        // 2. 根本沒動到（或已經放回）。留著的是寫入前的版本：照它寫入前的拍攝時間
         if (sha != null && before != null && size == e.beforeSize && sha == e.beforeSha) {
+            tally.settled[e.op] = Settled(e, e.taken, fresh = false)
             cleanup(record = settleTime(e.beforeTime, AzuDirectJournal.TIME_BEFORE))
             return
         }
@@ -741,6 +814,8 @@ object AzuDirectRecover {
             if (back) {
                 var n = -1L
                 if (AzuHash.sha256({ io.read(e) }) { n = it } == e.beforeSha && n == e.beforeSize) {
+                    // 放回去了、整份讀回來對得上：留著的是寫入前的版本
+                    tally.settled[e.op] = Settled(e, e.taken, fresh = false)
                     val timed = settleTime(e.beforeTime, AzuDirectJournal.TIME_BEFORE)
                     cleanup(record = timed)
                     // 內容放回了、修改時間放不回去：不算完整救回（Codex 第 9 項）
