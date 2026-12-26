@@ -1669,6 +1669,24 @@ object AzuSafeWrite {
     ): Result = synchronized(lockFor(target.absolutePath)) {
         val parentPath = target.parent ?: return Result.NO_DIRECT_ACCESS
         val docs = SafDocs.of(context, parentPath) ?: return Result.NO_DIRECT_ACCESS
+        replaceInDocs(docs, target, { d, n -> d.open(n)?.use { decodes(it) } == true }, prepare, newFileTime, stamp, expect, write)
+    }
+
+    /**
+     * [replaceViaSaf] 拿到資料夾之後的部分（azu27 第十輪抽出來：資料夾的操作都走 [docs]，單元測試拿假的資料夾直接跑整段）。
+     * [verify]：暫存檔寫好之後確認打得開（正式的是解得出寬高）
+     */
+    internal fun replaceInDocs(
+        docs: AzuDocSwap.Docs,
+        target: File,
+        verify: (AzuDocSwap.Docs, String) -> Boolean,
+        prepare: (String) -> Boolean = { true },
+        newFileTime: Long = 0L,
+        stamp: Stamp? = null,
+        expect: AzuHash.Copied? = null,
+        write: (OutputStream) -> Boolean,
+    ): Result = synchronized(lockFor(target.absolutePath)) {
+        val parentPath = target.parent ?: return Result.NO_DIRECT_ACCESS
         // azu27 第五輪（Codex 第 10 項）：寫入前的時間在鎖裡讀、算（見 [replace]）；記憶卡上檔案時間通常改不了（applied = false），
         // 上層用 [restamp] 改媒體庫的
         val existed = target.exists()
@@ -1683,16 +1701,38 @@ object AzuSafeWrite {
         if (!may) return@synchronized Result.FAILED
         val names = AzuDocSwap.Names.forTarget(target.name, java.lang.Long.toHexString(tmpCounter.incrementAndGet()))
         val journal = safJournalDir()?.let { File(it, Integer.toHexString((parentPath + names.tmp).hashCode()) + ".txt") }
+        // azu27 第十輪（Codex 抽查 A4、(b)）：紀錄多記一行（[AzuDocSwap.Meta]）——原檔寫入前的修改時間、換上之後該有的修改時間、
+        // 原檔和這次寫進去的內容各自該有的媒體庫拍攝時間（這次操作登記的那個值；沒登記就跟原檔一樣）。
+        // 換到一半被砍掉、下次開 App 救回之後，補修改時間、對拍攝時間用（[recoverSaf]）
+        val path = target.absolutePath
+        val takenBefore = if (!existed) AzuDirectJournal.NO_TAKEN else try {
+            takenProbe?.invoke(path)
+        } catch (_: Exception) {
+            null
+        } ?: AzuDirectJournal.NO_TAKEN
+        val meta = AzuDocSwap.Meta(
+            beforeTime = actual,
+            newTime = time,
+            taken = takenBefore,
+            editedTaken = AzuDirectJournal.plannedTakenCode(path) ?: takenBefore,
+        )
         try {
             AzuDocSwap.replace(
                 docs, names,
-                verify = { d, n -> d.open(n)?.use { decodes(it) } == true },
+                verify = verify,
                 prepare = { n -> prepare("$parentPath/$n") },
                 write = write,
                 // azu27 第八輪（Codex 第 17 項）：交換的紀錄確定寫到儲存裝置上才開始（建暫存檔、換上）；寫不進去（App 的空間滿了…）
                 // 就不做——目標沒動，回傳 NO_DIRECT_ACCESS，呼叫的人走原本的寫法。原本寫紀錄不看結果照樣交換：
                 // 換到一半又被砍掉，原檔就停在看不到的暫存檔名上，沒有紀錄可以救
-                record = { journal != null && writeSafRecord(journal, parentPath + "\n" + names.encode()) },
+                record = { journal != null && writeSafRecord(journal, AzuDocSwap.Record(parentPath, names, meta).encode()) },
+                // azu27 第十輪：新內容確認好、要開始換上之前，把它的大小和雜湊補記進同一筆紀錄（救回時拿來認「留著的是不是這一份」）。
+                // 讀不到、記不下來就不換
+                ready = {
+                    val now = hashOfDoc(docs, names.tmp)
+                    now != null && journal != null &&
+                        writeSafRecord(journal, AzuDocSwap.Record(parentPath, names, meta.copy(newSize = now.size, newSha = now.sha)).encode())
+                },
                 // azu27 第八輪（Codex 第 12 項）：一開始這個位置沒有檔、準備好要換上的時候卻有了（別的 App 剛存的）：
                 // AzuDocSwap 不換掉它、回傳 FAILED；原因記在 [stamp]，呼叫的人照「準備期間有變動」說
                 appeared = { stamp?.direct = DirectResult(Direct.FAILED, Why.CHANGED) },
@@ -1734,18 +1774,46 @@ object AzuSafeWrite {
     }
 
     /**
-     * 開 App 時（背景）：記憶卡上換到一半被砍掉的照紀錄修好；回傳要重新掃描的路徑。
+     * 開 App 時（背景）：記憶卡上換到一半被砍掉的照紀錄修好；回傳要重新掃描的路徑，連每個路徑的媒體庫該怎麼收尾
+     * （交給 [AzuDirectRecover.settleItems]）。
      * [setAside]（azu27 第八輪，Codex 第 17 項）：原本的位置後來有了別的檔、原檔改成看得到的名字留著的時候叫
      * （資料夾、原本的檔名、原檔現在的名字、那次編輯的結果現在的名字——沒改成是 null），拿來告訴使用者
      */
-    fun recoverSaf(
+    internal fun recoverSaf(
         context: android.content.Context,
         setAside: (dir: String, target: String, original: String, edited: String?) -> Unit = { _, _, _, _ -> },
-    ): List<String> {
-        val out = ArrayList<String>()
+    ): List<AzuDirectRecover.Item> =
+        recoverSafIn({ SafDocs.of(context, it) }, org.fossify.commons.helpers.AzuTakenKeep.mayWriteTaken(), setAside = setAside)
+
+    /**
+     * [recoverSaf] 拿資料夾以外的部分（azu27 第十輪抽出來：資料夾的操作走 [docsOf] 給的，單元測試拿假的資料夾直接跑整段）。
+     * [docsOf]：一個資料夾的操作，拿不到權限回傳 null。[mayWrite]＝Android 8～10（App 可以改媒體庫的拍攝時間）。
+     * [fileOf]：路徑對到的檔（單元測試拿來模擬修改時間改不上去的記憶卡）。
+     *
+     * azu27 第十輪（Codex 抽查 A4、(b)）：救回之後照「現在留在目標位置的是哪一份」（[AzuDocSwap.leftAfter]）收尾——
+     * - 那次存檔的新內容：走正常存檔的補時間（[stampWritten]：改成原本的 + 1 秒，改不上去就留一筆「只差修改時間」的紀錄，
+     *   下次寫這張之前、下次開 App 再補），媒體庫的修改時間掃描完補、拍攝時間照新內容該有的對。
+     *   整個換完、只差收尾就被砍掉的（什麼檔都不用動）也一樣——原本這種直接收掉紀錄，連重新掃描都沒有。
+     * - 原檔放回去了：拍攝時間照原檔的對。
+     * - 舊紀錄沒記這些、認不出是哪一份：照舊只重新掃描。
+     * 原本救回之後一律只重新掃描。
+     */
+    internal fun recoverSafIn(
+        docsOf: (String) -> AzuDocSwap.Docs?,
+        mayWrite: Boolean,
+        now: Long = System.currentTimeMillis(),
+        fileOf: (String) -> File = { File(it) },
+        setAside: (dir: String, target: String, original: String, edited: String?) -> Unit = { _, _, _, _ -> },
+    ): List<AzuDirectRecover.Item> {
+        val out = ArrayList<AzuDirectRecover.Item>()
+
+        // 一個要重新掃描的路徑。[time]：媒體庫的修改時間該是多少（0＝不補）；[code]：拍攝時間該照哪個值（null＝不登記、不比）
+        fun item(path: String, time: Long = 0L, code: String? = null, fresh: Boolean = false) = AzuDirectRecover.Item(
+            path, time, AzuDirectRecover.planForSwap(code, fresh, mayWrite), AzuDirectRecover.seenOf(fileOf(path)), code != null,
+        )
         safJournalDir()?.listFiles()?.forEach { entry ->
             // 剛寫的紀錄可能是現在正在存的那張，不碰（跟 cleanupLeftovers 一樣等 60 秒）
-            if (System.currentTimeMillis() - entry.lastModified() < 60_000L) return@forEach
+            if (now - entry.lastModified() < 60_000L) return@forEach
             // 寫到一半的紀錄（.part）還沒生效（那時候還沒開始建暫存檔、交換），不是紀錄：收掉
             if (entry.name.endsWith(PART_SUFFIX)) {
                 entry.delete()
@@ -1754,35 +1822,77 @@ object AzuSafeWrite {
             try {
                 val lines = entry.readText()
                 val parentPath = lines.substringBefore('\n')
-                val names = AzuDocSwap.Names.decode(lines.substringAfter('\n'))
-                val docs = SafDocs.of(context, parentPath)
-                if (docs == null) android.util.Log.w("AzuSafeWrite", "記憶卡存檔修復：拿不到資料夾權限，下次再試 $parentPath")
+                val record = AzuDocSwap.Record.decode(lines)
+                val names = record?.names
+                val meta = record?.meta
+                val docs = docsOf(parentPath)
+                if (docs == null) logSaf("記憶卡存檔修復：拿不到資料夾權限，下次再試 $parentPath", warn = true)
                 if (names == null) {
                     entry.delete()
                 } else if (docs != null) {
-                    val did = AzuDocSwap.recover(docs, names) { original, edited ->
-                        // 改了名字的那兩份也要讓相簿看得到
-                        out.add("$parentPath/$original")
-                        if (edited != null) out.add("$parentPath/$edited")
-                        try {
-                            setAside(parentPath, names.target, original, edited)
-                        } catch (_: Exception) {
+                    val path = "$parentPath/${names.target}"
+                    // azu27 第十輪（Codex 抽查 A4）：一筆紀錄從頭到尾在目標檔的寫入鎖裡做——救回之後補修改時間，跟正常存檔一樣要在鎖裡改；
+                    // 這一張剛好有另一次存檔正在做的話，等它做完
+                    synchronized(lockFor(path)) {
+                        val did = AzuDocSwap.recover(docs, names) { original, edited ->
+                            // 改了名字的那兩份也要讓相簿看得到
+                            out.add(item("$parentPath/$original"))
+                            if (edited != null) out.add(item("$parentPath/$edited"))
+                            try {
+                                setAside(parentPath, names.target, original, edited)
+                            } catch (_: Exception) {
+                            }
                         }
+                        if (did == AzuDocSwap.UNSURE) {
+                            logSaf("記憶卡存檔修復：$did，下次再試 ${names.target}", warn = true)
+                        } else {
+                            if (did.isNotEmpty()) logSaf("記憶卡存檔修復：$did ${names.target}")
+                            val left = AzuDocSwap.leftAfter(
+                                did, meta,
+                                target = { AzuDocSwap.seenOf(docs, names.target) },
+                                content = { hashOfDoc(docs, names.target) },
+                            )
+                            when {
+                                left == AzuDocSwap.Left.NEW && meta != null -> {
+                                    stampWritten(fileOf(path), meta.newTime, null, meta.beforeTime)
+                                    AzuThumbKeys.contentChanged(path)
+                                    out.add(item(path, meta.newTime, meta.editedTaken, fresh = true))
+                                }
+                                left == AzuDocSwap.Left.ORIGINAL -> out.add(item(path, meta?.beforeTime ?: 0L, meta?.taken))
+                                // 認不出是哪一份、這次確認不了：有動過檔才重新掃描（照舊）
+                                did.isNotEmpty() -> out.add(item(path))
+                            }
+                            // 這次確認不了留著的是不是新內容（讀不到）：紀錄留著，下次開 App 再看（收掉的話就再也補不到時間了）
+                            if (left == AzuDocSwap.Left.RETRY) {
+                                logSaf("記憶卡存檔修復：現在確認不了內容，下次再看 ${names.target}", warn = true)
+                                return@forEach
+                            }
+                        }
+                        // azu27 第九輪（Codex 抽查第 6 項）：暫存檔、換下來的原檔都「確定不在」才收紀錄（原本查詢失敗也算不在）
+                        if (AzuDocSwap.settled(docs, names)) entry.delete()
                     }
-                    if (did == AzuDocSwap.UNSURE) {
-                        android.util.Log.w("AzuSafeWrite", "記憶卡存檔修復：$did，下次再試 ${names.target}")
-                    } else if (did.isNotEmpty()) {
-                        android.util.Log.i("AzuSafeWrite", "記憶卡存檔修復：$did ${names.target}")
-                        out.add("$parentPath/${names.target}")
-                    }
-                    // azu27 第九輪（Codex 抽查第 6 項）：暫存檔、換下來的原檔都「確定不在」才收紀錄（原本查詢失敗也算不在）
-                    if (AzuDocSwap.settled(docs, names)) entry.delete()
                 }
             } catch (e: Exception) {
-                android.util.Log.w("AzuSafeWrite", "記憶卡存檔修復失敗", e)
+                logSaf("記憶卡存檔修復失敗", warn = true, e = e)
             }
         }
         return out
+    }
+
+    /** 資料夾裡這個檔現在的大小和雜湊（走 [AzuDocSwap.Docs.open]，跟確認暫存檔打得開用的是同一條路；打不開、讀不到是 null） */
+    private fun hashOfDoc(docs: AzuDocSwap.Docs, name: String): AzuHash.Copied? = try {
+        var n = -1L
+        AzuHash.sha256({ docs.open(name) }) { n = it }?.let { AzuHash.Copied(n, it) }
+    } catch (_: Exception) {
+        null
+    }
+
+    /** 記憶卡存檔修復的系統紀錄（單元測試裡沒有 android.util.Log：接住） */
+    private fun logSaf(text: String, warn: Boolean = false, e: Throwable? = null) {
+        try {
+            if (warn) android.util.Log.w("AzuSafeWrite", text, e) else android.util.Log.i("AzuSafeWrite", text)
+        } catch (_: Throwable) {
+        }
     }
 
     /** 解得出寬高（從串流讀） */
@@ -1807,19 +1917,21 @@ object AzuSafeWrite {
         }
 
         /**
-         * 查一個文件的檔名：沒有這一筆（提供者回 null、或一列都沒有）回傳 null；有這一筆但沒有檔名回傳 ""。
+         * 查一個文件的檔名：沒有這一筆（查詢成功、一列都沒有）回傳 null；有這一筆但沒有檔名回傳 ""。
          * 查詢出錯（授權沒了、提供者掛了）會丟例外，不在這裡吞掉——azu27 第九輪（Codex 抽查第 6 項）：
          * 原本吞掉之後回傳「找不到」，跟「確定不在」分不出來，交換和救回就照「檔不在」處理（刪暫存檔、收紀錄）。
-         * 系統的提供者對不存在的檔也是丟例外（不是回空的）：哪一種例外算「沒有這一筆」由 [AzuDocSwap.saysMissing] 認，不在這裡分
+         * 系統的提供者對不存在的檔也是丟例外（不是回空的）：哪一種例外算「沒有這一筆」由 [AzuDocSwap.saysMissing] 認，不在這裡分。
+         * azu27 第十輪（Codex 抽查 A2）：提供者沒有回答（回傳的 Cursor 是 null）也丟例外（[AzuDocSwap.NoAnswer]），
+         * 不再跟「一列都沒有」一樣回傳 null（三種怎麼分在 [AzuDocSwap.nameFrom]，單元測試直接跑）
          */
         private fun queryName(uri: android.net.Uri): String? =
             resolver.query(uri, arrayOf(android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME), null, null, null)
-                ?.use { c -> if (c.moveToFirst()) c.getString(0) ?: "" else null }
+                .use { c -> AzuDocSwap.nameFrom(c, first = { it.moveToFirst() }, name = { it.getString(0) }) }
 
-        /** 這個資料夾自己查得到嗎（出錯會丟例外）。記憶卡被拔掉時，裡面的檔和它自己都查不到 */
+        /** 這個資料夾自己查得到嗎（出錯、提供者沒有回答會丟例外）。記憶卡被拔掉時，裡面的檔和它自己都查不到 */
         private fun dirThere(): Boolean =
             resolver.query(dir.uri, arrayOf(android.provider.DocumentsContract.Document.COLUMN_DOCUMENT_ID), null, null, null)
-                ?.use { it.moveToFirst() } == true
+                .use { c -> AzuDocSwap.rowFrom(c) { it.moveToFirst() } }
 
         /** [name] 在不在（三種，見 [AzuDocSwap.seenBy]），在的話連網址一起回傳 */
         private fun look(name: String): Pair<AzuDocSwap.Seen, android.net.Uri?> {

@@ -334,14 +334,43 @@ object AzuDirectRecover {
      * azu27 第十輪（Codex 抽查 A1）：拿來對的拍攝時間照 [Settled.taken]（現在留著的是哪一份），不是一律用被蓋掉那一張寫入前的值
      */
     private fun settleMediaStore(app: Context, settled: List<Settled>, times: Map<String, Long>, pathOf: (AzuDirectJournal.Entry) -> String?) {
-        // [seen]：救回剛做完、操作鎖還拿著的這一刻，檔案的樣子（掃描是之後才回來的，那時候要對一下還是不是這一份）
-        class Item(val path: String, val time: Long, val plan: Plan, val seen: Seen, val confirmed: Boolean)
-
         val mayWrite = AzuTakenKeep.mayWriteTaken()
-        val items = onePerPath(
+        settleItems(
+            app,
             settled.mapNotNull { s ->
                 pathOf(s.entry)?.let { Item(it, times[s.entry.op] ?: 0L, planFor(s, mayWrite), seenOf(File(it)), s.taken != AzuDirectJournal.NO_TAKEN) }
             },
+        )
+    }
+
+    /**
+     * 一個路徑的媒體庫收尾（[settleItems]）。[time]：媒體庫的修改時間該是多少（0＝不補）；[plan]：拍攝時間怎麼對；
+     * [seen]：救回剛做完的那一刻檔案的樣子（掃描是之後才回來的，那時候要對一下還是不是這一份）；
+     * [confirmed]：確認過留著的是哪一份內容（同一個路徑有兩筆時留這種的）
+     */
+    internal class Item(val path: String, val time: Long, val plan: Plan, val seen: Seen, val confirmed: Boolean)
+
+    /**
+     * 記憶卡交換救回之後（AzuSafeWrite.recoverSaf）一個路徑要對媒體庫做什麼（azu27 第十輪，Codex 抽查 A4、(b)）。
+     * 檔案是改名換上、換回去的，媒體庫那一筆不一定還在、還對得上（中間被系統重新掃描過就不對了）：一律重新掃描。
+     * [code]：紀錄裡記的拍攝時間——留著新內容（[fresh]）的是新內容該有的，放回原檔的是原檔的；
+     * null＝舊紀錄沒記、認不出留著的是哪一份：照舊只重新掃描，不登記、不比（不強制寫入任何值）。
+     * - 記的是知道的值（有值、原本就是空的）：掃描前登記、掃完放回（Android 11 以上 App 不能寫，只比對）。
+     * - 記的是「不知道」（查詢失敗、沒有那一筆、0）、留著的是新內容、Android 8～10：登記成「沒有這一筆」——掃描後不寫任何值，
+     *   也不讓掃描前那一筆（可能是被換掉那一張的）被當成原本的值放回去。放回原檔的不用：掃描前那一筆就是它自己的。
+     */
+    internal fun planForSwap(code: String?, fresh: Boolean, mayWrite: Boolean): Plan {
+        val taken = code?.let { AzuDirectJournal.takenOf(it) } ?: return Plan(keep = null, scan = true, check = null)
+        val known = taken.takeIf { it is AzuTakenKeep.Taken.Value || it is AzuTakenKeep.Taken.Null }
+        return Plan(keep = known ?: AzuTakenKeep.Taken.Absent.takeIf { fresh && mayWrite }, scan = true, check = known)
+    }
+
+    /**
+     * 把每一筆照它的 [Plan] 對媒體庫做完（直接寫的救回、記憶卡交換的救回共用）。同一個路徑只做一筆（[onePerPath]）
+     */
+    internal fun settleItems(app: Context, all: List<Item>) {
+        val items = onePerPath(
+            all,
             pathOf = { it.path }, confirmed = { it.confirmed },
         )
         if (items.isEmpty()) return

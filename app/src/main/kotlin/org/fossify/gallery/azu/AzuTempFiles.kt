@@ -155,7 +155,10 @@ object AzuTempFiles {
                         if (edited != null) "\n" + app.getString(R.string.azu_direct_saf_set_aside_edited, edited) else ""
                     AzuNotice.postImportant(text)
                 }
-                if (fixed.isNotEmpty()) org.fossify.commons.helpers.AzuTakenKeep.scanFiles(context, fixed.toList())
+                // azu27 第十輪（Codex 抽查 A4、(b)）：不只重新掃描——換上新內容的補媒體庫的修改時間（原本的 + 1 秒），
+                // 拍攝時間照紀錄裡記的對（新內容的、原檔的各一個）；舊紀錄沒記的照舊只掃描。
+                // 跟直接寫救回之後的收尾走同一段（原本這裡是 AzuTakenKeep.scanFiles(context, fixed.toList())）
+                if (fixed.isNotEmpty()) AzuDirectRecover.settleItems(app, fixed)
             } catch (ignored: Exception) {
             }
             // 看漫畫壓縮檔時解出來的圖：沒解完的殘留、太久沒看的、佔太多的清掉

@@ -1,5 +1,6 @@
 package org.fossify.gallery.azu
 
+import org.fossify.commons.helpers.AzuHash
 import java.io.InputStream
 import java.io.OutputStream
 
@@ -26,6 +27,14 @@ import java.io.OutputStream
  * （[saysMissing]）。上面那一版把所有例外都算「查不出來」，在真的手機上每個不存在的名字都查不出來：暫存檔永遠建不了
  * （這條「先寫好再換上」的路等於停用，每次都退回直接寫），交換的紀錄也永遠收不掉、每存一次多一筆。
  * 現在認得這一種例外＝「沒有這一筆」（資料夾查得到才算不在）；要建的暫存檔名查不出來也不開始、不留紀錄（[replace]）。
+ *
+ * azu27 第十輪（Codex 抽查）：
+ * - A2：查詢回傳的 Cursor 是 null＝提供者沒有回答，不是「沒有這一筆」（[nameFrom]、[NoAnswer]）。原本 null 和「查詢成功、一列都沒有」
+ *   都當成沒有這一筆：子文件那一問沒有回答、資料夾那一問剛好答得出來，就被判成「不在」。
+ * - A4、(b)：交換的紀錄多記一行（[Meta]）：原檔的修改時間、換上之後該有的修改時間、原檔和新內容各自該有的媒體庫拍攝時間，
+ *   新內容確認好、要開始交換之前再補記它的大小和雜湊（[replace] 的 ready）。換到一半被砍掉、下次開 App 救回之後，
+ *   靠它認出現在留著的是哪一份（[leftAfter]），補修改時間、對拍攝時間（AzuSafeWrite.recoverSaf）。
+ *   原本救回之後只重新掃描：新內容的修改時間停在寫暫存檔的那一刻（不是「原本的 + 1 秒」），媒體庫的拍攝時間照掃描的結果。
  */
 object AzuDocSwap {
 
@@ -58,6 +67,53 @@ object AzuDocSwap {
         }
     }
 
+    /**
+     * 交換紀錄多記的一行（azu27 第十輪，Codex 抽查 A4、(b)）。換到一半被砍掉、下次開 App 救回之後，靠它補修改時間、對媒體庫的拍攝時間。
+     * [beforeTime]：原檔寫入前的修改時間（毫秒；原本沒有這個檔是 0）。[newTime]：新內容換上之後該有的修改時間（原本的 + 1 秒；0＝不用改）。
+     * [taken]／[editedTaken]：原檔寫入前、這次寫進去的內容各自該有的媒體庫拍攝時間（[AzuDirectJournal.takenCode] 的寫法；
+     * 沒有值可記是 [AzuDirectJournal.NO_TAKEN]）——另存蓋到別張上時兩個不一樣，救回時照「現在留著的是哪一份」選。
+     * [newSize]／[newSha]：新內容的大小和雜湊，確認好、要開始交換之前才補記（[replace] 的 ready）；還沒記是 -1 和 ""
+     */
+    data class Meta(
+        val beforeTime: Long, val newTime: Long, val taken: String, val editedTaken: String,
+        val newSize: Long = -1L, val newSha: String = "",
+    ) {
+        /** 新內容的大小和雜湊記了沒（交換是記好之後才開始的） */
+        val hasContent: Boolean get() = newSize >= 0L && newSha.length == 64
+
+        fun encode() = listOf(TAG, beforeTime, newTime, taken, editedTaken, newSize, newSha).joinToString("|")
+
+        companion object {
+            private const val TAG = "m1"
+
+            /** 舊版的紀錄沒有這一行、看不懂的：回傳 null（救回時照舊只重新掃描，不補時間、不登記拍攝時間） */
+            fun decode(line: String?): Meta? {
+                val p = line?.split('|') ?: return null
+                if (p.size != 7 || p[0] != TAG) return null
+                // 兩個拍攝時間欄一定有字（沒有值可記的是 [AzuDirectJournal.NO_TAKEN]）；空的就是寫壞了
+                if (p[3].isEmpty()) return null
+                if (p[4].isEmpty()) return null
+                val before = p[1].toLongOrNull() ?: return null
+                val new = p[2].toLongOrNull() ?: return null
+                val size = p[5].toLongOrNull() ?: return null
+                return Meta(before, new, p[3], p[4], size, p[6])
+            }
+        }
+    }
+
+    /** 一筆交換紀錄：資料夾、三個檔名，最後一行是 [Meta]（舊版的紀錄沒有那一行，照樣讀得進來） */
+    data class Record(val parentPath: String, val names: Names, val meta: Meta? = null) {
+        fun encode() = parentPath + "\n" + names.encode() + (meta?.let { "\n" + it.encode() } ?: "")
+
+        companion object {
+            /** 看不懂（檔名不滿三行）回傳 null */
+            fun decode(text: String): Record? {
+                val names = Names.decode(text.substringAfter('\n')) ?: return null
+                return Record(text.substringBefore('\n'), names, Meta.decode(text.split('\n').getOrNull(4)))
+            }
+        }
+    }
+
     fun replace(
         docs: Docs,
         names: Names,
@@ -66,6 +122,11 @@ object AzuDocSwap {
         write: (OutputStream) -> Boolean,
         /** 把這次交換記下來（寫到儲存裝置上才回傳 true）。一開始就叫：記不下來（回傳 false、丟例外）就什麼都不做，目標沒動 */
         record: () -> Boolean = { true },
+        /**
+         * 新內容寫好、確認過了，要開始換上之前叫（azu27 第十輪，Codex 抽查 A4、(b)）：把新內容的大小和雜湊補記進紀錄。
+         * 記不下來（回傳 false、丟例外）就不換：暫存檔收掉、目標沒動，跟一開始記不下來一樣回 NO_DIRECT_ACCESS
+         */
+        ready: () -> Boolean = { true },
         /**
          * 一開始這個位置沒有檔、新內容準備好要換上的時候卻有了（準備期間別人放進來的）：不換掉它，回傳 FAILED 之前叫這個
          * （azu27 第八輪，Codex 第 12 項；原本會把它改成舊檔名、換上新內容之後刪掉）
@@ -96,6 +157,12 @@ object AzuDocSwap {
         if (!written || !safe { prepare(names.tmp) } || !safe { verify(docs, names.tmp) }) {
             safe { docs.delete(names.tmp) }
             return AzuSafeWrite.Result.FAILED
+        }
+        // azu27 第十輪（Codex 抽查 A4、(b)）：到這裡還沒改過任何檔名。新內容的大小和雜湊記好了才往下換
+        if (!safe { ready() }) {
+            // 記不下來：自己剛建的暫存檔收掉，目標沒動；讓呼叫的人走原本的寫法
+            safe { docs.delete(names.tmp) }
+            return AzuSafeWrite.Result.NO_DIRECT_ACCESS
         }
         when (seenOf(docs, names.target)) {
             Seen.UNKNOWN -> {
@@ -172,10 +239,10 @@ object AzuDocSwap {
                     docs.delete(names.old)
                     "換上新內容"
                 } else if (docs.rename(names.old, names.target)) {
-                    "放回原檔"
+                    DID_PUT_BACK
                 } else "看不懂，沒動"
             }
-            !hasTarget && hasOld -> if (docs.rename(names.old, names.target)) "放回原檔" else "看不懂，沒動"
+            !hasTarget && hasOld -> if (docs.rename(names.old, names.target)) DID_PUT_BACK else "看不懂，沒動"
             hasTarget && hasOld -> {
                 // 已經換上了，只剩舊的沒刪
                 docs.delete(names.old)
@@ -198,6 +265,44 @@ object AzuDocSwap {
     /** [recover] 的回傳值：有檔查不出來在不在，這次什麼都沒動（紀錄要留著） */
     const val UNSURE = "查不出檔案在不在，這次沒動"
 
+    /** [recover] 的回傳值：換下來的原檔改回原本的檔名了（內容沒動過） */
+    const val DID_PUT_BACK = "放回原檔"
+
+    /** [recover] 做完之後，目標位置現在留著的是哪一份（[leftAfter]） */
+    enum class Left {
+        /** 那次存檔的新內容（內容跟紀錄裡記的大小、雜湊一模一樣） */
+        NEW,
+
+        /** 原檔（改名放回去的） */
+        ORIGINAL,
+
+        /** 認不出來（舊紀錄沒記、別的內容、目標不在）：媒體庫照舊只重新掃描，不補時間、不登記拍攝時間 */
+        OTHER,
+
+        /** 這次確認不了（目標查不出來在不在、內容讀不到）：紀錄留著，下次開 App 再看 */
+        RETRY,
+    }
+
+    /**
+     * azu27 第十輪（Codex 抽查 A4、(b)）。[did]：[recover] 回傳的（不是 [UNSURE]）；[meta]：紀錄多記的那一行（舊紀錄是 null）；
+     * [target]：目標現在在不在；[content]：目標現在的大小和雜湊（讀不到是 null）——用得到才會問。
+     * - 放回原檔：留著的是原檔。
+     * - 其餘：紀錄裡有新內容的雜湊、目標現在的內容跟它一模一樣，才算新內容在位——剛換上的、已經換上只剩舊檔沒刪的、
+     *   整個換完只差收尾的，三種都一樣。只看內容，不看 [did] 的字樣：後來別人放進同一個位置的檔、沒換成又改回去的原檔，內容對不上就不算。
+     */
+    fun leftAfter(did: String, meta: Meta?, target: () -> Seen, content: () -> AzuHash.Copied?): Left {
+        if (did == DID_PUT_BACK) return Left.ORIGINAL
+        if (meta == null || !meta.hasContent) return Left.OTHER
+        return when (target()) {
+            Seen.NO -> Left.OTHER
+            Seen.UNKNOWN -> Left.RETRY
+            Seen.YES -> {
+                val now = content() ?: return Left.RETRY
+                if (now.size == meta.newSize && now.sha == meta.newSha) Left.NEW else Left.OTHER
+            }
+        }
+    }
+
     /**
      * 這次交換的紀錄可以收掉了嗎（azu27 第九輪，Codex 抽查第 6 項）：暫存檔、換下來的原檔都「確定不在」才可以。
      * 原本是「兩個都查不到」就收：查詢失敗也算查不到，紀錄一收，還停在暫存檔名上的原檔就再也沒有人去放回來
@@ -219,12 +324,13 @@ object AzuDocSwap {
      * - 查到同一個名字：在。
      * - 沒有這一筆（[child] 回傳 null，或丟了 [missing] 認得的例外）：資料夾查得到才是「不在」；資料夾也查不到就是查不出來。
      * - 查到的是別的名字、其他的查詢錯誤（授權沒了、記憶卡卸載了、讀卡出錯）：查不出來。
+     * - 提供者沒有回答（[NoAnswer]；azu27 第十輪，Codex 抽查 A2）：查不出來——就算 [missing] 什麼例外都認也一樣。
      */
     fun seenBy(name: String, child: () -> String?, parentThere: () -> Boolean, missing: (Exception) -> Boolean = { false }): Seen = try {
         val got = try {
             child()
         } catch (e: Exception) {
-            if (!missing(e)) throw e
+            if (e is NoAnswer || !missing(e)) throw e
             null
         }
         when (got) {
@@ -234,6 +340,30 @@ object AzuDocSwap {
         }
     } catch (e: Exception) {
         Seen.UNKNOWN
+    }
+
+    /**
+     * 提供者沒有回答：查詢回傳的 Cursor 是 null（azu27 第十輪，Codex 抽查 A2）。這不是「沒有這一筆」——
+     * 查詢成功、一列都沒有才是。[seenBy] 遇到它一律算查不出來
+     */
+    class NoAnswer : IllegalStateException("提供者沒有回答")
+
+    /**
+     * 「查一個文件的檔名」的查詢結果怎麼讀（不碰 Android，單元測試直接跑；正式的 SafDocs.queryName 用它）。
+     * - [cursor] 是 null＝提供者沒有回答：丟 [NoAnswer]。
+     * - 查詢成功、一列都沒有（[first] 回傳 false）：回傳 null（沒有這一筆）。
+     * - 有一列：回傳那一列的檔名（[name]）；有這一筆但沒有檔名回傳 ""。
+     * 原本 null 和一列都沒有都回傳 null。
+     */
+    fun <C> nameFrom(cursor: C?, first: (C) -> Boolean, name: (C) -> String?): String? {
+        if (cursor == null) throw NoAnswer()
+        return if (first(cursor)) name(cursor) ?: "" else null
+    }
+
+    /** 「這個資料夾自己查得到嗎」的查詢結果：[cursor] 是 null 丟 [NoAnswer]；有一列才算查得到 */
+    fun <C> rowFrom(cursor: C?, first: (C) -> Boolean): Boolean {
+        if (cursor == null) throw NoAnswer()
+        return first(cursor)
     }
 
     /**

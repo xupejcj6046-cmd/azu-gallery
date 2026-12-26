@@ -60,9 +60,31 @@ class AzuSafRecordTest {
         fun code(rel: String) = File(root, "kotlin/org/fossify/gallery/$rel").readText().replace("\r\n", "\n")
         val safe = code("azu/AzuSafeWrite.kt")
         val replace = safe.substringAfter("fun replaceViaSaf(").substringBefore("internal fun writeSafRecord(")
-        assertTrue(replace.contains("record = { journal != null && writeSafRecord(journal, parentPath + \"\\n\" + names.encode()) },"))
+        // azu27 第十輪（Codex 抽查 A4、(b)）：紀錄多記一行（修改時間、拍攝時間、新內容的雜湊），下面三個斷言跟著換成更嚴的——
+        // 1. 開始前寫的那一筆：原本釘「資料夾＋三個檔名」的字串，現在釘它寫的是 Record，
+        //    而且直接跑 Record.encode() 確認前四行跟原本的寫法一個字都不差（舊版讀得懂、沒多記那一行時整份一模一樣）。
+        // 2. 原本「紀錄只在這一處寫」（1 處）：現在是剛好兩處——開始前一次、新內容確認好要換上之前補記雜湊一次，
+        //    兩處都要看寫入的結果（寫不進去就不往下做），而且沒有第三種寫法。
+        assertTrue(replace.contains("record = { journal != null && writeSafRecord(journal, AzuDocSwap.Record(parentPath, names, meta).encode()) },"))
+        val sample = AzuDocSwap.Names("a.jpg", ".a.1.azusave.tmp", ".a.1.azuold.tmp")
+        val oldFormat = "/storage/1234-5678/DCIM" + "\n" + sample.encode()
+        assertEquals("沒多記那一行：跟原本的寫法一模一樣", oldFormat, AzuDocSwap.Record("/storage/1234-5678/DCIM", sample).encode())
+        val withMeta = AzuDocSwap.Record("/storage/1234-5678/DCIM", sample, AzuDocSwap.Meta(1L, 2L, "null", "v:3")).encode()
+        assertEquals("多記的那一行加在最後面，前四行不變", oldFormat, withMeta.split('\n').take(4).joinToString("\n"))
+        assertEquals(5, withMeta.split('\n').size)
         assertFalse("不能再有不看結果的寫法", replace.contains("journal?.writeText("))
-        assertEquals("紀錄只在這一處寫", 1, Regex("""writeSafRecord\(""").findAll(replace).count())
+        assertEquals("紀錄只在這兩處寫：開始前一次、換上前補記一次", 2, Regex("""writeSafRecord\(""").findAll(replace).count())
+        assertEquals("兩處寫的都是 Record，沒有別的寫法", 2, Regex("""writeSafRecord\(journal, AzuDocSwap\.Record\(parentPath, names, meta""").findAll(replace).count())
+        assertTrue(
+            "換上前補記的那一次也要看結果",
+            replace.contains(
+                "                ready = {\n" +
+                    "                    val now = hashOfDoc(docs, names.tmp)\n" +
+                    "                    now != null && journal != null &&\n" +
+                    "                        writeSafRecord(journal, AzuDocSwap.Record(parentPath, names, meta.copy(newSize = now.size, newSha = now.sha)).encode())\n" +
+                    "                },\n",
+            ),
+        )
         val recover = safe.substringAfter("fun recoverSaf(").substringBefore("/** 解得出寬高（從串流讀） */")
         // 寫到一半的紀錄（.part）不是紀錄：不照它動檔案
         val part = recover.indexOf("if (entry.name.endsWith(PART_SUFFIX)) {")
@@ -70,7 +92,12 @@ class AzuSafRecordTest {
         assertTrue(part in 0 until read)
         // 原本的位置有了別的檔：改了名字的那兩份要重新掃描、要告訴使用者
         assertTrue(recover.contains("val did = AzuDocSwap.recover(docs, names) { original, edited ->"))
-        assertTrue(recover.contains("out.add(\"\$parentPath/\$original\")"))
+        // azu27 第十輪：救回回傳的不再只是路徑，每個路徑連「媒體庫怎麼收尾」一起回傳，這一行跟著換成更嚴的——
+        // 原檔、那次編輯的結果兩個改了名字的都要在清單裡（原本只釘原檔那一個），而且只重新掃描、不帶任何時間和拍攝時間
+        // （AzuSafRound10Test 的 placeTakenByAnotherFile… 拿真的資料夾整段跑過：三個路徑都在、都沒有強制寫任何值）
+        assertTrue(recover.contains("out.add(item(\"\$parentPath/\$original\"))"))
+        assertTrue(recover.contains("if (edited != null) out.add(item(\"\$parentPath/\$edited\"))"))
+        assertTrue(recover.contains("fun item(path: String, time: Long = 0L, code: String? = null, fresh: Boolean = false) = AzuDirectRecover.Item("))
         assertTrue(recover.contains("setAside(parentPath, names.target, original, edited)"))
         val temp = code("azu/AzuTempFiles.kt")
         val told = temp.substringAfter("AzuSafeWrite.recoverSaf(context.applicationContext) { dir, target, original, edited ->").substringBefore("if (fixed.isNotEmpty())")
