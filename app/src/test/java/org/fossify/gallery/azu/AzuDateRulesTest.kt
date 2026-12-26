@@ -70,8 +70,12 @@ class AzuDateRulesTest {
         // 備份時原本是 NULL：維持 NULL
         val q = "/sdcard/DCIM/Q.jpg"
         val nullOp = AzuOriginals.keepForRevert(q, AzuOriginals.Dates(Taken.Null, null, appKnown = true), sdk = 28) { Taken.Value(b2025) }!!
-        assertTrue(AzuTakenKeep.commit(q, nullOp, id = null, now = t))
-        assertEquals(true to Taken.Null, AzuTakenKeep.peekForTest(q, t + 1, null))
+        // azu27 第十輪：這裡原本沿用上面那個 t——那是登記 q「之前」讀的時鐘，登記用的卻是真的時鐘。兩行之間只要隔超過 1 毫秒，
+        // 查看的時間（t + 1）就比登記的時間早，這一筆會被當成還沒到而查不到（第十輪整套測試偶發失敗過一次：
+        // expected:<(true, NULL)> but was:<(false, null)>）。改成登記之後再讀一次時鐘，跟上面那一段的寫法一樣；斷言沒有變
+        val t2 = System.currentTimeMillis()
+        assertTrue(AzuTakenKeep.commit(q, nullOp, id = null, now = t2))
+        assertEquals(true to Taken.Null, AzuTakenKeep.peekForTest(q, t2 + 1, null))
     }
 
     @Test
