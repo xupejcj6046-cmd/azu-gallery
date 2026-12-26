@@ -16,12 +16,39 @@ import java.util.Collections
  *   （回收桶：處理中紀錄確實寫上這個編號的才送，寫不進去的那張不送、算跳過）。出錯就一張都不送。
  * - [afterRequest]：那個系統請求有結果了。over = 這個請求確定結束了（系統回了允許或取消、或根本沒送出去）；
  *   false = 送出去了但結果收不到，系統畫面可能還開著（之後晚到的結果照編號通知，見 [AzuSystemAsk.onLate]）。
+ *
+ * azu27 第七輪（原則 3；Codex 第 3、4 項，Claude 建議 4）：
+ * - [glance]：整批都核對完、送系統確認之前的最後一眼（很快的檢查：大小、修改時間）。一批很多大檔的時候，
+ *   第一張核對完（整份算雜湊）到真的送出可能隔了好幾分鐘；送出前每一張再看一眼，變了的不送。
+ * - 核對通過就馬上刪（[deleteIfPasses]）：核對和刪除中間不會被「這次刪除作廢」（[close]）插進來。
+ * - [close]：這次刪除作廢。等授權等太久、呼叫端已經不等了的時候叫：之後不管哪一條路回來（授權框很久以後才按），
+ *   都不會再刪——工作已經回報完，原檔不能事後才被刪掉。已經送給系統的確認框 App 收不回來（那是 [unknown]）。
+ * - [directTried]：呼叫端剛剛已經核對過、試過直接刪，刪不掉（或那個位置本來就不能直接刪）。deleteFileBg 不用再整份核對一次、
+ *   再試一次，直接走要授權的那幾條路（每一條真的刪之前都會核對）。
  */
 class AzuDeleteWatch(
     private val check: ((String) -> Boolean)? = null,
     private val beforeRequest: ((requestId: Int, paths: List<String>) -> Collection<String>)? = null,
     private val afterRequest: ((requestId: Int, over: Boolean) -> Unit)? = null,
+    private val glance: ((String) -> Boolean)? = null,
+    val directTried: Boolean = false,
 ) {
+    private val gate = java.util.concurrent.locks.ReentrantLock()
+    private val quiet = gate.newCondition()
+    private var closed = false
+    private var deleting = 0
+
+    /** 這次刪除是不是已經作廢了（見 [close]） */
+    val isClosed: Boolean
+        get() {
+            gate.lock()
+            try {
+                return closed
+            } finally {
+                gate.unlock()
+            }
+        }
+
     val unknown: MutableSet<String> = Collections.synchronizedSet(LinkedHashSet())
     val skipped: MutableSet<String> = Collections.synchronizedSet(LinkedHashSet())
 
@@ -37,15 +64,77 @@ class AzuDeleteWatch(
      */
     val deleted: MutableSet<String> = Collections.synchronizedSet(LinkedHashSet())
 
-    /** 這一張現在可以刪嗎（核對出錯也算不行）；不行就記進 [skipped] */
+    /** 這一張現在可以刪嗎（核對出錯、這次刪除已經作廢也算不行）；不行就記進 [skipped] */
     fun passes(path: String): Boolean {
-        val ok = try {
+        val ok = !isClosed && try {
             check?.invoke(path) ?: true
         } catch (e: Exception) {
             false
         }
         if (!ok) skipped.add(path)
         return ok
+    }
+
+    /** 送出前的最後一眼（見類別說明的 [glance]）；不行就記進 [skipped]。沒給 [glance] 的呼叫端照舊（只看 [passes]） */
+    fun glances(path: String): Boolean {
+        val ok = !isClosed && try {
+            glance?.invoke(path) ?: true
+        } catch (e: Exception) {
+            false
+        }
+        if (!ok) skipped.add(path)
+        return ok
+    }
+
+    /**
+     * 核對通過就馬上刪。[delete] 要是「馬上做完」的刪除（File.delete、系統文件介面的刪除），不能在裡面等使用者按東西。
+     * 回傳 [refused] = 沒刪（核對不過，或這次刪除已經作廢）；否則是 [delete] 的結果。
+     * 核對的期間被作廢的（核對大檔要算很久）也不刪：算完再看一次。
+     */
+    fun <T> deleteIfPasses(path: String, refused: T, delete: () -> T): T {
+        gate.lock()
+        try {
+            if (closed) {
+                skipped.add(path)
+                return refused
+            }
+            deleting++
+        } finally {
+            gate.unlock()
+        }
+        try {
+            if (!passes(path)) return refused
+            if (isClosed) {
+                skipped.add(path)
+                return refused
+            }
+            return delete()
+        } finally {
+            gate.lock()
+            try {
+                deleting--
+                quiet.signalAll()
+            } finally {
+                gate.unlock()
+            }
+        }
+    }
+
+    /**
+     * 這次刪除作廢：之後 [passes]、[glances]、[deleteIfPasses] 一律不過。
+     * 正好核對過、刪除動作已經開始的那一下，等它做完才回來（最多等 [waitMs]），呼叫端接著看原檔還在不在才是真的結果。
+     * 回傳 false = 等不到（那一下刪除卡住了，或還在算雜湊——算完也不會刪）。
+     */
+    fun close(waitMs: Long): Boolean {
+        gate.lock()
+        try {
+            closed = true
+            var left = java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(maxOf(0L, waitMs))
+            while (deleting > 0 && left > 0L) left = quiet.awaitNanos(left)
+            return deleting == 0
+        } finally {
+            gate.unlock()
+        }
     }
 
     /** 編號 [requestId] 的系統請求準備送這幾張：回傳真的可以送的；不能送的記進 [skipped] */
@@ -79,5 +168,50 @@ class AzuDeleteWatch(
 
     fun markDeleted(path: String) {
         deleted.add(path)
+    }
+
+    companion object {
+        /**
+         * 授權回來之後（可能過了很久）、或任何「現在就要刪」的地方：有 [watch] 就核對通過才刪（[deleteIfPasses]），沒有就直接刪。
+         * 回傳有沒有刪掉。
+         */
+        fun guarded(watch: AzuDeleteWatch?, path: String, delete: () -> Boolean): Boolean =
+            if (watch == null) delete() else watch.deleteIfPasses(path, false, delete)
+    }
+}
+
+/**
+ * azu27 第七輪（原則 3；Codex 第 4 項，Claude 建議 4）：送系統刪除確認之前，決定真的要送哪幾張。
+ * 輪到這個要求時在背景做；讓位（畫面不在前面）之後回來會整個重做，不拿上一次的結果送。
+ *
+ * 1. [ids]：媒體庫裡的編號——只接受路徑完全一樣、而且只有一筆的（見 queryExactMediaStoreIds）。查不到的不核對也不送。
+ * 2. [verify]：每一張重新核對（原檔、另一份的內容雜湊都等於抄的時候記下的）。
+ * 3. [glance]：全部核對完、送出前每一張再很快看一眼（大小、修改時間）。
+ * 回傳要送的（項目 → 媒體庫編號），順序照 [items]。任何一步出錯的那一張不送（原檔留著）。
+ */
+object AzuDeletePlan {
+    fun <T> plan(
+        items: List<T>,
+        pathOf: (T) -> String,
+        ids: (List<String>) -> Map<String, Long>,
+        verify: (T) -> Boolean,
+        glance: (T) -> Boolean,
+    ): List<Pair<T, Long>> {
+        if (items.isEmpty()) return emptyList()
+        val found = try {
+            ids(items.map(pathOf))
+        } catch (e: Exception) {
+            emptyMap()
+        }
+        fun safely(check: () -> Boolean): Boolean = try {
+            check()
+        } catch (e: Exception) {
+            false
+        }
+        val verified = items.filter { item -> found[pathOf(item)] != null && safely { verify(item) } }
+        return verified.mapNotNull { item ->
+            val id = found[pathOf(item)]
+            if (id != null && safely { glance(item) }) item to id else null
+        }
     }
 }

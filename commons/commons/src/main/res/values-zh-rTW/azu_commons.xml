@@ -36,6 +36,7 @@
     <string name="azu_copy_some_failed">有 %1$d 個沒有複製成功，原檔都沒動（%2$s）</string>
     <string name="azu_move_some_failed">有 %1$d 個沒有搬移成功，原檔都沒動（%2$s）</string>
     <string name="azu_copy_partial_left">目的資料夾留下 %1$d 個沒複製完整、刪不掉的檔案（%2$s），可以自己刪掉</string>
+    <string name="azu_copy_target_unsure">目的資料夾有 %1$d 個檔案（%2$s）跟這次複製進去的內容對不上，所以沒有刪。可能是別的程式放的，請自己打開看一下</string>
     <string name="azu_copy_cant_read_source">讀不到原檔</string>
     <string name="azu_copy_cant_create_target">目的資料夾建不了檔案</string>
     <string name="azu_copy_read_stopped">讀原檔讀到一半中斷</string>

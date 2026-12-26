@@ -446,6 +446,13 @@ fun BaseSimpleActivity.azuTrashPaths(paths: List<String>, onDone: (gone: List<St
                 sending.filter { readyBySource[it]?.op in recorded }
             },
             afterRequest = { requestId, over -> if (over) overIds.add(requestId) },
+            // azu27 第七輪（原則 3；Codex 第 4 項）：整批核對完、送系統確認之前的最後一眼（不讀內容）：
+            // 原檔還是抄的那一份（大小、修改時間）、回收桶那份還在、一樣大、還歸這一次管
+            glance = glance@{ path ->
+                val c = readyBySource[path] ?: return@glance false
+                org.fossify.gallery.azu.AzuTrashBatch.readyToDelete(c, sourceStat(c.source), trashStat(c.trash)) &&
+                    org.fossify.gallery.azu.AzuTrashLock.owns(c.op, c.trash)
+            },
         )
         // 刪除的回呼只結算一次（萬一被叫兩次，第二次不重算、不重複提示）
         val once = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -726,6 +733,8 @@ fun BaseSimpleActivity.azuRestoreRecycleBinPaths(paths: ArrayList<String>, callb
         var busy = 0
         var needPermission = 0
         var trashLeft = 0
+        // azu27 第七輪（Codex 第 5 項同一類）：沒放好、要清掉的那一份證明不了還是這次寫的（可能被別的程式換過）：不刪，最後告訴使用者
+        val unsure = ArrayList<String>()
         for ((index, source) in paths.withIndex()) {
             var destination = source.removePrefix(recycleBinPath)
 
@@ -769,36 +778,32 @@ fun BaseSimpleActivity.azuRestoreRecycleBinPaths(paths: ArrayList<String>, callb
                     destination = newFile.path
                 }
 
-                var inputStream: InputStream? = null
-                var out: OutputStream? = null
-                var created = false
+                // azu27 第七輪（原則 3；Codex 第 5 項同一類）：放回去跟搬移用同一套（AzuTransfer）——
+                // 只建新的（排他建立：原本先看「不存在」再開輸出，兩步中間冒出來的同名檔會被清空）、邊抄邊算雜湊、
+                // 關好之後整份讀回來比；沒放好要清掉的時候，只清證明得了「現在還是這次寫的那一份」的
+                val trace = org.fossify.commons.helpers.AzuTransfer.Trace()
                 try {
-                    out = azuNewFileOutputStreamSync(destination, source.getMimeType())
-                    created = out != null
-                    inputStream = getFileInputStreamSync(source)
-
-                    var copiedSize = 0L
-                    val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-                    var bytes = inputStream!!.read(buffer)
-                    while (bytes >= 0) {
-                        out!!.write(buffer, 0, bytes)
-                        copiedSize += bytes
-                        bytes = inputStream.read(buffer)
+                    val copiedSize = File(source).length()
+                    // azu27 第五輪（Codex 第 6 項）：重新打開放回去的那份，整份讀回來比對（原本只看讀了多少，
+                    // 記憶卡、文件提供者寫入不完整或回報成功但檔案不在都抓不到）。不一樣就當沒放回去：回收桶那份和紀錄不動
+                    val azuComplete = try {
+                        org.fossify.commons.helpers.AzuTransfer.copy(
+                            expected = copiedSize,
+                            source = { getFileInputStreamSync(source) },
+                            create = { azuCreateNewFileOutputStreamSync(destination, source.getMimeType()) },
+                            readBack = { getFileInputStreamSync(destination) },
+                            trace = trace,
+                        ) {}
+                        true
+                    } catch (e: org.fossify.commons.helpers.AzuTransfer.Broken) {
+                        false
+                    } catch (e: org.fossify.commons.helpers.AzuTransfer.TargetExists) {
+                        // 剛剛才看過沒有、現在冒出同名的檔：不動它，這一張算還沒放回去（再按一次還原會另取名字）
+                        false
                     }
-
-                    out?.flush()
-
-                    // Azu 相簿：先關檔再把日期改回原本的（不然關檔時日期又會變成「現在」，還原後的照片會排到最新）
-                    inputStream.close()
-                    out?.close()
-                    out = null
-                    // azu27 第五輪（Codex 第 6 項）：重新打開放回去的那份，跟回收桶那份逐位元組比對（原本只看讀了多少，
-                    // 記憶卡、文件提供者寫入不完整或回報成功但檔案不在都抓不到）。不一樣就當沒放回去：半份刪掉、回收桶那份和紀錄不動
-                    val azuComplete = File(source).length() == copiedSize &&
-                        org.fossify.gallery.azu.AzuSameBytes.same({ getFileInputStreamSync(destination) }, { File(source).inputStream() })
                     if (!azuComplete) {
                         // 沒放完整的半份不能留在原資料夾（看起來像一張壞掉的照片）；回收桶那份不動
-                        azuDeletePartialRestore(destination)
+                        if (azuDeletePartialRestore(source, destination, trace)) unsure.add(destination.getFilenameFromPath())
                         failed++
                         return@withLock null
                     }
@@ -830,14 +835,9 @@ fun BaseSimpleActivity.azuRestoreRecycleBinPaths(paths: ArrayList<String>, callb
                     }
                     null
                 } catch (e: Exception) {
-                    try { out?.close() } catch (_: Exception) {}
-                    out = null
-                    if (created && destination !in newPaths) azuDeletePartialRestore(destination)
+                    if (destination !in newPaths && azuDeletePartialRestore(source, destination, trace)) unsure.add(destination.getFilenameFromPath())
                     failed++
                     e
-                } finally {
-                    inputStream?.close()
-                    out?.close()
                 }
             }
             if (error != null) showErrorToast(error)
@@ -851,6 +851,7 @@ fun BaseSimpleActivity.azuRestoreRecycleBinPaths(paths: ArrayList<String>, callb
             toast(if (paused) getString(R.string.azu_bin_paused_broken) else getString(R.string.azu_bin_item_busy, busy), android.widget.Toast.LENGTH_LONG)
         }
         if (trashLeft > 0) toast(getString(R.string.azu_restore_trash_left, trashLeft), android.widget.Toast.LENGTH_LONG)
+        if (unsure.isNotEmpty()) toast(getString(org.fossify.commons.R.string.azu_copy_target_unsure, unsure.size, unsure.first()), android.widget.Toast.LENGTH_LONG)
         runOnUiThread {
             callback(failedCount)
         }
@@ -876,13 +877,33 @@ fun BaseSimpleActivity.azuRestoreRecycleBinPaths(paths: ArrayList<String>, callb
     }
 }
 
-/** 還原沒放完整的半份（我們自己剛建的新檔）刪掉；記憶卡這類不能直接刪的走系統文件介面 */
-private fun BaseSimpleActivity.azuDeletePartialRestore(path: String) {
-    try {
-        val f = File(path)
-        if (f.exists() && !f.delete() && f.exists()) tryFastDocumentDelete(path, false)
-    } catch (ignored: Exception) {
-    }
+/**
+ * 還原沒放好的那一份（這次剛建的新檔）清掉；記憶卡這類不能直接刪的走系統文件介面。
+ * azu27 第七輪（原則 3；Codex 第 5 項同一類）：只清證明得了「現在還是這次寫的那一份」的
+ * （[org.fossify.commons.helpers.AzuTransfer.partialIsOurs]：大小、雜湊等於這次寫進去的，或是回收桶那份的前面那一段）。
+ * 原本只憑「這次開過那個路徑的輸出」就刪：中間被別的程式換成另一張照片的話，會把那張照片刪掉。
+ * 回傳 true = 留下了一份證明不了的（沒有動它），要告訴使用者。
+ */
+private fun BaseSimpleActivity.azuDeletePartialRestore(source: String, path: String, trace: org.fossify.commons.helpers.AzuTransfer.Trace): Boolean {
+    if (!trace.created) return false
+    val result = org.fossify.commons.helpers.AzuTransfer.cleanup(
+        trace,
+        exists = { getDoesFilePathExist(path) },
+        stat = {
+            var size = -1L
+            val now = org.fossify.commons.helpers.AzuHash.sha256({ getFileInputStreamSync(path) }) { size = it }
+            if (now == null) null else size to now
+        },
+        isSourcePrefix = { n ->
+            org.fossify.commons.helpers.AzuTransfer.samePrefix({ File(source).inputStream() }, { getFileInputStreamSync(path) }, n)
+        },
+        delete = {
+            val f = File(path)
+            if (f.exists() && !f.delete() && f.exists()) tryFastDocumentDelete(path, false)
+            !getDoesFilePathExist(path)
+        },
+    )
+    return result == org.fossify.commons.helpers.AzuTransfer.Cleanup.NOT_OURS
 }
 
 /**

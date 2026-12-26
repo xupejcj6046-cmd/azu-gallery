@@ -2,6 +2,7 @@ package org.fossify.commons.asynctasks
 
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.content.ContentUris
 import android.content.ContentValues
 import android.os.AsyncTask
 import android.os.Handler
@@ -20,11 +21,13 @@ import org.fossify.commons.interfaces.CopyMoveListener
 import org.fossify.commons.models.FileDirItem
 import java.io.File
 import java.io.IOException
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 import android.util.Log
 import android.widget.Toast
+import org.fossify.commons.helpers.AzuDeletePlan
+import org.fossify.commons.helpers.AzuDeleteWatch
+import org.fossify.commons.helpers.AzuHash
 import org.fossify.commons.helpers.AzuSourceDelete
+import org.fossify.commons.helpers.AzuSystemAsk
 import org.fossify.commons.helpers.AzuTakenKeep
 import org.fossify.commons.helpers.AzuTransfer
 import org.fossify.commons.helpers.ensureBackgroundThread
@@ -49,6 +52,8 @@ class CopyMoveTask(
     private var mFileDirItemsToDelete = ArrayList<kotlin.Pair<FileDirItem, AzuSourceDelete.Copied>>()
     // azu27 第六輪（Codex 第 18 項）：這次建了目的檔、沒抄完又刪不掉的（留在目的資料夾的半份），最後告訴使用者
     private val mPartialLeft = ArrayList<String>()
+    // azu27 第七輪（Codex 第 5 項）：這次建了目的檔、沒抄好，但證明不了那個檔現在還是這次寫的那一份（可能被別的程式換過）：不刪，最後告訴使用者
+    private val mTargetUnsure = ArrayList<String>()
     // azu27 第五輪（Claude 第 11 項）：沒做成的張數和第一個原因，最後合成一句提示（原本一張跳一個寫死的中文提示）
     private var mUnknownTaken = 0
     private var mFailedCount = 0
@@ -164,6 +169,7 @@ class CopyMoveTask(
         val failedCount = mFailedCount
         val firstFailure = mFirstFailure.orEmpty()
         val partialLeft = mPartialLeft.toList()
+        val targetUnsure = mTargetUnsure.toList()
         ensureBackgroundThread {
             val kept = keptSourcesOf(copyOnly, results) { activity.getDoesFilePathExist(it) }
             activity.runOnUiThread {
@@ -175,6 +181,9 @@ class CopyMoveTask(
                 }
                 if (partialLeft.isNotEmpty()) {
                     activity.toast(activity.getString(R.string.azu_copy_partial_left, partialLeft.size, partialLeft.first()), Toast.LENGTH_LONG)
+                }
+                if (targetUnsure.isNotEmpty()) {
+                    activity.toast(activity.getString(R.string.azu_copy_target_unsure, targetUnsure.size, targetUnsure.first()), Toast.LENGTH_LONG)
                 }
                 // azu27 第五輪（Codex 第 19 項）：畫面關掉了也交回去（收藏、標籤、日期要跟過去；畫面的重新整理由呼叫的地方看畫面還在不在）
                 if (success || results.isNotEmpty()) {
@@ -317,9 +326,12 @@ class CopyMoveTask(
         }
 
         mCurrFilename = source.name
-        var created = false
+        // azu27 第七輪（Codex 第 5 項）：這次到底寫了什麼進目的檔（出錯要清掉之前，拿它證明那個檔還是這次寫的那一份）
+        val trace = AzuTransfer.Trace()
         var copied = false
         var before = 0L
+        // 抄過去的內容的雜湊（邊抄邊算；搬移時目的檔讀回來比對過）：刪來源前都拿它比（原則 3、7）
+        var sha = ""
         try {
             if (!mDocuments.containsKey(directory) && activity.needsStupidWritePermissions(destination.path)) {
                 mDocuments[directory] = activity.getDocumentFile(directory)
@@ -336,14 +348,20 @@ class CopyMoveTask(
                 mCurrentProgress += source.size
                 return
             }
-            AzuTransfer.copy(
+            sha = AzuTransfer.copy(
                 expected = source.size,
                 source = { activity.getFileInputStreamSync(source.path) },
+                // azu27 第七輪（Codex 第 5 項）：只建新的（排他建立），絕不打開已經在那裡的檔。
+                // 原本先看「不存在」再開輸出，兩步中間冒出來的同名檔會被清空
                 create = {
-                    if (activity.getDoesFilePathExist(destination.path)) throw Failure(R.string.azu_copy_target_exists)
-                    activity.azuNewFileOutputStreamSync(destination.path, source.path.getMimeType(), mDocuments[directory])?.also { created = true }
+                    try {
+                        activity.azuCreateNewFileOutputStreamSync(destination.path, source.path.getMimeType(), mDocuments[directory])
+                    } catch (e: AzuTransfer.TargetExists) {
+                        throw Failure(R.string.azu_copy_target_exists)
+                    }
                 },
                 readBack = if (copyOnly) null else ({ activity.getFileInputStreamSync(destination.path) }),
+                trace = trace,
                 progress = { mCurrentProgress += it },
             )
             if (!activity.getDoesFilePathExist(destination.path)) throw Failure(R.string.azu_copy_target_missing)
@@ -383,15 +401,23 @@ class CopyMoveTask(
                 mResults.add(source.path to destination.path)
                 failed(reason, e)
             } else {
-                // 沒抄完、或原檔途中被改過（目的檔可能是新舊混在一起的一份）：這次建的目的檔刪掉，刪不掉的告訴使用者；原檔不動
-                if (created && !azuRemovePartial(destination.path)) mPartialLeft.add(destination.name)
+                // 沒抄完、或原檔途中被改過（目的檔可能是新舊混在一起的一份）：這次建的目的檔清掉，刪不掉的告訴使用者；原檔不動。
+                // azu27 第七輪（Codex 第 5 項）：只清證明得了「現在還是這次寫的那一份」的；證明不了（可能被別的程式換成別張照片）就不碰，告訴使用者
+                if (trace.created) {
+                    when (azuRemovePartial(source.path, destination.path, trace)) {
+                        AzuTransfer.Cleanup.CANT_DELETE -> mPartialLeft.add(destination.name)
+                        AzuTransfer.Cleanup.NOT_OURS -> mTargetUnsure.add(destination.name)
+                        else -> Unit
+                    }
+                }
                 failed(reason, e)
             }
             return
         }
         if (!copyOnly) {
             try {
-                deleteSourceFile(source, AzuSourceDelete.Copied(source.path, destination.path, source.size, before))
+                val copiedInfo = AzuSourceDelete.Copied(source.path, destination.path, source.size, before, sha, File(destination.path).lastModified())
+                deleteSourceFile(source, copiedInfo)
             } catch (e: Exception) {
                 // 刪不掉的原檔留著，結算時當複製處理
                 Log.w(TAG, "source not deleted", e)
@@ -399,16 +425,14 @@ class CopyMoveTask(
         }
     }
 
-    /** 這次建的、沒抄完的目的檔刪掉（掃描過的話媒體庫那筆也清掉）；回傳是不是已經不在了 */
-    private fun azuRemovePartial(path: String): Boolean = try {
-        val f = File(path)
-        if (f.exists() && !f.delete()) activity.tryFastDocumentDelete(path, false)
-        val gone = !activity.getDoesFilePathExist(path)
-        if (gone) activity.deleteFromMediaStore(path)
-        gone
-    } catch (e: Exception) {
-        false
-    }
+    /**
+     * 這次建的、沒抄好的目的檔清掉（掃描過的話媒體庫那筆也清掉）。
+     * azu27 第七輪（原則 3；Codex 第 5 項）：只清「證明得了現在還是這次寫的那一份」的（[AzuTransfer.partialIsOurs]：
+     * 大小、雜湊等於這次寫進去的，或是來源的前面那一段）。原本只憑「這次開過那個路徑的輸出」就刪：
+     * 中間被別的程式換成另一張照片的話，會把那張照片刪掉。
+     */
+    private fun azuRemovePartial(source: String, path: String, trace: AzuTransfer.Trace): AzuTransfer.Cleanup =
+        activity.azuRemoveOwnPartial(source, path, trace)
 
     /** 複製出錯的原因換成字串資源（azu27 第六輪 Codex 第 21 項） */
     private fun problemText(p: AzuTransfer.Problem): Int = when (p) {
@@ -425,12 +449,22 @@ class CopyMoveTask(
     private fun azuSameNow(a: String, b: String): Boolean =
         AzuTransfer.sameContent({ activity.getFileInputStreamSync(a) }, { activity.getFileInputStreamSync(b) })
 
-    /** 刪原檔前的最後一刻：原檔沒被換掉、目的檔還在、兩邊內容一樣（見 [AzuSourceDelete.stillSame]） */
+    /**
+     * 刪原檔前的最後一刻：原檔沒被換掉、目的檔還在、兩邊現在的內容雜湊都等於抄的時候記下的（見 [AzuSourceDelete.stillSame]）。
+     * azu27 第七輪（原則 3、7）：改比雜湊（原本兩邊整份讀出來互相比）
+     */
     private fun stillSame(c: AzuSourceDelete.Copied): Boolean = AzuSourceDelete.stillSame(
         c,
         sourceStat = { p -> File(p).let { it.length() to it.lastModified() } },
         exists = { activity.getDoesFilePathExist(it) },
-        sameBytes = { a, b -> AzuTransfer.sameContent({ activity.getFileInputStreamSync(a) }, { activity.getFileInputStreamSync(b) }) },
+        shaOf = { p -> AzuHash.sha256({ activity.getFileInputStreamSync(p) }) },
+    )
+
+    /** 送系統確認之前的最後一眼：兩邊的大小、修改時間都還是抄的時候的樣子（見 [AzuSourceDelete.looksSame]） */
+    private fun looksSame(c: AzuSourceDelete.Copied): Boolean = AzuSourceDelete.looksSame(
+        c,
+        stat = { p -> File(p).let { f -> if (f.exists()) f.length() to f.lastModified() else null } },
+        exists = { activity.getDoesFilePathExist(it) },
     )
 
     /** 這一張沒做成（原檔沒動）：記下來，最後合成一句提示 */
@@ -460,12 +494,10 @@ class CopyMoveTask(
      */
     private fun deleteSourceFile(source: FileDirItem, copied: AzuSourceDelete.Copied) {
         val path = source.path
-        // azu27 第六輪（原則 3；Codex 第 5 項）：刪之前的最後一刻再核對一次（原檔沒被換掉、目的檔還在、內容逐位元組一樣），
+        // azu27 第六輪（原則 3；Codex 第 5 項）：刪之前的最後一刻再核對一次（原檔沒被換掉、目的檔還在、內容一樣），
         // 不符就不刪（兩份都留，結算時當複製）。要問系統的那些在送出確認框之前還會再核對一次（見 deleteProtectedFiles）
-        if (!stillSame(copied)) {
-            Log.w(TAG, "source or copy changed before delete, keeping both")
-            return
-        }
+        // azu27 第七輪（原則 3、7）：核對交給 AzuSourceDelete.first（verify），放在第一個真的會刪的動作前面；
+        // 要等授權的（WAIT）帶著核對交出去，授權回來之後、真的刪之前才核對
         val rPlus = isRPlus()
         val plain = !activity.isPathOnOTG(path) && !activity.isRestrictedSAFOnlyRoot(path)
         val folderAccess = rPlus && plain && activity.isAccessibleWithSAFSdk30(path) && activity.hasProperStoredFirstParentUri(path)
@@ -485,15 +517,22 @@ class CopyMoveTask(
                 deleted
             },
             exists = { activity.getDoesFilePathExist(it) },
+            verify = { stillSame(copied) },
         )
         when (way) {
             AzuSourceDelete.Way.DELETED -> activity.deleteFromMediaStore(path)
+            AzuSourceDelete.Way.KEEP -> Log.w(TAG, "source or copy changed before delete, keeping both")
             // 等全部抄完一次問系統（一個確認框），按了才結算（見 deleteProtectedFiles）
             AzuSourceDelete.Way.ASK_SYSTEM -> mFileDirItemsToDelete.add(source to copied)
             AzuSourceDelete.Way.WAIT -> {
-                val done = CountDownLatch(1)
-                activity.deleteFileBg(source, isDeletingMultipleFiles = false) { done.countDown() }
-                if (!done.await(DELETE_WAIT_SECONDS, TimeUnit.SECONDS)) Log.w(TAG, "source delete did not report back in time")
+                // azu27 第七輪（原則 3；Codex 第 3 項）：帶著核對一起交出去——授權框回來之後（可能過了很久）、真的刪之前會再核對一次
+                // （原本沒帶：等授權的期間原檔被改過、目的檔被刪掉，回來照刪）。等太久就把這次刪除作廢：
+                // 之後才按下去的授權不會再刪（原本只是不等了，授權和刪除照樣繼續，工作都回報完了原檔才被刪掉）
+                val watch = AzuDeleteWatch(check = { stillSame(copied) }, directTried = true)
+                val reported = AzuSourceDelete.waitFor(watch, DELETE_WAIT_SECONDS * 1000L, DELETE_CLOSE_WAIT_MS) { done ->
+                    activity.deleteFileBg(source, isDeletingMultipleFiles = false, watch = watch) { done() }
+                }
+                if (!reported) Log.w(TAG, "source delete did not report back in time, cancelled")
                 // azu27 審查（Codex 第 12 項）：原檔真的刪掉了才清媒體庫紀錄（刪失敗的原檔要留在相簿裡）
                 if (!activity.getDoesFilePathExist(path)) activity.deleteFromMediaStore(path)
             }
@@ -515,8 +554,19 @@ class CopyMoveTask(
         }
         val items = ArrayList(mFileDirItemsToDelete)
         activity.azuDeleteSDK30Uris(emptyList(), beforeSend = {
-            val verified = items.filter { stillSame(it.second) }.map { it.first }
-            if (verified.isEmpty()) emptyList() else activity.getUrisPathsFromFileDirItems(verified).second
+            // azu27 第七輪（原則 3；Codex 第 4 項）：輪到（或畫面不在前面、讓位後重新輪到）才做，每一次都從頭來，不拿上一次的結果送。
+            // 只認媒體庫裡路徑完全一樣、只有一筆的（原本查不到會改用不分大小寫比對，還可能一次加進好幾筆）；
+            // 逐張核對；整批核對完、送出前每一張再很快看一眼大小和修改時間（一批很多大檔時，第一張核對完到這裡可能隔了好幾分鐘）
+            AzuDeletePlan.plan(
+                items,
+                pathOf = { it.first.path },
+                ids = { paths -> queryExactMediaStoreIds(activity, paths) },
+                verify = {
+                    AzuSystemAsk.beat()
+                    stillSame(it.second)
+                },
+                glance = { looksSame(it.second) },
+            ).map { (item, id) -> ContentUris.withAppendedId(activity.getFileUri(item.first.path), id) }
         }) { _ ->
             ensureBackgroundThread {
                 items.forEach {
@@ -532,6 +582,9 @@ class CopyMoveTask(
 
         /** 等 deleteFileBg 回報最多幾秒（這些位置開始搬之前已經問過權限，通常馬上就有結果） */
         private const val DELETE_WAIT_SECONDS = 60L
+
+        /** 等太久、把這次刪除作廢的時候：正好在刪的那一下最多再等多久（刪除本身很快；等不到也不會再有新的刪除） */
+        private const val DELETE_CLOSE_WAIT_MS = 30_000L
 
         /** azu27 審查（Codex 第 12 項）：搬移結果裡原檔還在的來源（複製不算）；[exists] 在背景執行 */
         fun keptSourcesOf(copyOnly: Boolean, results: List<kotlin.Pair<String, String>>, exists: (String) -> Boolean): Set<String> =

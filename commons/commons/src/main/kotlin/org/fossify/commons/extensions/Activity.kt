@@ -827,13 +827,21 @@ private fun BaseSimpleActivity.azuDeleteSDK30Paths(
     azuDeleteSDK30Request(beforeSend = { requestId ->
         // 輪到（或讓位後重新輪到）才做：每一次都從頭查、從頭核對，不用上一次的結果
         sent.clear()
-        val ids = queryMediaStoreIds(this, files.map { it.path })
-        val checked = files.map { it.path }.filter {
-            // 核對可能要算很久的雜湊：每一張都回報一次「還在做事」，不被當成卡住，排在後面的也先不算逾時
-            org.fossify.commons.helpers.AzuSystemAsk.beat()
-            ids[it] != null && watch.passes(it)
-        }
-        val allowed = watch.requesting(requestId, checked)
+        // azu27 第七輪（原則 3；Codex 第 4 項）：只認媒體庫裡路徑完全一樣、只有一筆的；逐張核對；
+        // 整批核對完、送出前每一張再很快看一眼（一批很多大檔時，第一張核對完到這裡可能隔了好幾分鐘），見 AzuDeletePlan
+        val plan = org.fossify.commons.helpers.AzuDeletePlan.plan(
+            files.map { it.path },
+            pathOf = { it },
+            ids = { paths -> queryExactMediaStoreIds(this, paths) },
+            verify = {
+                // 核對可能要算很久的雜湊：每一張都回報一次「還在做事」，不被當成卡住，排在後面的也先不算逾時
+                org.fossify.commons.helpers.AzuSystemAsk.beat()
+                watch.passes(it)
+            },
+            glance = { watch.glances(it) },
+        )
+        val ids = plan.toMap()
+        val allowed = watch.requesting(requestId, plan.map { it.first })
         val uris = ArrayList<android.net.Uri>()
         allowed.forEach { path ->
             val id = ids[path] ?: return@forEach
@@ -907,37 +915,49 @@ fun BaseSimpleActivity.deleteFileBg(
     callback: ((wasSuccess: Boolean) -> Unit)? = null,
 ) {
     val path = fileDirItem.path
-    // azu27 第六輪（原則 3）：刪之前最後一刻核對（例如回收桶那份跟原檔一樣、原檔沒被換掉），不過就不刪
-    fun stillOk(): Boolean = watch == null || watch.passes(path)
+    // azu27 第六輪（原則 3）：刪之前最後一刻核對（例如回收桶那份跟原檔一樣、原檔沒被換掉），不過就不刪。
+    // azu27 第七輪（原則 3；Codex 第 3 項）：每一個真的刪的動作都包在 guarded 裡——核對通過就馬上刪，
+    // 中間不會被「這次刪除作廢」（等授權等太久，見 AzuDeleteWatch.close）插進來；作廢之後不管哪一條路回來都不刪
+    fun guarded(delete: () -> Boolean): Boolean = org.fossify.commons.helpers.AzuDeleteWatch.guarded(watch, path, delete)
     if (isRestrictedSAFOnlyRoot(path)) {
-        if (!stillOk()) {
-            callback?.invoke(false)
-            return
-        }
-        deleteAndroidSAFDirectory(path, allowDeleteFolder, callback)
+        callback?.invoke(guarded {
+            var deleted = false
+            deleteAndroidSAFDirectory(path, allowDeleteFolder) { deleted = it }
+            deleted
+        })
     } else {
         val file = File(path)
         if (!isRPlus() && file.absolutePath.startsWith(internalStoragePath) && !file.canWrite()) {
             callback?.invoke(false)
             return
         }
+        val onOtg = isPathOnOTG(path)
         // azu27 第七輪（原則 7；Claude 建議 5）：Android 11 以上、這個 App 寫不了的檔（不是自己建的、也沒有「所有檔案」權限），
         // 直接刪一定失敗，最後還是要送系統確認——那裡送出前會核對一次。這裡就不白白先核對一次（大檔每核對一次要整份讀過），
         // 也不試著直接刪（沒核對就不刪），直接往下走到要授權、要系統確認的那幾條路（每一條刪之前都會核對）。
-        val skipDirect = watch != null && azuSkipDirectDelete(isRPlus(), isPathOnOTG(path), file.exists(), file.canWrite())
-        if (!skipDirect && watch != null && getDoesFilePathExist(path) && !watch.passes(path)) {
-            callback?.invoke(false)
-            return
-        }
+        // 呼叫端剛剛已經核對過、試過直接刪的（搬移，見 AzuDeleteWatch.directTried）也一樣跳過。
+        val skipDirect = watch != null && (watch.directTried || azuSkipDirectDelete(isRPlus(), onOtg, file.exists(), file.canWrite()))
 
         var fileDeleted = false
-        if (!skipDirect && !isPathOnOTG(path)) {
+        // 隨身碟本來就不直接刪：核對留到授權回來之後、真的刪之前（原本這裡先核對一次、後面再核對一次）
+        if (!skipDirect && !onOtg) {
             if (!file.exists() && file.length() == 0L) {
+                // 已經不在了：沒有東西要刪
                 fileDeleted = true
-            } else if (file.delete()) {
-                fileDeleted = true
-                // 自己刪成功的記下來：呼叫端看不到原檔的時候（沒有完整讀取權）拿來當「原檔不在了」的證據
-                watch?.markDeleted(path)
+            } else if (watch == null) {
+                fileDeleted = file.delete()
+            } else {
+                // 核對通過就馬上直接刪。null = 核對不過（或這次刪除已經作廢）：整個不刪
+                val removed = watch.deleteIfPasses<Boolean?>(path, null) { file.delete() }
+                if (removed == null) {
+                    callback?.invoke(false)
+                    return
+                }
+                if (removed) {
+                    fileDeleted = true
+                    // 自己刪成功的記下來：呼叫端看不到原檔的時候（沒有完整讀取權）拿來當「原檔不在了」的證據
+                    watch.markDeleted(path)
+                }
             }
         }
         if (fileDeleted) {
@@ -955,7 +975,8 @@ fun BaseSimpleActivity.deleteFileBg(
                 }
             }
         } else {
-            if (getIsPathDirectory(file.absolutePath) && allowDeleteFolder) {
+            // 有核對的刪除（丟回收桶、搬移刪來源）只刪檔案，不走整個資料夾連裡面一起刪的這條路
+            if (watch == null && getIsPathDirectory(file.absolutePath) && allowDeleteFolder) {
                 fileDeleted = deleteRecursively(file, this)
             }
 
@@ -966,7 +987,11 @@ fun BaseSimpleActivity.deleteFileBg(
                     handleSAFDialog(path) {
                         if (it) {
                             ensureBackgroundThread {
-                                if (stillOk()) trySAFFileDelete(fileDirItem, allowDeleteFolder, callback) else callback?.invoke(false)
+                                callback?.invoke(guarded {
+                                    var deleted = false
+                                    trySAFFileDelete(fileDirItem, allowDeleteFolder) { ok -> deleted = ok }
+                                    deleted
+                                })
                             }
                         } else {
                             callback?.invoke(false)
@@ -979,7 +1004,11 @@ fun BaseSimpleActivity.deleteFileBg(
                         handleSAFDialogSdk30(path) {
                             if (it) {
                                 ensureBackgroundThread {
-                                    if (stillOk()) deleteDocumentWithSAFSdk30(fileDirItem, allowDeleteFolder, callback) else callback?.invoke(false)
+                                    callback?.invoke(guarded {
+                                        var deleted = false
+                                        deleteDocumentWithSAFSdk30(fileDirItem, allowDeleteFolder) { ok -> deleted = ok }
+                                        deleted
+                                    })
                                 }
                             } else {
                                 callback?.invoke(false)
@@ -1388,68 +1417,11 @@ private fun BaseSimpleActivity.azuRenameCasually(
                     if (!success) {
                         return@updateSDK30Uris
                     }
-                    try {
-                        val sourceUri = fileUris.first()
-                        val sourceFile = File(oldPath).toFileDirItem(this)
-
-                        if (oldPath.equals(newPath, true)) {
-                            val tempDestination = try {
-                                createTempFile(File(sourceFile.path)) ?: return@updateSDK30Uris
-                            } catch (exception: Exception) {
-                                showErrorToast(exception)
-                                callback?.invoke(false, Android30RenameFormat.NONE)
-                                return@updateSDK30Uris
-                            }
-
-                            // Azu 相簿：刪掉原檔後、改成新名字前被關掉，照片會停在暫時檔名；記一筆，下次開 App 修好
-                            val azuJournal = org.fossify.commons.helpers.AzuRenameJournal.begin(oldPath, tempDestination.absolutePath, newPath)
-                            val copyTempSuccess = copySingleFileSdk30(sourceFile, tempDestination.toFileDirItem(this))
-                            if (copyTempSuccess) {
-                                contentResolver.delete(sourceUri, null)
-                                if (tempDestination.renameTo(File(newPath))) org.fossify.commons.helpers.AzuRenameJournal.end(azuJournal)
-                                if (!baseConfig.keepLastModified) {
-                                    newFile.setLastModified(System.currentTimeMillis())
-                                }
-                                updateInMediaStore(oldPath, newPath)
-                                scanPathsRecursively(arrayListOf(newPath)) {
-                                    runOnUiThread {
-                                        callback?.invoke(true, Android30RenameFormat.NONE)
-                                    }
-                                }
-                            } else {
-                                org.fossify.commons.helpers.AzuRenameJournal.end(azuJournal) // 原檔沒動過
-                                callback?.invoke(false, Android30RenameFormat.NONE)
-                            }
-                        } else {
-                            val destinationFile = FileDirItem(
-                                newPath,
-                                newPath.getFilenameFromPath(),
-                                sourceFile.isDirectory,
-                                sourceFile.children,
-                                sourceFile.size,
-                                sourceFile.modified
-                            )
-                            val copySuccessful = copySingleFileSdk30(sourceFile, destinationFile)
-                            if (copySuccessful) {
-                                if (!baseConfig.keepLastModified) {
-                                    newFile.setLastModified(System.currentTimeMillis())
-                                }
-                                contentResolver.delete(sourceUri, null)
-                                updateInMediaStore(oldPath, newPath)
-                                scanPathsRecursively(arrayListOf(newPath)) {
-                                    runOnUiThread {
-                                        callback?.invoke(true, Android30RenameFormat.NONE)
-                                    }
-                                }
-                            } else {
-                                toast(R.string.unknown_error_occurred)
-                                callback?.invoke(false, Android30RenameFormat.NONE)
-                            }
+                    // azu27 第七輪（原則 7）：抄檔、整份讀回比對在背景做（原本在主執行緒抄，大影片會把畫面卡住）；結果回主執行緒交出去
+                    org.fossify.commons.helpers.ensureBackgroundThread {
+                        azuRenameByCopy(oldPath, newPath, fileUris) { ok ->
+                            runOnUiThread { callback?.invoke(ok, Android30RenameFormat.NONE) }
                         }
-
-                    } catch (e: Exception) {
-                        showErrorToast(e)
-                        callback?.invoke(false, Android30RenameFormat.NONE)
                     }
                 }
             }
@@ -1457,6 +1429,72 @@ private fun BaseSimpleActivity.azuRenameCasually(
             toast(R.string.unknown_error_occurred)
             callback?.invoke(false, Android30RenameFormat.NONE)
         }
+    }
+}
+
+/**
+ * Android 11 以上直接改名改不動（照片是別的 App 的、沒開所有檔案存取權），使用者在系統的授權框按了允許之後：
+ * 抄到新名字（[copySingleFileSdk30]：只建新的、整份讀回比對），抄好才用授權把原檔刪掉。
+ * 在背景執行緒叫（azu27 第七輪 原則 7）；[done] 帶成不成功，也在背景叫。
+ */
+private fun BaseSimpleActivity.azuRenameByCopy(oldPath: String, newPath: String, fileUris: List<android.net.Uri>, done: (Boolean) -> Unit) {
+    try {
+        val newFile = File(newPath)
+        val sourceUri = fileUris.first()
+        val sourceFile = File(oldPath).toFileDirItem(this)
+
+        if (oldPath.equals(newPath, true)) {
+            val tempDestination = try {
+                createTempFile(File(sourceFile.path))
+            } catch (exception: Exception) {
+                showErrorToast(exception)
+                null
+            }
+            if (tempDestination == null) {
+                done(false)
+                return
+            }
+
+            // Azu 相簿：刪掉原檔後、改成新名字前被關掉，照片會停在暫時檔名；記一筆，下次開 App 修好
+            val azuJournal = org.fossify.commons.helpers.AzuRenameJournal.begin(oldPath, tempDestination.absolutePath, newPath)
+            val copyTempSuccess = copySingleFileSdk30(sourceFile, tempDestination.toFileDirItem(this))
+            if (copyTempSuccess) {
+                contentResolver.delete(sourceUri, null)
+                if (tempDestination.renameTo(File(newPath))) org.fossify.commons.helpers.AzuRenameJournal.end(azuJournal)
+                if (!baseConfig.keepLastModified) {
+                    newFile.setLastModified(System.currentTimeMillis())
+                }
+                updateInMediaStore(oldPath, newPath)
+                scanPathsRecursively(arrayListOf(newPath)) { done(true) }
+            } else {
+                org.fossify.commons.helpers.AzuRenameJournal.end(azuJournal) // 原檔沒動過
+                done(false)
+            }
+        } else {
+            val destinationFile = FileDirItem(
+                newPath,
+                newPath.getFilenameFromPath(),
+                sourceFile.isDirectory,
+                sourceFile.children,
+                sourceFile.size,
+                sourceFile.modified
+            )
+            val copySuccessful = copySingleFileSdk30(sourceFile, destinationFile)
+            if (copySuccessful) {
+                if (!baseConfig.keepLastModified) {
+                    newFile.setLastModified(System.currentTimeMillis())
+                }
+                contentResolver.delete(sourceUri, null)
+                updateInMediaStore(oldPath, newPath)
+                scanPathsRecursively(arrayListOf(newPath)) { done(true) }
+            } else {
+                toast(R.string.unknown_error_occurred)
+                done(false)
+            }
+        }
+    } catch (e: Exception) {
+        showErrorToast(e)
+        done(false)
     }
 }
 

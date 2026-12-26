@@ -43,6 +43,7 @@
     <string name="azu_copy_some_failed">%1$d item(s) could not be copied, the originals are untouched (%2$s)</string>
     <string name="azu_move_some_failed">%1$d item(s) could not be moved, the originals are untouched (%2$s)</string>
     <string name="azu_copy_partial_left">%1$d incomplete copied file(s) could not be removed from the destination folder (%2$s). You can delete them</string>
+    <string name="azu_copy_target_unsure">%1$d file(s) in the destination folder (%2$s) no longer match what was being copied there, so they were left alone. They may have been put there by another app; please check them yourself</string>
     <string name="azu_copy_cant_read_source">can\'t read the original</string>
     <string name="azu_copy_cant_create_target">can\'t create the file in the destination folder</string>
     <string name="azu_copy_read_stopped">reading the original stopped halfway</string>

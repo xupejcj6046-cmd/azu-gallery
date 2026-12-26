@@ -180,22 +180,41 @@ class AzuHashTest {
 
     @Test
     fun skippingTheDirectDelete_stillChecksBeforeEveryRealDelete() {
+        // azu27 第七輪工作包 3（原則 3；Codex 第 3 項）：這個測試的字串檢查換成更嚴的。
+        // 原本檢查「直接刪之前有一行 watch.passes」「授權回來有 if (stillOk()) 才刪」——核對和刪除是分開的兩步，
+        // 中間可以被插進來（等太久不等了之後授權才回來，照樣走到刪除）。
+        // 現在每一個真的刪的動作都要包在「核對通過就馬上刪」裡（deleteIfPasses／guarded），作廢之後一律不刪；
+        // 行為見 AzuDeleteWatchTest（closed_*、closedWhileStillVerifying_*、closeWaitsFor*）和 AzuSourceDeleteTest（waitingForTheGrant_*）
         val roots = listOf(File("src/main/kotlin"), File("commons/src/main/kotlin"), File("commons/commons/src/main/kotlin"))
         val act = File(roots.first { it.isDirectory }, "org/fossify/commons/extensions/Activity.kt").readText().replace("\r\n", "\n")
         val body = act.substringAfter("fun BaseSimpleActivity.deleteFileBg(").substringBefore("\nprivate fun BaseSimpleActivity.deleteSdk30(")
-        // 跳過的時候絕不直接刪
-        assertTrue(body.contains("if (!skipDirect && !isPathOnOTG(path)) {"))
-        val direct = body.substringAfter("if (!skipDirect && !isPathOnOTG(path)) {").substringBefore("if (fileDeleted) {")
-        assertEquals("直接刪只有這一處", 1, Regex("""file\.delete\(\)""").findAll(body).count())
-        assertTrue(direct.contains("file.delete()"))
-        // 沒跳過的：直接刪之前一定先核對過
-        assertTrue(body.indexOf("if (!skipDirect && watch != null && getDoesFilePathExist(path) && !watch.passes(path)) {") in 0 until body.indexOf("file.delete()"))
-        // 跳過之後會走到的每一條路，刪之前都核對：要授權的（授權回來在背景再核對）、要系統確認的（送出前核對，見 azuDeleteSDK30Paths）
-        assertTrue(body.contains("if (stillOk()) trySAFFileDelete(fileDirItem, allowDeleteFolder, callback) else callback?.invoke(false)"))
-        assertTrue(body.contains("if (stillOk()) deleteDocumentWithSAFSdk30(fileDirItem, allowDeleteFolder, callback) else callback?.invoke(false)"))
+        // 跳過的時候絕不直接刪（呼叫端已經核對過、試過直接刪的也跳過）
+        assertTrue(body.contains("val skipDirect = watch != null && (watch.directTried || azuSkipDirectDelete(isRPlus(), onOtg, file.exists(), file.canWrite()))"))
+        assertTrue(body.contains("if (!skipDirect && !onOtg) {"))
+        val direct = body.substringAfter("if (!skipDirect && !onOtg) {").substringBefore("if (fileDeleted) {")
+        assertEquals("直接刪只在這一段裡", Regex("""file\.delete\(\)""").findAll(body).count(), Regex("""file\.delete\(\)""").findAll(direct).count())
+        // 有核對的：核對通過就馬上刪，核對不過整個不刪（回報沒刪）；沒有核對的一般刪除才直接刪
+        assertEquals(2, Regex("""file\.delete\(\)""").findAll(direct).count())
+        assertTrue(direct.contains("} else if (watch == null) {\n                fileDeleted = file.delete()\n            } else {"))
+        val checked = direct.substringAfter("} else {")
+        assertTrue(checked.indexOf("val removed = watch.deleteIfPasses<Boolean?>(path, null) { file.delete() }") in 0 until checked.indexOf("if (removed == null) {\n                    callback?.invoke(false)\n                    return\n                }"))
+        assertFalse("核對和刪除不能再是分開的兩步", body.contains("stillOk()"))
+        assertFalse(body.contains("watch.passes(path)"))
+        // 跳過之後會走到的每一條路，刪之前都核對：要授權的包在 guarded 裡（授權回來、在背景、核對通過才刪）
+        listOf(
+            "trySAFFileDelete(fileDirItem, allowDeleteFolder) { ok -> deleted = ok }",
+            "deleteDocumentWithSAFSdk30(fileDirItem, allowDeleteFolder) { ok -> deleted = ok }",
+        ).forEach { call ->
+            val at = body.indexOf(call)
+            assertTrue(call, at > 0)
+            assertTrue(call, Regex("""ensureBackgroundThread \{\s+callback\?\.invoke\(guarded \{\s+var deleted = false\s+$""").containsMatchIn(body.substring(0, at)))
+        }
+        // 要系統確認的：送出前核對（見 azuDeleteSDK30Paths）
         assertEquals(2, Regex("""deleteSdk30\(fileDirItem, callback, watch\)""").findAll(body).count())
         val request = act.substringAfter("private fun BaseSimpleActivity.azuDeleteSDK30Paths(").substringBefore("\nprivate fun BaseSimpleActivity.deleteFilesCasual(")
-        assertTrue(request.contains("ids[it] != null && watch.passes(it)"))
+        val verify = request.substringAfter("verify = {").substringBefore("},")
+        assertTrue(verify.contains("watch.passes(it)"))
+        assertTrue("核對每一張都回報還在做事", verify.indexOf("org.fossify.commons.helpers.AzuSystemAsk.beat()") in 0 until verify.indexOf("watch.passes(it)"))
         // Codex 第 24 項：授權框跳出來過的話回呼在主執行緒；整批刪除一律回背景才核對、才刪
         val bg = act.substringAfter("fun BaseSimpleActivity.deleteFilesBg(").substringBefore("\nprivate fun BaseSimpleActivity.azuDeleteSDK30Paths(")
         assertTrue(bg.contains("ensureBackgroundThread { deleteFilesCasual(files, allowDeleteFolder, callback, watch) }"))

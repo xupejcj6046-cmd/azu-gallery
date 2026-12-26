@@ -1004,8 +1004,11 @@ fun Context.getUrisPathsFromFileDirItems(fileDirItems: List<FileDirItem>): Pair<
 /** azu27 審查（Codex 第 18 項）：一次查幾個路徑（SQLite 一次最多 999 個參數） */
 internal const val MEDIA_STORE_ID_CHUNK = 500
 
-/** 只查這些路徑的 _ID；查詢失敗的那批當作沒找到（呼叫的地方會再用整個媒體庫比對） */
-internal fun queryMediaStoreIds(context: Context, paths: List<String>): HashMap<String, Long> {
+/**
+ * 只查這些路徑的 _ID；查詢失敗的那批當作沒找到（呼叫的地方會再用整個媒體庫比對）。
+ * [seen]：查到的每一筆都叫一次（同一個路徑查到好幾筆時，回傳的表只留得住一筆，要知道有幾筆就看這個）
+ */
+internal fun queryMediaStoreIds(context: Context, paths: List<String>, seen: ((path: String, id: Long) -> Unit)? = null): HashMap<String, Long> {
     val ids = HashMap<String, Long>()
     val uri = Files.getContentUri("external")
     val projection = arrayOf(Images.Media.DATA, Images.Media._ID)
@@ -1015,10 +1018,43 @@ internal fun queryMediaStoreIds(context: Context, paths: List<String>): HashMap<
             try {
                 val id = cursor.getLongValue(Images.Media._ID)
                 val path = cursor.getStringValue(Images.Media.DATA)
-                if (id != 0L && path != null) ids[path] = id
+                if (id != 0L && path != null) {
+                    ids[path] = id
+                    seen?.invoke(path, id)
+                }
             } catch (e: Exception) {
             }
         }
+    }
+    return ids
+}
+
+/**
+ * azu27 第七輪（原則 3；Codex 第 4 項）：破壞性操作（送系統刪除確認）用的媒體庫編號——只接受路徑完全一樣、而且只有一筆的。
+ * 查不到的、只有大小寫不同的、同一個檔查到好幾筆的，都不回傳（那一張不送，原檔留著）。
+ * 搬移原本用 [getUrisPathsFromFileDirItems]：精確路徑查不到會改用不分大小寫比對，還可能一次加進好幾筆。
+ */
+internal fun queryExactMediaStoreIds(context: Context, paths: List<String>): Map<String, Long> {
+    val rows = ArrayList<Pair<String, Long>>()
+    queryMediaStoreIds(context, paths) { path, id -> rows.add(path to id) }
+    return uniqueExactIds(rows, paths)
+}
+
+/**
+ * [rows]：媒體庫查到的每一筆（路徑, _ID）。回傳 [wanted] 裡「路徑完全一樣、只有一筆」的那些。
+ * 同一個路徑有兩筆、或另外還有只差大小寫的一筆（不分大小寫的儲存空間上是同一個檔，分不出哪一筆才對）都不算。
+ */
+internal fun uniqueExactIds(rows: List<Pair<String, Long>>, wanted: Collection<String>): Map<String, Long> {
+    val want = wanted.toHashSet()
+    val distinct = rows.toSet()
+    val sameKey = HashMap<String, Int>()
+    for ((path, _) in distinct) {
+        val key = path.lowercase()
+        sameKey[key] = (sameKey[key] ?: 0) + 1
+    }
+    val ids = HashMap<String, Long>()
+    for ((path, id) in distinct) {
+        if (path in want && sameKey[path.lowercase()] == 1) ids[path] = id
     }
     return ids
 }
@@ -1191,6 +1227,156 @@ fun Context.azuNewFileOutputStreamSync(path: String, mimeType: String, parentDoc
         }
     }
     return getFileOutputStreamSync(path, mimeType, parentDocumentFile)
+}
+
+/**
+ * azu27 第七輪（原則 3；Codex 第 5 項）：複製、搬移建立目的檔用——只建新的，絕不打開（清空）已經在那裡的檔。
+ * 原本（[azuNewFileOutputStreamSync]）先看「不存在」再開輸出，兩步中間如果冒出同名的檔，會被清空。
+ * 那個名字已經有檔：丟 [AzuTransfer.TargetExists]（什麼都沒建、沒動那個檔）。建不出來回傳 null。
+ * 透過系統文件介面建的（記憶卡、隨身碟、Android/data、不能直接建的資料夾）：輸出開在「剛建出來的那一份文件」上，
+ * 不再照路徑找一次；系統因為撞名自動改了名字的（例如變成「a (1).jpg」），把剛建的那份空文件收掉，當成已經有同名的檔。
+ */
+fun Context.azuCreateNewFileOutputStreamSync(path: String, mimeType: String, parentDocumentFile: DocumentFile? = null): OutputStream? {
+    val target = File(path)
+    // Android 11 以上只給「僅媒體」權限：先試著直接建（成功的話 App 是擁有者，之後才改得了日期，見 azuNewFileOutputStreamSync）
+    if (isAccessibleWithSAFSdk30(path) && target.parentFile?.isDirectory == true) {
+        try {
+            return AzuTransfer.createNew(target)
+        } catch (e: AzuTransfer.TargetExists) {
+            throw e
+        } catch (ignored: Exception) {
+            // 這個資料夾不讓直接建：往下改走系統文件介面
+        }
+    }
+    return when {
+        isRestrictedSAFOnlyRoot(path) -> {
+            if (getDoesFilePathExist(path)) throw AzuTransfer.TargetExists()
+            azuOpenCreatedDocument(azuCreateAndroidSAFDocument(path), path)
+        }
+
+        needsStupidWritePermissions(path) -> {
+            var documentFile = parentDocumentFile
+            if (documentFile == null) {
+                if (getDoesFilePathExist(target.parentFile.absolutePath)) {
+                    documentFile = getDocumentFile(target.parent)
+                } else {
+                    documentFile = getDocumentFile(target.parentFile.parent)
+                    documentFile = documentFile!!.createDirectory(target.parentFile.name) ?: getDocumentFile(target.parentFile.absolutePath)
+                }
+            }
+            if (documentFile == null) {
+                return azuCreateNewCasual(target) ?: run {
+                    showFileCreateError(target.parent)
+                    null
+                }
+            }
+            if (getDoesFilePathExist(path)) throw AzuTransfer.TargetExists()
+            val created = try {
+                documentFile.createFile(mimeType, path.getFilenameFromPath())?.uri
+            } catch (e: Exception) {
+                showErrorToast(e)
+                null
+            }
+            azuOpenCreatedDocument(created, path)
+        }
+
+        isAccessibleWithSAFSdk30(path) -> {
+            if (getDoesFilePathExist(path)) throw AzuTransfer.TargetExists()
+            val created = try {
+                azuCreateSAFDocumentSdk30(path)
+            } catch (e: Exception) {
+                null
+            }
+            azuOpenCreatedDocument(created, path) ?: azuCreateNewCasual(target)
+        }
+
+        else -> azuCreateNewCasual(target)
+    }
+}
+
+/** 直接建檔（排他）：已經有同名的檔丟 [AzuTransfer.TargetExists]，建不出來回傳 null */
+private fun Context.azuCreateNewCasual(target: File): OutputStream? {
+    if (target.parentFile?.exists() == false) {
+        target.parentFile?.mkdirs()
+    }
+    return try {
+        AzuTransfer.createNew(target)
+    } catch (e: AzuTransfer.TargetExists) {
+        throw e
+    } catch (e: Exception) {
+        showErrorToast(e)
+        null
+    }
+}
+
+/**
+ * 系統文件介面剛建出來的那一份文件（[created]）：名字就是要的那個才開輸出（開在這一份上，不照路徑再找）。
+ * 名字被系統改掉了（撞名、或副檔名跟類型對不上）：把剛建的空文件收掉；要的名字已經有檔就丟 [AzuTransfer.TargetExists]，不然回傳 null。
+ */
+private fun Context.azuOpenCreatedDocument(created: Uri?, path: String): OutputStream? {
+    if (created == null) return null
+    val info = azuCreatedDocumentInfo(created)
+    if (info.first != path.getFilenameFromPath()) {
+        azuDropCreatedDocument(created, info.second)
+        if (getDoesFilePathExist(path)) throw AzuTransfer.TargetExists()
+        return null
+    }
+    return try {
+        applicationContext.contentResolver.openOutputStream(created, "w")
+    } catch (e: Exception) {
+        azuDropCreatedDocument(created, info.second)
+        null
+    }
+}
+
+/** 剛建的那份文件的（名字, 大小）；查不到名字時用文件編號的最後一段當名字，還是拿不到就是 null */
+private fun Context.azuCreatedDocumentInfo(uri: Uri): Pair<String?, Long?> {
+    var name: String? = null
+    var size: Long? = null
+    try {
+        contentResolver.query(uri, arrayOf(Document.COLUMN_DISPLAY_NAME, Document.COLUMN_SIZE), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                name = cursor.getString(0)
+                size = if (cursor.isNull(1)) null else cursor.getLong(1)
+            }
+        }
+    } catch (ignored: Exception) {
+    }
+    if (name == null) {
+        name = try {
+            DocumentsContract.getDocumentId(uri).substringAfterLast('/').substringAfterLast(':').takeIf { it.isNotEmpty() }
+        } catch (e: Exception) {
+            null
+        }
+    }
+    return name to size
+}
+
+/** 收掉剛建出來、不用了的那份文件：只收空的（查不到大小、或已經有內容的不碰） */
+private fun Context.azuDropCreatedDocument(uri: Uri, size: Long?) {
+    if (size != 0L) return
+    try {
+        DocumentsContract.deleteDocument(contentResolver, uri)
+    } catch (ignored: Exception) {
+    }
+}
+
+/** 同 [createAndroidSAFFile]，回傳剛建出來的那份文件（建不出來是 null） */
+internal fun Context.azuCreateAndroidSAFDocument(path: String): Uri? {
+    return try {
+        val treeUri = getAndroidTreeUri(path).toUri()
+        val parentPath = path.getParentPath()
+        if (!getDoesFilePathExist(parentPath)) {
+            createAndroidSAFDirectory(parentPath)
+        }
+
+        val documentId = createAndroidSAFDocumentId(path.getParentPath())
+        val parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, documentId)
+        DocumentsContract.createDocument(contentResolver, parentUri, path.getMimeType(), path.getFilenameFromPath())
+    } catch (e: IllegalStateException) {
+        showErrorToast(e)
+        null
+    }
 }
 
 fun Context.showFileCreateError(path: String) {

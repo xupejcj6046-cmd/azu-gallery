@@ -167,6 +167,24 @@ fun Context.createSAFFileSdk30(path: String): Boolean {
     }
 }
 
+/** azu27 第七輪（Codex 第 5 項）：同 [createSAFFileSdk30]，回傳剛建出來的那份文件（建不出來是 null） */
+internal fun Context.azuCreateSAFDocumentSdk30(path: String): Uri? {
+    return try {
+        val treeUri = createFirstParentTreeUri(path)
+        val parentPath = path.getParentPath()
+        if (!getDoesFilePathExistSdk30(parentPath)) {
+            createSAFDirectorySdk30(parentPath)
+        }
+
+        val documentId = getSAFDocumentId(parentPath)
+        val parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, documentId)
+        DocumentsContract.createDocument(contentResolver, parentUri, path.getMimeType(), path.getFilenameFromPath())
+    } catch (e: IllegalStateException) {
+        showErrorToast(e)
+        null
+    }
+}
+
 fun Context.getDoesFilePathExistSdk30(path: String): Boolean {
     return when {
         isAccessibleWithSAFSdk30(path) -> getFastDocumentSdk30(path)?.exists() ?: false

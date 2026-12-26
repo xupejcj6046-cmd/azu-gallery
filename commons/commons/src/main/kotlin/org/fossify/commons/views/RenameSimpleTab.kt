@@ -10,6 +10,7 @@ import org.fossify.commons.activities.BaseSimpleActivity
 import org.fossify.commons.databinding.TabRenameSimpleBinding
 import org.fossify.commons.extensions.*
 import org.fossify.commons.helpers.AzuRenameHooks
+import org.fossify.commons.helpers.ensureBackgroundThread
 import org.fossify.commons.interfaces.AzuRenamePreview
 import org.fossify.commons.interfaces.RenameTab
 import org.fossify.commons.models.Android30RenameFormat
@@ -172,7 +173,8 @@ class RenameSimpleTab(context: Context, attrs: AttributeSet) : RelativeLayout(co
         val uris = uriPairs.second
         val activity = activity
         activity?.updateSDK30Uris(uris) { success ->
-            if (success) {
+            // azu27 第七輪（原則 7）：抄檔、整份讀回比對在背景做（原本在主執行緒，大影片會把畫面卡住）
+            if (success) ensureBackgroundThread {
                 try {
                     uris.forEachIndexed { index, uri ->
                         val path = validPaths[index]

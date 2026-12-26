@@ -1,5 +1,7 @@
 package org.fossify.gallery.azu
 
+import org.fossify.commons.helpers.AzuDeletePlan
+import org.fossify.commons.helpers.AzuDeleteWatch
 import org.fossify.commons.helpers.AzuHash
 import org.fossify.commons.helpers.AzuTakenKeep.Taken
 import org.junit.Assert.assertArrayEquals
@@ -739,6 +741,68 @@ class AzuTrashBatchTest {
         AzuTrashLock.clearPending(c.op)
         assertFalse(AzuTrashBatch.stillSameBeforeDelete(c, ::stat, ::stat, src, bin))
         AzuTrashJournal.resetForTest(null)
+    }
+
+    /**
+     * azu27 第七輪（原則 3；Codex 第 4 項，Claude 建議 4）：一批很多大檔丟回收桶、要送系統確認的時候，
+     * 第 1 張核對完（兩份各算一次雜湊）到真的送出，中間還要核對後面每一張，可能隔好幾分鐘。
+     * 照真的程式的送出前計畫跑（azuDeleteSDK30Paths：[AzuDeletePlan]；azuTrashPaths 給的核對和最後一眼）：
+     * 核對的時候都還對、送出前的最後一眼發現變了的，不送給系統（原檔留著）。
+     */
+    @Test
+    fun bigBatch_changedWhileLaterPhotosWereStillBeingVerified_isNotSentToTheSystem() {
+        startJournal()
+        setUpBin()
+        val files = (1..5).map { photo("DCIM/azu27g_$it.jpg", ByteArray(1000 + it) { 3 }) }
+        val copied = files.map { copyInPending(it) }
+        val bySource = copied.associateBy { it.source }
+        val src = { x: AzuTrashBatch.Copied -> sha(File(x.source)) }
+        val bin = { x: AzuTrashBatch.Copied -> sha(File(x.trash)) }
+        val edited = ByteArray(2000) { 9 }
+        // 同 azuTrashPaths 建的 watch（核對：stillSameBeforeDelete；最後一眼：readyToDelete＋還歸這一次管）
+        val watch = AzuDeleteWatch(
+            check = check@{ path ->
+                val c = bySource[path] ?: return@check false
+                val ok = AzuTrashBatch.stillSameBeforeDelete(c, ::stat, ::stat, src, bin)
+                if (path == copied[4].source) {
+                    // 正在核對最後一張的時候：
+                    files[0].writeBytes(edited) // 第 1 張的原檔被別的 App 改了
+                    File(copied[1].trash).writeBytes(ByteArray(10) { 3 }) // 第 2 張回收桶那份被截短
+                    assertTrue(File(copied[2].trash).delete()) // 第 3 張回收桶那份不見了
+                    AzuTrashLock.clearPending(copied[3].op) // 第 4 張已經不歸這一次管（被別的動作結算掉）
+                }
+                ok
+            },
+            glance = glance@{ path ->
+                val c = bySource[path] ?: return@glance false
+                AzuTrashBatch.readyToDelete(c, stat(c.source), stat(c.trash)) && AzuTrashLock.owns(c.op, c.trash)
+            },
+        )
+        // 同 azuDeleteSDK30Paths 的送出前計畫
+        val plan = AzuDeletePlan.plan(
+            copied.map { it.source },
+            pathOf = { it },
+            ids = { paths -> paths.withIndex().associate { it.value to (it.index + 1L) } },
+            verify = { watch.passes(it) },
+            glance = { watch.glances(it) },
+        )
+        assertEquals("核對時五張都還對；送出前變了的四張不送", listOf(copied[4].source to 5L), plan)
+        assertEquals(copied.take(4).map { it.source }.toSet(), watch.skipped.toSet())
+        // 沒送的原檔都還在（第 1 張是改過的新內容）；回收桶那份還在的也沒有被動到
+        assertArrayEquals(edited, files[0].readBytes())
+        (1..3).forEach { assertTrue(files[it].isFile) }
+        assertTrue(File(copied[3].trash).isFile)
+        // 對照：沒有最後一眼的話（第六輪的做法），這四張會照核對時的結果送出去
+        assertFalse(AzuTrashBatch.readyToDelete(copied[0], stat(copied[0].source), stat(copied[0].trash)))
+        AzuTrashJournal.resetForTest(null)
+        // 真的程式給的就是這兩個檢查
+        val roots = listOf(File("src/main/kotlin"), File("app/src/main/kotlin"))
+        val act = File(roots.first { it.isDirectory }, "org/fossify/gallery/extensions/Activity.kt").readText().replace("\r\n", "\n")
+        val trash = act.substringAfter("val watch = org.fossify.commons.helpers.AzuDeleteWatch(\n            check = check@{ path ->").substringBefore("\n        )\n")
+        assertTrue(trash.contains("org.fossify.gallery.azu.AzuTrashBatch.stillSameBeforeDelete(c, sourceStat, trashStat, sourceSha, trashSha)"))
+        val glance = trash.substringAfter("glance = glance@{ path ->")
+        assertTrue(glance.contains("val c = readyBySource[path] ?: return@glance false"))
+        assertTrue(glance.contains("org.fossify.gallery.azu.AzuTrashBatch.readyToDelete(c, sourceStat(c.source), trashStat(c.trash)) &&\n                    org.fossify.gallery.azu.AzuTrashLock.owns(c.op, c.trash)"))
     }
 
     @Test

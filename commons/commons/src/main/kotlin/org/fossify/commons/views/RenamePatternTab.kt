@@ -11,6 +11,7 @@ import org.fossify.commons.activities.BaseSimpleActivity
 import org.fossify.commons.databinding.DialogRenameItemsPatternBinding
 import org.fossify.commons.extensions.*
 import org.fossify.commons.helpers.AzuRenameHooks
+import org.fossify.commons.helpers.ensureBackgroundThread
 import org.fossify.commons.helpers.isNougatPlus
 import org.fossify.commons.interfaces.AzuRenamePreview
 import org.fossify.commons.interfaces.RenameTab
@@ -178,8 +179,8 @@ class RenamePatternTab(context: Context, attrs: AttributeSet) : RelativeLayout(c
         }
     }
 
-    private fun getNewPath(path: String, useMediaFileExtension: Boolean): String? {
-        val newPath = azuNewPath(path, binding.renameItemsValue.value, useMediaFileExtension, azuBatch) ?: return null
+    private fun getNewPath(path: String, useMediaFileExtension: Boolean, pattern: String = binding.renameItemsValue.value): String? {
+        val newPath = azuNewPath(path, pattern, useMediaFileExtension, azuBatch) ?: return null
         return if (newPath.getFilenameFromPath().toByteArray().size > 255) null else newPath
     }
 
@@ -316,12 +317,15 @@ class RenamePatternTab(context: Context, attrs: AttributeSet) : RelativeLayout(c
         val uris = uriPairs.second
         val activity = activity
         azuBatch = AzuBatch(paths)
+        // 格式在主執行緒先讀好（下面的迴圈在背景跑，不從背景去讀輸入框）
+        val pattern = binding.renameItemsValue.value
         activity?.updateSDK30Uris(uris) { success ->
-            if (success) {
+            // azu27 第七輪（原則 7）：抄檔、整份讀回比對在背景做（原本在主執行緒，大影片會把畫面卡住）
+            if (success) ensureBackgroundThread {
                 try {
                     uris.forEachIndexed { index, uri ->
                         val path = validPaths[index]
-                        val azuNewPath = getNewPath(path, useMediaFileExtension) ?: return@forEachIndexed
+                        val azuNewPath = getNewPath(path, useMediaFileExtension, pattern) ?: return@forEachIndexed
                         // Azu 相簿：檔名已經符合格式就跳過（下面「複製過去再刪原檔」的做法，複製到自己身上會把檔案刪掉）
                         if (azuNewPath == path) return@forEachIndexed
                         val newFileName = azuNewPath.getFilenameFromPath()

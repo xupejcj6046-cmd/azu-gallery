@@ -242,7 +242,26 @@ class AzuTrashSafetyTest {
         val act = code("extensions/Activity.kt")
         val restore = act.substringAfter("fun BaseSimpleActivity.azuRestoreRecycleBinPaths(").substringBefore("\n}\n")
         assertTrue(restore.contains("callback(failedCount)"))
-        assertTrue("沒放完整的半份刪掉", restore.contains("azuDeletePartialRestore(destination)"))
+        // azu27 第七輪（原則 3；Codex 第 5 項同一類）：這一行換成更嚴的。原本只檢查「有呼叫 azuDeletePartialRestore(destination)」
+        // ——那個函式只憑路徑就刪（中間被別的程式換成另一張照片的話，會把那張刪掉）。
+        // 現在要帶著這次寫了什麼（trace）和回收桶那份（source）去證明；放回去只建新的（排他建立）、整份讀回來比。
+        // 行為見 commons 的 AzuTransferTest：failedMove_destinationReplacedByAnotherApp_isNotDeleted、failedCopy_*、createNew_*、nameTakenBetween*
+        assertEquals("沒放完整的半份：證明得了是這次寫的才刪（兩個出口都要）", 2, Regex("""azuDeletePartialRestore\(source, destination, trace\)""").findAll(restore).count())
+        assertFalse("不能再只憑路徑就刪", act.contains("azuDeletePartialRestore(destination)"))
+        assertTrue(restore.contains("create = { azuCreateNewFileOutputStreamSync(destination, source.getMimeType()) },"))
+        assertTrue(restore.contains("readBack = { getFileInputStreamSync(destination) },"))
+        assertFalse("放回去不能用會清空既有檔案的開法", restore.contains("azuNewFileOutputStreamSync(destination"))
+        assertFalse(restore.contains("getFileOutputStreamSync("))
+        // 冒出同名的檔：不動它，這一張算還沒放回去
+        assertTrue(restore.contains("} catch (e: org.fossify.commons.helpers.AzuTransfer.TargetExists) {"))
+        val partial = act.substringAfter("private fun BaseSimpleActivity.azuDeletePartialRestore(").substringBefore("\n}\n")
+        assertTrue(partial.contains("if (!trace.created) return false"))
+        assertTrue(partial.contains("org.fossify.commons.helpers.AzuTransfer.cleanup("))
+        assertTrue(partial.contains("return result == org.fossify.commons.helpers.AzuTransfer.Cleanup.NOT_OURS"))
+        assertTrue(
+            "證明不了的留著並告訴使用者",
+            restore.contains("if (unsure.isNotEmpty()) toast(getString(org.fossify.commons.R.string.azu_copy_target_unsure, unsure.size, unsure.first()), android.widget.Toast.LENGTH_LONG)"),
+        )
         val undo = code("azu/AzuUndoBin.kt")
         assertTrue(undo.contains("if (failed == 0) activity.toast(R.string.azu_undo_delete_done)"))
         val media = code("activities/MediaActivity.kt").substringAfter("private fun restoreAllFiles() {").substringBefore("\n    private fun ")
