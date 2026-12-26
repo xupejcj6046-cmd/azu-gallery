@@ -1809,7 +1809,8 @@ object AzuSafeWrite {
         /**
          * 查一個文件的檔名：沒有這一筆（提供者回 null、或一列都沒有）回傳 null；有這一筆但沒有檔名回傳 ""。
          * 查詢出錯（授權沒了、提供者掛了）會丟例外，不在這裡吞掉——azu27 第九輪（Codex 抽查第 6 項）：
-         * 原本吞掉之後回傳「找不到」，跟「確定不在」分不出來，交換和救回就照「檔不在」處理（刪暫存檔、收紀錄）
+         * 原本吞掉之後回傳「找不到」，跟「確定不在」分不出來，交換和救回就照「檔不在」處理（刪暫存檔、收紀錄）。
+         * 系統的提供者對不存在的檔也是丟例外（不是回空的）：哪一種例外算「沒有這一筆」由 [AzuDocSwap.saysMissing] 認，不在這裡分
          */
         private fun queryName(uri: android.net.Uri): String? =
             resolver.query(uri, arrayOf(android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME), null, null, null)
@@ -1827,7 +1828,7 @@ object AzuSafeWrite {
                 if (pid != null) {
                     val id = if (pid.endsWith(":")) pid + name else "$pid/$name"
                     val uri = android.provider.DocumentsContract.buildDocumentUriUsingTree(dir.uri, id)
-                    val seen = AzuDocSwap.seenBy(name, child = { queryName(uri) }, parentThere = { dirThere() })
+                    val seen = AzuDocSwap.seenBy(name, child = { queryName(uri) }, parentThere = { dirThere() }, missing = AzuDocSwap::saysMissing)
                     return seen to uri.takeIf { seen == AzuDocSwap.Seen.YES }
                 }
                 // 別家提供者：自己列這個資料夾。DocumentFile.findFile 查詢失敗時會當成空資料夾（回傳找不到），分不出「不在」和「查不到」

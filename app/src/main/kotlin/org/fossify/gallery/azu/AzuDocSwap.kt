@@ -21,6 +21,11 @@ import java.io.OutputStream
  * 原本只有在／不在，正式的 SAF 查詢出錯（授權沒了、記憶卡剛被拔掉、提供者掛了）時回的是「不在」：
  * [recover] 就照「檔不在」的樣子判斷——把還有用的暫存檔當成殘留刪掉，或把紀錄收掉（原檔從此停在看不到的暫存檔名上）。
  * 現在只要有一個查不出來：不刪、不改名、紀錄不收（[settled]），等下次；要建檔、改名的目的名字，也要確定不在才做。
+ *
+ * azu27 第九輪補修（Android 8 模擬器、虛擬記憶卡實測）：系統的文件提供者對「樹狀授權底下不存在的檔」不是回空的結果，是丟例外
+ * （[saysMissing]）。上面那一版把所有例外都算「查不出來」，在真的手機上每個不存在的名字都查不出來：暫存檔永遠建不了
+ * （這條「先寫好再換上」的路等於停用，每次都退回直接寫），交換的紀錄也永遠收不掉、每存一次多一筆。
+ * 現在認得這一種例外＝「沒有這一筆」（資料夾查得到才算不在）；要建的暫存檔名查不出來也不開始、不留紀錄（[replace]）。
  */
 object AzuDocSwap {
 
@@ -73,6 +78,10 @@ object AzuDocSwap {
         var first = seenOf(docs, names.target)
         if (first == Seen.UNKNOWN) first = seenOf(docs, names.target)
         if (first == Seen.UNKNOWN) return AzuSafeWrite.Result.NO_DIRECT_ACCESS
+        // azu27 第九輪補修：要建的暫存檔名也一樣，查不出來在不在（查兩次）就不開始——這時還沒記、還沒建任何檔。
+        // 原本記完紀錄才去建：查不出來的名字建不了（Docs.create 要「確定沒有檔」），什麼都沒建卻留下一筆收不掉的紀錄
+        // （收紀錄也要「確定不在」）。分不出「不在」的提供者、存檔當下記憶卡剛好卸載，都會走到這裡
+        if (seenOf(docs, names.tmp) == Seen.UNKNOWN && seenOf(docs, names.tmp) == Seen.UNKNOWN) return AzuSafeWrite.Result.NO_DIRECT_ACCESS
         if (!safe { record() }) return AzuSafeWrite.Result.NO_DIRECT_ACCESS
         val out = try {
             docs.create(names.tmp)
@@ -206,13 +215,19 @@ object AzuDocSwap {
      * 正式的 SAF 怎麼分三種（不碰 Android，單元測試直接跑；[AzuSafeWrite] 的 SafDocs 用它）。
      * [child]：查 [name] 這一筆，回傳查到的檔名；沒有這一筆回傳 null；查詢出錯就丟例外。
      * [parentThere]：這個資料夾自己查得到嗎（出錯就丟例外）。
+     * [missing]：[child] 丟的這個例外，是不是提供者在說「沒有這一筆」（系統的提供者就是用例外說的，見 [saysMissing]）。
      * - 查到同一個名字：在。
-     * - 沒有這一筆：資料夾查得到才是「不在」。系統的文件提供者在檔不存在、記憶卡被拔掉（整個儲存空間都不見）的時候回的都是
-     *   「沒有這一筆」，要靠資料夾還在不在來分；資料夾也查不到就是查不出來。
-     * - 查到的是別的名字、查詢出錯：查不出來。
+     * - 沒有這一筆（[child] 回傳 null，或丟了 [missing] 認得的例外）：資料夾查得到才是「不在」；資料夾也查不到就是查不出來。
+     * - 查到的是別的名字、其他的查詢錯誤（授權沒了、記憶卡卸載了、讀卡出錯）：查不出來。
      */
-    fun seenBy(name: String, child: () -> String?, parentThere: () -> Boolean): Seen = try {
-        when (child()) {
+    fun seenBy(name: String, child: () -> String?, parentThere: () -> Boolean, missing: (Exception) -> Boolean = { false }): Seen = try {
+        val got = try {
+            child()
+        } catch (e: Exception) {
+            if (!missing(e)) throw e
+            null
+        }
+        when (got) {
             name -> Seen.YES
             null -> if (parentThere()) Seen.NO else Seen.UNKNOWN
             else -> Seen.UNKNOWN
@@ -220,6 +235,19 @@ object AzuDocSwap {
     } catch (e: Exception) {
         Seen.UNKNOWN
     }
+
+    /**
+     * 系統的文件提供者（com.android.externalstorage.documents）說「沒有這個檔」的那一種查詢錯誤。
+     * azu27 第九輪補修，Android 8.0 模擬器實測（虛擬記憶卡、樹狀授權底下的文件網址）：
+     * - 檔不在：IllegalArgumentException「Failed to determine if 卡:路徑 is child of 卡:: java.io.FileNotFoundException:
+     *   Missing file for 卡:路徑 at /mnt/media_rw/卡/路徑」——不是空的結果。
+     * - 記憶卡卸載之後（檔其實還在）：同一種例外，後半是「java.io.FileNotFoundException: No root for 卡」；資料夾自己也查不到。
+     * - 授權沒了：SecurityException。
+     * 只認第一種的字樣；其他的（包括讀卡出錯）都不算「不在」。
+     * 字樣對不上的手機（沒遇過）：每個不存在的名字都是查不出來，[replace] 一開始就不做，退回原本直接寫的做法。
+     */
+    fun saysMissing(e: Throwable): Boolean =
+        e is IllegalArgumentException && e.message?.contains("FileNotFoundException: Missing file for ") == true
 
     /**
      * 把 [from] 改成看得到的名字 [wanted]（已經有同名的檔就在主檔名後面加 (1)、(2)…，絕不蓋掉）。
