@@ -1704,7 +1704,8 @@ object AzuSafeWrite {
                 }
             }
         } finally {
-            if (!docs.exists(names.tmp) && !docs.exists(names.old)) journal?.delete()
+            // azu27 第九輪（Codex 抽查第 6 項）：暫存檔、換下來的原檔都「確定不在」才收紀錄（原本查詢失敗也算不在）
+            if (AzuDocSwap.settled(docs, names)) journal?.delete()
         }
     }
 
@@ -1768,11 +1769,14 @@ object AzuSafeWrite {
                         } catch (_: Exception) {
                         }
                     }
-                    if (did.isNotEmpty()) {
+                    if (did == AzuDocSwap.UNSURE) {
+                        android.util.Log.w("AzuSafeWrite", "記憶卡存檔修復：$did，下次再試 ${names.target}")
+                    } else if (did.isNotEmpty()) {
                         android.util.Log.i("AzuSafeWrite", "記憶卡存檔修復：$did ${names.target}")
                         out.add("$parentPath/${names.target}")
                     }
-                    if (!docs.exists(names.tmp) && !docs.exists(names.old)) entry.delete()
+                    // azu27 第九輪（Codex 抽查第 6 項）：暫存檔、換下來的原檔都「確定不在」才收紀錄（原本查詢失敗也算不在）
+                    if (AzuDocSwap.settled(docs, names)) entry.delete()
                 }
             } catch (e: Exception) {
                 android.util.Log.w("AzuSafeWrite", "記憶卡存檔修復失敗", e)
@@ -1802,29 +1806,73 @@ object AzuSafeWrite {
             null
         }
 
-        private fun find(name: String): android.net.Uri? = try {
-            val pid = parentId
-            if (pid == null) dir.findFile(name)?.uri else {
-                val id = if (pid.endsWith(":")) pid + name else "$pid/$name"
-                val uri = android.provider.DocumentsContract.buildDocumentUriUsingTree(dir.uri, id)
-                resolver.query(uri, arrayOf(android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME), null, null, null)
-                    ?.use { c -> if (c.moveToFirst() && c.getString(0) == name) uri else null }
-            }
-        } catch (_: Exception) {
-            null
-        }
-
-        private fun nameOf(uri: android.net.Uri): String? = try {
+        /**
+         * 查一個文件的檔名：沒有這一筆（提供者回 null、或一列都沒有）回傳 null；有這一筆但沒有檔名回傳 ""。
+         * 查詢出錯（授權沒了、提供者掛了）會丟例外，不在這裡吞掉——azu27 第九輪（Codex 抽查第 6 項）：
+         * 原本吞掉之後回傳「找不到」，跟「確定不在」分不出來，交換和救回就照「檔不在」處理（刪暫存檔、收紀錄）
+         */
+        private fun queryName(uri: android.net.Uri): String? =
             resolver.query(uri, arrayOf(android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME), null, null, null)
-                ?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+                ?.use { c -> if (c.moveToFirst()) c.getString(0) ?: "" else null }
+
+        /** 這個資料夾自己查得到嗎（出錯會丟例外）。記憶卡被拔掉時，裡面的檔和它自己都查不到 */
+        private fun dirThere(): Boolean =
+            resolver.query(dir.uri, arrayOf(android.provider.DocumentsContract.Document.COLUMN_DOCUMENT_ID), null, null, null)
+                ?.use { it.moveToFirst() } == true
+
+        /** [name] 在不在（三種，見 [AzuDocSwap.seenBy]），在的話連網址一起回傳 */
+        private fun look(name: String): Pair<AzuDocSwap.Seen, android.net.Uri?> {
+            try {
+                val pid = parentId
+                if (pid != null) {
+                    val id = if (pid.endsWith(":")) pid + name else "$pid/$name"
+                    val uri = android.provider.DocumentsContract.buildDocumentUriUsingTree(dir.uri, id)
+                    val seen = AzuDocSwap.seenBy(name, child = { queryName(uri) }, parentThere = { dirThere() })
+                    return seen to uri.takeIf { seen == AzuDocSwap.Seen.YES }
+                }
+                // 別家提供者：自己列這個資料夾。DocumentFile.findFile 查詢失敗時會當成空資料夾（回傳找不到），分不出「不在」和「查不到」
+                val children = android.provider.DocumentsContract.buildChildDocumentsUriUsingTree(
+                    dir.uri, android.provider.DocumentsContract.getDocumentId(dir.uri),
+                )
+                val c = resolver.query(
+                    children,
+                    arrayOf(android.provider.DocumentsContract.Document.COLUMN_DOCUMENT_ID, android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME),
+                    null, null, null,
+                ) ?: return AzuDocSwap.Seen.UNKNOWN to null
+                return c.use {
+                    // 還在載入的清單不完整：沒看到不等於不在
+                    val loading = it.extras?.getBoolean(android.provider.DocumentsContract.EXTRA_LOADING, false) == true
+                    var hit: android.net.Uri? = null
+                    while (hit == null && it.moveToNext()) {
+                        if (it.getString(1) == name) hit = android.provider.DocumentsContract.buildDocumentUriUsingTree(dir.uri, it.getString(0))
+                    }
+                    when {
+                        hit != null -> AzuDocSwap.Seen.YES to hit
+                        loading -> AzuDocSwap.Seen.UNKNOWN to null
+                        else -> AzuDocSwap.Seen.NO to null
+                    }
+                }
+            } catch (_: Exception) {
+                return AzuDocSwap.Seen.UNKNOWN to null
+            }
+        }
+
+        private fun find(name: String): android.net.Uri? = look(name).second
+
+        /** 建好、改好名之後核對用：查不到、出錯都回傳 null（名字對不上就當成沒做成） */
+        private fun nameOf(uri: android.net.Uri): String? = try {
+            queryName(uri)
         } catch (_: Exception) {
             null
         }
 
-        override fun exists(name: String) = find(name) != null
+        override fun seen(name: String): AzuDocSwap.Seen = look(name).first
+
+        override fun exists(name: String) = seen(name) == AzuDocSwap.Seen.YES
 
         override fun create(name: String): OutputStream? {
-            if (exists(name)) return null
+            // 這個名字確定沒有檔才建（查不出來的不建：提供者遇到同名會自己改名字）
+            if (seen(name) != AzuDocSwap.Seen.NO) return null
             val uri = android.provider.DocumentsContract.createDocument(resolver, dir.uri, "application/octet-stream", name) ?: return null
             // 有些系統會幫檔名加副檔名或 (1)：名字不對就不用，刪掉
             val created = nameOf(uri)
@@ -1842,7 +1890,8 @@ object AzuSafeWrite {
 
         override fun rename(from: String, to: String): Boolean {
             val uri = find(from) ?: return false
-            if (exists(to)) return false
+            // 目的名字確定沒有檔才改（查不出來的不改：有的提供者改名會直接蓋掉同名的檔）
+            if (seen(to) != AzuDocSwap.Seen.NO) return false
             val renamed = try {
                 android.provider.DocumentsContract.renameDocument(resolver, uri, to)
             } catch (_: Exception) {

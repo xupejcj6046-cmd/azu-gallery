@@ -1,0 +1,369 @@
+package org.fossify.gallery.azu
+
+import org.fossify.gallery.azu.AzuDocSwap.Seen
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
+
+/**
+ * azu27 第九輪（Codex 抽查第 6 項）：記憶卡（SAF）上一個檔「在不在」分三種——在、不在、查不出來。
+ *
+ * 原本只有在／不在：正式的 SAF 查詢出錯（授權沒了、記憶卡剛被拔掉、提供者掛了）回的是「不在」，交換和開 App 的救回就照「檔不在」處理——
+ * 把還有用的暫存檔當成殘留刪掉、把交換的紀錄收掉（原檔從此停在看不到的暫存檔名上）。
+ * 第八輪的測試用的假資料夾不會查詢失敗，所以抓不到。這裡的假資料夾可以指定哪些名字「現在查不出來」。
+ * 查不出來的時候：不准刪、不准改名、紀錄不准收。
+ */
+class AzuSafRound9Test {
+    /**
+     * 假的資料夾。[blind]：這些名字現在查不出來在不在。[exists] 是舊的問法（只有在／不在），查不出來時照正式程式原本的樣子回「不在」；
+     * [seen] 才分得出來。[throws]：查不出來時 [seen] 直接丟例外（另一種出錯的樣子）。
+     * 改名、刪除跟正式的 SafDocs 一樣：來源要查得到才動得了；[replacesOnRename] = 提供者改名時不看目的名字有沒有檔，直接蓋掉
+     */
+    private class FakeDocs : AzuDocSwap.Docs {
+        val files = LinkedHashMap<String, ByteArray>()
+        var blind: (String) -> Boolean = { false }
+        var throws = false
+        var replacesOnRename = false
+        val deleted = ArrayList<String>()
+        val renamed = ArrayList<Pair<String, String>>()
+
+        override fun exists(name: String) = !blind(name) && name in files
+
+        override fun seen(name: String): Seen {
+            if (blind(name)) {
+                if (throws) throw IOException("查詢失敗")
+                return Seen.UNKNOWN
+            }
+            return if (name in files) Seen.YES else Seen.NO
+        }
+
+        override fun create(name: String): OutputStream? {
+            if (seen(name) != Seen.NO) return null
+            files[name] = ByteArray(0)
+            return object : ByteArrayOutputStream() {
+                override fun close() {
+                    super.close()
+                    files[name] = toByteArray()
+                }
+            }
+        }
+
+        override fun open(name: String): InputStream? = files[name]?.inputStream()
+
+        override fun rename(from: String, to: String): Boolean {
+            if (seen(from) != Seen.YES) return false
+            if (!replacesOnRename && seen(to) != Seen.NO) return false
+            files[to] = files.remove(from)!!
+            renamed.add(from to to)
+            return true
+        }
+
+        override fun delete(name: String): Boolean {
+            if (seen(name) != Seen.YES) return false
+            files.remove(name)
+            deleted.add(name)
+            return true
+        }
+    }
+
+    private val names = AzuDocSwap.Names(target = "a.jpg", tmp = ".a.jpg.1.azusave.tmp", old = ".a.jpg.1.azuold.tmp")
+    private val good: (AzuDocSwap.Docs, String) -> Boolean = { d, n -> (d.open(n)?.use { it.readBytes() }?.size ?: 0) > 0 }
+    private val old = "old".toByteArray()
+    private val new = "new".toByteArray()
+    private val theirs = "someone else's".toByteArray()
+
+    private fun write(bytes: ByteArray): (OutputStream) -> Boolean = { it.write(bytes); true }
+
+    private fun snapshot(d: FakeDocs): Map<String, List<Byte>> = d.files.mapValues { it.value.toList() }
+
+    private fun docs(vararg files: Pair<String, ByteArray>) = FakeDocs().apply { files.forEach { this.files[it.first] = it.second } }
+
+    private val root = listOf(File("src/main"), File("app/src/main")).first { it.isDirectory }
+
+    private fun code(rel: String) = File(root, "kotlin/org/fossify/gallery/$rel").readText().replace("\r\n", "\n")
+
+    // ---------------------------------------------------------------- 三種狀態怎麼分
+
+    @Test
+    fun seenBy_tellsThereNotThereAndCannotTellApart() {
+        val name = "a.jpg"
+        assertEquals(Seen.YES, AzuDocSwap.seenBy(name, { "a.jpg" }, { throw AssertionError("查到了就不用再問資料夾") }))
+        // 沒有這一筆：資料夾自己查得到，才是「不在」
+        assertEquals(Seen.NO, AzuDocSwap.seenBy(name, { null }, { true }))
+        // 記憶卡被拔掉：這一筆、資料夾都查不到（系統的提供者這兩種情況回的都是「沒有這一筆」）——不能說成「不在」
+        assertEquals(Seen.UNKNOWN, AzuDocSwap.seenBy(name, { null }, { false }))
+        // 查詢出錯（授權沒了、提供者掛了）：原本被吞掉、當成「不在」
+        assertEquals(Seen.UNKNOWN, AzuDocSwap.seenBy(name, { throw SecurityException("授權沒了") }, { true }))
+        assertEquals(Seen.UNKNOWN, AzuDocSwap.seenBy(name, { null }, { throw IllegalStateException("提供者掛了") }))
+        // 查到的是別的名字、沒有檔名：不確定是不是它
+        assertEquals(Seen.UNKNOWN, AzuDocSwap.seenBy(name, { "A.JPG" }, { true }))
+        assertEquals(Seen.UNKNOWN, AzuDocSwap.seenBy(name, { "" }, { true }))
+    }
+
+    @Test
+    fun docsThatOnlyAnswerYesOrNo_keepWorking_andOneThatThrowsCountsAsCannotTell() {
+        // 只會回在／不在的實作（第八輪測試的假資料夾）照舊；查的時候丟例外的算查不出來
+        var broken = false
+        val plain = object : AzuDocSwap.Docs {
+            override fun exists(name: String): Boolean = if (broken) throw IllegalStateException("查不到") else name == "a.jpg"
+
+            override fun create(name: String): OutputStream? = null
+
+            override fun open(name: String): InputStream? = null
+
+            override fun rename(from: String, to: String) = false
+
+            override fun delete(name: String) = false
+        }
+        assertEquals(Seen.YES, AzuDocSwap.seenOf(plain, "a.jpg"))
+        assertEquals(Seen.NO, AzuDocSwap.seenOf(plain, "b.jpg"))
+        broken = true
+        assertEquals(Seen.UNKNOWN, AzuDocSwap.seenOf(plain, "a.jpg"))
+    }
+
+    @Test
+    fun realSafDocs_noLongerTurnsAFailedQueryIntoNotThere() {
+        // 正式的 SafDocs 要 Android 才跑得起來：這裡釘住它用的是上面測過的 seenBy、查詢的那兩個函式自己不吞例外
+        val all = code("azu/AzuSafeWrite.kt")
+        val saf = all.substringAfter("private class SafDocs(").substringBefore("    /** 把 [source] 的內容整份複製到 [target]")
+        assertTrue(saf.contains("val seen = AzuDocSwap.seenBy(name, child = { queryName(uri) }, parentThere = { dirThere() })"))
+        for (fn in listOf("private fun queryName(", "private fun dirThere(")) {
+            val body = saf.substringAfter(fn).substringBefore("\n\n")
+            assertTrue(fn, body.contains("resolver.query("))
+            assertFalse("$fn 不能自己接住例外（接住就分不出「不在」和「查不到」）", body.contains("catch"))
+        }
+        assertTrue(saf.contains("override fun seen(name: String): AzuDocSwap.Seen = look(name).first"))
+        assertTrue(saf.contains("override fun exists(name: String) = seen(name) == AzuDocSwap.Seen.YES"))
+        // 建檔、改名的目的名字要確定沒有檔才做
+        assertTrue(saf.substringAfter("override fun create(").substringBefore("override fun open(").contains("if (seen(name) != AzuDocSwap.Seen.NO) return null"))
+        assertTrue(saf.substringAfter("override fun rename(").substringBefore("override fun delete(").contains("if (seen(to) != AzuDocSwap.Seen.NO) return false"))
+        // 不再用查詢失敗時會回「找不到」的 DocumentFile.findFile
+        assertFalse(saf.contains("findFile("))
+    }
+
+    // ---------------------------------------------------------------- 開 App 的救回：有一個查不出來就什麼都不做
+
+    /** 換到一半被砍掉之後可能留下的樣子 */
+    private fun leftovers(): Map<String, () -> FakeDocs> = linkedMapOf(
+        "原檔已經改成舊檔名、新內容還在暫存檔名" to { docs(names.tmp to new, names.old to old) },
+        "已經換上、舊檔還沒刪" to { docs(names.target to new, names.old to old) },
+        "還沒開始換、多了暫存檔" to { docs(names.target to old, names.tmp to new) },
+        "三個都在（原本的位置後來有了別的檔）" to { docs(names.target to theirs, names.tmp to new, names.old to old) },
+        "只剩舊檔名的原檔" to { docs(names.old to old) },
+        "只剩暫存檔" to { docs(names.tmp to new) },
+    )
+
+    @Test
+    fun recover_whenAnyOfTheThreeCannotBeSeen_touchesNothing_andTheRecordStays() {
+        for ((label, make) in leftovers()) {
+            for (unseen in listOf(names.target, names.tmp, names.old)) {
+                for (throws in listOf(false, true)) {
+                    val d = make().apply {
+                        blind = { it == unseen }
+                        this.throws = throws
+                    }
+                    val before = snapshot(d)
+                    val did = AzuDocSwap.recover(d, names) { _, _ -> throw AssertionError("$label：不該改名") }
+                    val what = "$label／查不到 $unseen／丟例外=$throws"
+                    assertEquals(what, AzuDocSwap.UNSURE, did)
+                    assertEquals("$what：一個都沒刪、沒改名", before, snapshot(d))
+                    assertTrue(what, d.deleted.isEmpty() && d.renamed.isEmpty())
+                    assertFalse("$what：交換的紀錄要留著", AzuDocSwap.settled(d, names))
+                }
+            }
+        }
+    }
+
+    @Test
+    fun theCaseFromTheReview_oldNameCannotBeSeen_theNewContentIsNotDeletedAsALeftover() {
+        // 原檔已經改成舊檔名、新內容還在暫存檔名時被砍掉；重開 App 時舊檔名剛好查不到。
+        // 原本：看到的是「只有暫存檔」→ 當成沒存完的新檔刪掉；接著暫存檔、舊檔名都「查不到」→ 紀錄收掉。
+        // 原檔從此停在看不到的舊檔名上，那次編輯的結果也沒了
+        val d = docs(names.tmp to new, names.old to old).apply { blind = { it == names.old } }
+        assertTrue("舊的問法這時候回的是「不在」", !d.exists(names.old))
+        assertEquals(AzuDocSwap.UNSURE, AzuDocSwap.recover(d, names))
+        assertArrayEquals("新內容沒被刪", new, d.files[names.tmp])
+        assertArrayEquals(old, d.files[names.old])
+        assertFalse(AzuDocSwap.settled(d, names))
+        // 下次開 App 查得到了：照原本的規則換上新內容，紀錄才收得掉
+        d.blind = { false }
+        assertEquals("換上新內容", AzuDocSwap.recover(d, names))
+        assertArrayEquals(new, d.files["a.jpg"])
+        assertEquals(setOf("a.jpg"), d.files.keys)
+        assertTrue(AzuDocSwap.settled(d, names))
+    }
+
+    @Test
+    fun record_isOnlyClosedWhenBothLeftoverNamesAreSurelyGone() {
+        val d = docs(names.target to new)
+        assertTrue("兩個都確定不在：可以收", AzuDocSwap.settled(d, names))
+        for (n in listOf(names.tmp, names.old)) {
+            for (throws in listOf(false, true)) {
+                d.blind = { it == n }
+                d.throws = throws
+                assertFalse("$n 查不出來：不能收", AzuDocSwap.settled(d, names))
+            }
+            d.blind = { false }
+            d.throws = false
+            d.files[n] = old
+            assertFalse("$n 還在：不能收", AzuDocSwap.settled(d, names))
+            d.files.remove(n)
+        }
+        // 正式程式原本就是用「兩個都查不到」收紀錄的：查詢失敗時這個條件是成立的
+        d.blind = { true }
+        assertTrue(!d.exists(names.tmp) && !d.exists(names.old))
+        assertFalse(AzuDocSwap.settled(d, names))
+        // 接線（要 Android 才跑得到）：存檔那一次、開 App 救回，兩個地方都用同一個判斷收紀錄
+        val all = code("azu/AzuSafeWrite.kt")
+        val viaSaf = all.substringAfter("fun replaceViaSaf(").substringBefore("internal fun writeSafRecord(")
+        assertTrue(viaSaf.contains("if (AzuDocSwap.settled(docs, names)) journal?.delete()"))
+        val recover = all.substringAfter("fun recoverSaf(").substringBefore("private fun decodes(")
+        assertTrue(recover.contains("if (AzuDocSwap.settled(docs, names)) entry.delete()"))
+        assertTrue(recover.contains("if (did == AzuDocSwap.UNSURE) {"))
+        assertFalse(all.contains("!docs.exists(names.tmp) && !docs.exists(names.old)"))
+    }
+
+    @Test
+    fun setAsideName_thatCannotBeSeen_isNotUsed_evenIfTheProviderWouldOverwrite() {
+        // 三個都在、要把原檔改成看得到的名字：想用的名字查不出來有沒有被佔（其實有），就不用它，換下一個。
+        // 原本用舊的問法（查不到＝沒被佔）就改過去；遇到改名會直接蓋掉同名檔的提供者，使用者原本那個檔就被蓋掉了
+        val d = docs(names.target to theirs, names.tmp to new, names.old to old, "a-原圖.jpg" to "user's own".toByteArray()).apply {
+            blind = { it == "a-原圖.jpg" }
+            replacesOnRename = true
+        }
+        val aside = ArrayList<Pair<String, String?>>()
+        AzuDocSwap.recover(d, names) { original, edited -> aside.add(original to edited) }
+        assertArrayEquals("查不出來的名字沒有被拿來用", "user's own".toByteArray(), d.files["a-原圖.jpg"])
+        assertArrayEquals(old, d.files["a-原圖(1).jpg"])
+        assertArrayEquals(new, d.files["a-編輯後.jpg"])
+        assertEquals(listOf<Pair<String, String?>>("a-原圖(1).jpg" to "a-編輯後.jpg"), aside)
+        assertArrayEquals(theirs, d.files["a.jpg"])
+    }
+
+    // ---------------------------------------------------------------- 存檔那一次
+
+    @Test
+    fun replace_doesNotStart_whenTheTargetCannotBeSeen() {
+        for (throws in listOf(false, true)) {
+            val d = docs(names.target to old).apply {
+                blind = { it == "a.jpg" }
+                this.throws = throws
+            }
+            var recorded = false
+            var wrote = false
+            val r = AzuDocSwap.replace(
+                d, names, verify = good, prepare = { true },
+                write = {
+                    wrote = true
+                    it.write(new)
+                    true
+                },
+                record = {
+                    recorded = true
+                    true
+                },
+            )
+            // 目標沒動，讓呼叫的人走原本的寫法；連紀錄、暫存檔都還沒建
+            assertEquals(AzuSafeWrite.Result.NO_DIRECT_ACCESS, r)
+            assertFalse(recorded)
+            assertFalse(wrote)
+            assertEquals(mapOf("a.jpg" to old.toList()), snapshot(d))
+            assertTrue(d.renamed.isEmpty() && d.deleted.isEmpty())
+        }
+    }
+
+    @Test
+    fun replace_oneFailedLookAtTheStart_doesNotBlockTheSave() {
+        // 只有第一次查不到（一時的）：再查一次查到了，照常換上
+        val d = docs(names.target to old)
+        var looks = 0
+        d.blind = { it == "a.jpg" && looks++ == 0 }
+        val r = AzuDocSwap.replace(d, names, verify = good, prepare = { true }, write = write(new), appeared = { throw AssertionError("不該叫") })
+        assertEquals(AzuSafeWrite.Result.OK, r)
+        assertArrayEquals(new, d.files["a.jpg"])
+        assertEquals(setOf("a.jpg"), d.files.keys)
+        assertTrue("真的有先查不到一次", looks >= 2)
+    }
+
+    @Test
+    fun replace_whenTheTargetCannotBeSeenAtSwapTime_doesNotSwap() {
+        // 新內容準備好、要換上的那一刻目標查不出來。原本：查不到算「不在」→ 直接把暫存檔改成目標的名字
+        // （目標其實在的話，提供者會自己改名字、或直接蓋掉它）
+        for (wasThere in listOf(true, false)) {
+            for (throws in listOf(false, true)) {
+                val d = if (wasThere) docs(names.target to old) else docs()
+                d.replacesOnRename = true
+                d.throws = throws
+                var told = 0
+                val r = AzuDocSwap.replace(
+                    d, names, verify = good,
+                    prepare = {
+                        d.blind = { it == "a.jpg" }
+                        true
+                    },
+                    write = write(new), appeared = { told++ },
+                )
+                assertEquals(AzuSafeWrite.Result.FAILED, r)
+                assertEquals("目標沒動，自己的暫存檔收掉了", if (wasThere) mapOf("a.jpg" to old.toList()) else emptyMap(), snapshot(d))
+                assertTrue("沒有改過任何檔名", d.renamed.isEmpty())
+                assertEquals(0, told)
+            }
+        }
+    }
+
+    @Test
+    fun replace_cannotSwap_andCannotRemoveItsOwnTemp_theRecordStays_andRecoveryCleansUpLater() {
+        val d = docs(names.target to old)
+        val r = AzuDocSwap.replace(
+            d, names, verify = good,
+            prepare = {
+                d.blind = { true }
+                true
+            },
+            write = write(new),
+        )
+        assertEquals(AzuSafeWrite.Result.FAILED, r)
+        // 什麼都查不到：暫存檔收不掉，留著；交換的紀錄不能收（AzuSafeWrite.replaceViaSaf 存完就是用 settled 判斷）
+        assertEquals(setOf("a.jpg", names.tmp), d.files.keys)
+        assertArrayEquals(old, d.files["a.jpg"])
+        assertFalse(AzuDocSwap.settled(d, names))
+        // 下次開 App 查得到了：照紀錄把沒用到的暫存檔收掉，原檔沒動，紀錄才收
+        d.blind = { false }
+        assertEquals("刪掉沒用到的暫存檔", AzuDocSwap.recover(d, names))
+        assertEquals(mapOf("a.jpg" to old.toList()), snapshot(d))
+        assertTrue(AzuDocSwap.settled(d, names))
+    }
+
+    @Test
+    fun ordinarySaves_andOrdinaryRecovery_areUnchanged() {
+        // 查得到的時候跟原本一樣：換上、存成新檔、放回、收殘留
+        val there = docs(names.target to old)
+        assertEquals(AzuSafeWrite.Result.OK, AzuDocSwap.replace(there, names, verify = good, prepare = { true }, write = write(new)))
+        assertEquals(mapOf("a.jpg" to new.toList()), snapshot(there))
+        assertTrue(AzuDocSwap.settled(there, names))
+        val free = docs()
+        assertEquals(AzuSafeWrite.Result.OK, AzuDocSwap.replace(free, names, verify = good, prepare = { true }, write = write(new)))
+        assertEquals(mapOf("a.jpg" to new.toList()), snapshot(free))
+        val expected: Map<String, Pair<String, Map<String, List<Byte>>>> = mapOf(
+            "原檔已經改成舊檔名、新內容還在暫存檔名" to ("換上新內容" to mapOf("a.jpg" to new.toList())),
+            "已經換上、舊檔還沒刪" to ("刪掉換下來的舊檔" to mapOf("a.jpg" to new.toList())),
+            "還沒開始換、多了暫存檔" to ("刪掉沒用到的暫存檔" to mapOf("a.jpg" to old.toList())),
+            "只剩舊檔名的原檔" to ("放回原檔" to mapOf("a.jpg" to old.toList())),
+            "只剩暫存檔" to ("刪掉沒存完的新檔" to emptyMap()),
+        )
+        for ((label, make) in leftovers()) {
+            val want = expected[label] ?: continue
+            val d = make()
+            assertEquals(label, want.first, AzuDocSwap.recover(d, names))
+            assertEquals(label, want.second, snapshot(d))
+            assertTrue("$label：做完之後紀錄可以收", AzuDocSwap.settled(d, names))
+        }
+    }
+}

@@ -16,12 +16,26 @@ import java.io.OutputStream
  * - 交換的紀錄記好了才開始（[replace] 的 record）：記不下來就什麼都不做。原本記不下來照樣換，換到一半被砍掉就沒有紀錄可以救。
  * - recover() 看到目標、暫存檔、換下來的原檔三個都在：自己的交換不會留下這個樣子，是換到一半被砍掉之後別人在原本的位置放了別的檔。
  *   原本當成「已經換上了」把原檔和新內容都刪掉；現在一個都不刪，改成看得到的名字留著。
+ *
+ * azu27 第九輪（Codex 抽查第 6 項）：一個檔「在不在」分三種（[Seen]）：在、不在、查不出來。
+ * 原本只有在／不在，正式的 SAF 查詢出錯（授權沒了、記憶卡剛被拔掉、提供者掛了）時回的是「不在」：
+ * [recover] 就照「檔不在」的樣子判斷——把還有用的暫存檔當成殘留刪掉，或把紀錄收掉（原檔從此停在看不到的暫存檔名上）。
+ * 現在只要有一個查不出來：不刪、不改名、紀錄不收（[settled]），等下次；要建檔、改名的目的名字，也要確定不在才做。
  */
 object AzuDocSwap {
+
+    /** 一個檔在不在：在、不在、查不出來（查詢失敗——不能當成不在） */
+    enum class Seen { YES, NO, UNKNOWN }
 
     /** 同一個資料夾裡的檔案操作（只用檔名） */
     interface Docs {
         fun exists(name: String): Boolean
+
+        /**
+         * [name] 在不在，分三種。預設照 [exists]（不會查詢失敗的實作、單元測試的假資料夾）；
+         * 查詢會失敗的實作（正式的 SAF）要自己分出 [Seen.UNKNOWN]
+         */
+        fun seen(name: String): Seen = if (exists(name)) Seen.YES else Seen.NO
         fun create(name: String): OutputStream?
         fun open(name: String): InputStream?
         fun rename(from: String, to: String): Boolean
@@ -53,13 +67,13 @@ object AzuDocSwap {
          */
         appeared: () -> Unit = {},
     ): AzuSafeWrite.Result {
+        // 一開始目標在不在（同一個來源看兩次才比得出來）。azu27 第九輪（Codex 抽查第 6 項）：查不出來的再查一次；
+        // 還是查不出來就不開始（還沒記、還沒建任何檔），回傳 NO_DIRECT_ACCESS 讓呼叫的人走原本的寫法。
+        // 原本查不出來一律當成「在」照樣做：其實不在、準備期間別人放進來的同名檔，會被當成原檔換掉、刪掉
+        var first = seenOf(docs, names.target)
+        if (first == Seen.UNKNOWN) first = seenOf(docs, names.target)
+        if (first == Seen.UNKNOWN) return AzuSafeWrite.Result.NO_DIRECT_ACCESS
         if (!safe { record() }) return AzuSafeWrite.Result.NO_DIRECT_ACCESS
-        // 一開始目標在不在（同一個來源看兩次才比得出來）。看不出來的當成在：照原本的做法走
-        val wasThere = try {
-            docs.exists(names.target)
-        } catch (e: Exception) {
-            true
-        }
         val out = try {
             docs.create(names.tmp)
         } catch (e: Exception) {
@@ -74,13 +88,22 @@ object AzuDocSwap {
             safe { docs.delete(names.tmp) }
             return AzuSafeWrite.Result.FAILED
         }
-        if (!docs.exists(names.target)) {
-            // 原檔不在（另存成新檔名）：直接改名就好
-            if (safe { docs.rename(names.tmp, names.target) }) return AzuSafeWrite.Result.OK
-            safe { docs.delete(names.tmp) }
-            return AzuSafeWrite.Result.NO_DIRECT_ACCESS
+        when (seenOf(docs, names.target)) {
+            Seen.UNKNOWN -> {
+                // azu27 第九輪（Codex 抽查第 6 項）：要換上之前查不出目標在不在：不換（原本當成「不在」，直接把暫存檔改成目標的名字）。
+                // 自己剛建的暫存檔收掉；收不掉的有紀錄指著，下次開 App 再收
+                safe { docs.delete(names.tmp) }
+                return AzuSafeWrite.Result.FAILED
+            }
+            Seen.NO -> {
+                // 原檔不在（另存成新檔名）：直接改名就好
+                if (safe { docs.rename(names.tmp, names.target) }) return AzuSafeWrite.Result.OK
+                safe { docs.delete(names.tmp) }
+                return AzuSafeWrite.Result.NO_DIRECT_ACCESS
+            }
+            Seen.YES -> Unit
         }
-        if (!wasThere) {
+        if (first == Seen.NO) {
             // 一開始沒有、現在有了：準備期間別人放進來的，不換掉它。暫存檔收掉，什麼都沒變
             safe { docs.delete(names.tmp) }
             try {
@@ -110,9 +133,16 @@ object AzuDocSwap {
      * [setAside]：原本的位置有了別的檔、原檔改成看得到的名字留著的時候叫（原檔現在的名字、新內容現在的名字——沒改成是 null）
      */
     fun recover(docs: Docs, names: Names, setAside: (original: String, edited: String?) -> Unit = { _, _ -> }): String {
-        val hasTarget = docs.exists(names.target)
-        val hasTmp = docs.exists(names.tmp)
-        val hasOld = docs.exists(names.old)
+        val target = seenOf(docs, names.target)
+        val tmp = seenOf(docs, names.tmp)
+        val old = seenOf(docs, names.old)
+        // azu27 第九輪（Codex 抽查第 6 項）：三個裡面有一個查不出來在不在：這次什麼都不做（不刪、不改名），紀錄留著，下次開 App 再試。
+        // 原本查不出來的算「不在」——例如原檔已經改成舊檔名、新內容還在暫存檔名的時候，舊檔名剛好查不到：
+        // 會走到最下面「暫存檔是沒完成的新檔」把新內容刪掉，紀錄也跟著收掉，原檔就停在看不到的舊檔名上
+        if (target == Seen.UNKNOWN || tmp == Seen.UNKNOWN || old == Seen.UNKNOWN) return UNSURE
+        val hasTarget = target == Seen.YES
+        val hasTmp = tmp == Seen.YES
+        val hasOld = old == Seen.YES
         return when {
             // azu27 第八輪（Codex 第 17 項）：三個都在。自己的交換不會留下這個樣子（新內容換上之後暫存檔就不在了）——
             // 是原檔已經改成暫存檔名、新內容還沒換上的時候被砍掉，之後別人在原本的位置放了別的檔。
@@ -156,6 +186,41 @@ object AzuDocSwap {
         }
     }
 
+    /** [recover] 的回傳值：有檔查不出來在不在，這次什麼都沒動（紀錄要留著） */
+    const val UNSURE = "查不出檔案在不在，這次沒動"
+
+    /**
+     * 這次交換的紀錄可以收掉了嗎（azu27 第九輪，Codex 抽查第 6 項）：暫存檔、換下來的原檔都「確定不在」才可以。
+     * 原本是「兩個都查不到」就收：查詢失敗也算查不到，紀錄一收，還停在暫存檔名上的原檔就再也沒有人去放回來
+     */
+    fun settled(docs: Docs, names: Names): Boolean = seenOf(docs, names.tmp) == Seen.NO && seenOf(docs, names.old) == Seen.NO
+
+    /** [Docs.seen]，出錯算查不出來 */
+    fun seenOf(docs: Docs, name: String): Seen = try {
+        docs.seen(name)
+    } catch (e: Exception) {
+        Seen.UNKNOWN
+    }
+
+    /**
+     * 正式的 SAF 怎麼分三種（不碰 Android，單元測試直接跑；[AzuSafeWrite] 的 SafDocs 用它）。
+     * [child]：查 [name] 這一筆，回傳查到的檔名；沒有這一筆回傳 null；查詢出錯就丟例外。
+     * [parentThere]：這個資料夾自己查得到嗎（出錯就丟例外）。
+     * - 查到同一個名字：在。
+     * - 沒有這一筆：資料夾查得到才是「不在」。系統的文件提供者在檔不存在、記憶卡被拔掉（整個儲存空間都不見）的時候回的都是
+     *   「沒有這一筆」，要靠資料夾還在不在來分；資料夾也查不到就是查不出來。
+     * - 查到的是別的名字、查詢出錯：查不出來。
+     */
+    fun seenBy(name: String, child: () -> String?, parentThere: () -> Boolean): Seen = try {
+        when (child()) {
+            name -> Seen.YES
+            null -> if (parentThere()) Seen.NO else Seen.UNKNOWN
+            else -> Seen.UNKNOWN
+        }
+    } catch (e: Exception) {
+        Seen.UNKNOWN
+    }
+
     /**
      * 把 [from] 改成看得到的名字 [wanted]（已經有同名的檔就在主檔名後面加 (1)、(2)…，絕不蓋掉）。
      * 改成了回傳新名字；改不了回傳 null（[from] 沒動）
@@ -166,7 +231,8 @@ object AzuDocSwap {
         val ext = if (dot > 0) wanted.substring(dot) else ""
         for (i in 0..9) {
             val name = if (i == 0) wanted else "$stem($i)$ext"
-            if (safe { !docs.exists(name) && docs.rename(from, name) }) return name
+            // 這個名字要確定沒有檔才用（查不出來的當成有人佔著，換下一個）
+            if (safe { docs.seen(name) == Seen.NO && docs.rename(from, name) }) return name
         }
         return null
     }

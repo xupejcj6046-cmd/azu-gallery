@@ -381,9 +381,14 @@ class AzuDocSwapTest {
                 }
                 return there.exists(name)
             }
+
+            // azu27 第九輪：現在問的是 seen（三種狀態）。不補這一行的話，委派會直接問到 there 自己的 seen，
+            // 上面那個會出錯的 exists 根本不會被叫到，這一段就測不到「一開始查詢出錯」了
+            override fun seen(name: String): AzuDocSwap.Seen = if (exists(name)) AzuDocSwap.Seen.YES else AzuDocSwap.Seen.NO
         }
         assertEquals(AzuSafeWrite.Result.OK, AzuDocSwap.replace(flaky, names, verify = good, prepare = { true }, write = write("newer".toByteArray())))
         assertArrayEquals("newer".toByteArray(), there.files["a.jpg"])
+        assertFalse("真的有先查詢出錯一次", first)
         // appeared 自己出錯也不影響結果
         val docs = FakeDocs()
         val r = AzuDocSwap.replace(
