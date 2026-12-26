@@ -1,0 +1,122 @@
+package org.fossify.gallery.azu
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+
+/**
+ * azu27 第七輪（Codex 第 30 項）：一定要讓使用者看到的通知（照片救回了幾張、匯出到哪裡、還有幾張沒救回）。
+ * 原本只記在記憶體、跳一下提示就沒了：行程在畫面出來之前就結束、提示跳在啟動畫面上，使用者就不知道。
+ * 現在存檔、用對話框顯示、按了確定才算看過。這裡測存檔那一層（AzuNotice.Store，不碰 Android）；
+ * 對話框實際顯示在實機上看。
+ */
+class AzuNoticeTest {
+    @get:Rule
+    val tmp = TemporaryFolder()
+
+    private fun file() = File(tmp.root, "no_backup/azu_notice.txt")
+
+    @Test
+    fun importantNotice_survivesAppRestart_untilTheUserConfirms() {
+        val first = AzuNotice.Store(file())
+        first.add("上次存到一半被中斷的 1 張照片，已經放回原本的樣子")
+        first.add("IMG_1.jpg\n這次沒寫成功\\照片可能不完整")
+        // 行程在顯示之前就結束了：重開（從檔案重新讀）還在，換行、反斜線原樣讀回來
+        val second = AzuNotice.Store(file())
+        assertEquals(
+            listOf("上次存到一半被中斷的 1 張照片，已經放回原本的樣子", "IMG_1.jpg\n這次沒寫成功\\照片可能不完整"),
+            second.all(),
+        )
+        // 對話框顯示了這兩則，按確定之前又來了一則：只拿掉顯示過的
+        val shown = second.all()
+        second.add("還有 2 張照片寫入前的版本留在 App 裡")
+        second.confirm(shown)
+        assertEquals(listOf("還有 2 張照片寫入前的版本留在 App 裡"), AzuNotice.Store(file()).all())
+        // 沒按確定（對話框被關掉、行程結束）：下次還在
+        assertEquals(1, AzuNotice.Store(file()).all().size)
+        // 全部確認完：檔案刪掉
+        AzuNotice.Store(file()).let { it.confirm(it.all()) }
+        assertFalse(file().exists())
+        assertTrue(AzuNotice.Store(file()).all().isEmpty())
+    }
+
+    @Test
+    fun sameNoticeIsNotRepeated_blankIsIgnored_onlyTheNewestAreKept() {
+        val store = AzuNotice.Store(file())
+        store.add("同一則")
+        store.add("同一則")
+        store.add("")
+        store.add("   ")
+        assertEquals(listOf("同一則"), store.all())
+        // 一直沒按確定也不會無限長：只留最新的幾則
+        for (i in 1..30) store.add("第 $i 則")
+        val kept = AzuNotice.Store(file()).all()
+        assertEquals(AzuNotice.Store.KEEP, kept.size)
+        assertEquals("第 30 則", kept.last())
+        assertEquals("第 11 則", kept.first())
+    }
+
+    @Test
+    fun noFileOrABrokenFile_neverThrows() {
+        // 還沒設定存檔位置：只記在記憶體
+        val memory = AzuNotice.Store(null)
+        memory.add("只在記憶體")
+        assertEquals(listOf("只在記憶體"), memory.all())
+        memory.confirm(memory.all())
+        assertTrue(memory.all().isEmpty())
+        // 存檔位置是個資料夾（寫不進去）：不丟例外，這次開著的期間還是顯示得出來
+        val dir = File(tmp.root, "is_a_folder").apply { mkdirs() }
+        File(dir, "裡面有東西.txt").writeText("x")
+        val broken = AzuNotice.Store(dir)
+        assertTrue(broken.all().isEmpty())
+        broken.add("寫不進檔案")
+        assertEquals(listOf("寫不進檔案"), broken.all())
+        assertTrue("資料夾沒被換掉，寫到一半的那份也沒留下", dir.isDirectory && !File(tmp.root, "is_a_folder.part").exists())
+        // 寫到一半留下的 .part 不會被當成通知讀進來
+        File(tmp.root, "no_backup").mkdirs()
+        File(tmp.root, "no_backup/azu_notice.txt.part").writeText("寫到一半")
+        assertTrue(AzuNotice.Store(file()).all().isEmpty())
+    }
+
+    private val root = listOf(File("src/main"), File("app/src/main")).first { it.isDirectory }
+
+    private fun code(rel: String) = File(root, "kotlin/org/fossify/gallery/$rel").readText().replace("\r\n", "\n").replace(Regex("""//.*"""), "")
+
+    @Test
+    fun recoveryResults_goThroughTheSavedNotice_andEveryMessageExistsInBothLanguages() {
+        val temp = code("azu/AzuTempFiles.kt")
+        // 救回的結果、寫壞了放不回去的當下：都走存檔的通知（原本是一閃就過的提示）
+        assertTrue(temp.contains("AzuNotice.init(File(app.noBackupFilesDir, \"azu_notice.txt\"))"))
+        assertTrue(temp.contains("if (text.isNotEmpty()) AzuNotice.postImportant(text)"))
+        assertTrue(temp.contains("AzuSafeWrite.onRescued = { name, r -> AzuNotice.postImportant("))
+        assertEquals("救回結果不再用一閃就過的提示", 0, Regex("""AzuNotice\.post\(""").findAll(temp).count())
+        // 畫面一出來（onResume）就顯示還沒按確定的
+        val notice = code("azu/AzuNotice.kt")
+        assertTrue(notice.substringAfter("fun onResume(activity: Activity)").substringBefore("fun onPause").contains("showImportant(activity)"))
+        assertTrue("按了確定才算看過", notice.contains(".setPositiveButton(org.fossify.commons.R.string.ok) { _, _ -> Thread { store.confirm(shown) }.start() }"))
+        // 每一種要說的事都有字串，中英文的參數個數一樣（少一個 %，顯示時會當掉）
+        val zh = File(root, "res/values-zh-rTW/azu_strings.xml").readText()
+        val en = File(root, "res/values/azu_strings.xml").readText()
+        fun args(xml: String, name: String): List<String> {
+            val body = Regex("<string name=\"$name\">(.*?)</string>").find(xml)?.groupValues?.get(1)
+                ?: throw AssertionError("沒有字串 $name")
+            return Regex("%\\d\\$[ds]").findAll(body).map { it.value }.toList().sorted()
+        }
+        val used = Regex("""R\.string\.(azu_direct_\w+)""").findAll(temp).map { it.groupValues[1] }.toSet() +
+            Regex("""R\.string\.(azu_direct_\w+)""").findAll(code("azu/AzuDirectRecover.kt")).map { it.groupValues[1] }.toSet() +
+            Regex("""R\.string\.(azu_direct_\w+|azu_saved_time_not_kept)""").findAll(code("extensions/Activity.kt")).map { it.groupValues[1] }.toSet()
+        assertTrue("救回要說的每一項都有對應的字串：$used", used.containsAll(listOf(
+            "azu_direct_recovered_restored", "azu_direct_recovered_restored_no_time", "azu_direct_recovered_exported",
+            "azu_direct_recovered_edited", "azu_direct_recovered_damaged", "azu_direct_recovered_lost", "azu_direct_recovered_waiting",
+            "azu_direct_recovered_time", "azu_direct_export_time_lost", "azu_direct_export_taken_differs", "azu_direct_recovered_taken",
+            "azu_direct_put_back_time_not_kept", "azu_direct_rescued_edited_too", "azu_direct_rescue_full",
+        )))
+        for (name in used) assertEquals(name, args(zh, name), args(en, name))
+        // 上限是 1 GB、照片沒被動到，要講清楚（Codex 第 25 項）
+        assertTrue(Regex("<string name=\"azu_direct_rescue_full\">(.*?)</string>").find(zh)!!.groupValues[1].let { it.contains("1 GB") && it.contains("照片沒有動") })
+    }
+}

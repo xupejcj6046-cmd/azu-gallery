@@ -1477,8 +1477,17 @@ fun android.content.Context.azuRescanAfterPutBack(path: String, r: AzuSafeWrite.
 
 /** 直接寫沒寫成的提示（照原因說；寫壞了放不回去要說寫入前的版本在哪） */
 fun android.content.Context.azuDirectFailMessage(r: AzuSafeWrite.DirectResult): String = when {
-    r.direct == AzuSafeWrite.Direct.RESCUED ->
-        r.exportedTo?.let { getString(R.string.azu_direct_rescued_to, it) } ?: getString(R.string.azu_direct_rescued)
+    r.direct == AzuSafeWrite.Direct.RESCUED -> {
+        // azu27 第七輪：這次編輯的結果也存了一份、匯出那份的修改時間／拍攝日期沒保住，都要說
+        val lines = ArrayList<String>()
+        lines.add(r.exportedTo?.let { getString(R.string.azu_direct_rescued_to, it) } ?: getString(R.string.azu_direct_rescued))
+        if (r.editedExported) lines.add(getString(R.string.azu_direct_rescued_edited_too))
+        if (!r.exportTimeKept) lines.add(getString(R.string.azu_direct_export_time_lost, 1))
+        if (!r.exportTakenKept) lines.add(getString(R.string.azu_direct_export_taken_differs, 1))
+        lines.joinToString("\n")
+    }
+    // azu27 第七輪（Codex 第 9 項）：沒存成、內容放回去了，但修改時間放不回去：照實說（已經留紀錄，下次開 App 再試）
+    r.putBack && !r.timeKept -> getString(R.string.azu_direct_put_back_time_not_kept)
     r.why == AzuSafeWrite.Why.TARGET_UNKNOWN -> getString(R.string.azu_direct_unknown_target)
     r.why == AzuSafeWrite.Why.TIME_UNKNOWN -> getString(R.string.azu_direct_time_unknown)
     r.why == AzuSafeWrite.Why.RESCUE_FULL -> getString(R.string.azu_direct_rescue_full)

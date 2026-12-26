@@ -127,11 +127,18 @@ class AzuMediaDatesTest {
         // （寫入前的時間在鎖裡讀），上層不再自己先算（行為見 AzuWriteTimeTest）
         val safe = java.io.File(root, "azu/AzuSafeWrite.kt").readText().replace("\r\n", "\n")
         val replace = safe.substringAfter("    fun replace(\n").substringBefore("\n    private fun replaceLocked(")
-        // azu27 第六輪（Claude 小 3）：基準是鎖裡讀到的實際時間；記憶卡上次沒改成時改用記下的（baseTime，行為見 AzuWriteTimeTest）
+        // azu27 第七輪（Codex 第 10 項）。原本斷言「記憶卡上次沒改成時改用記憶體裡記下的時間當基準」（baseTime）：
+        // 那跟規則（寫入前目標檔實際的修改時間 + 1 秒）不一樣。換成更嚴的：基準一律是鎖裡實際讀到的時間，
+        // 上次沒改成的先由「只差修改時間」的紀錄補上（行為見 AzuWriteTimeTest），而且整個檔不准再有記憶體裡記時間的那條路
         val lockAt = replace.indexOf("synchronized(lockFor(target.absolutePath))")
+        val settleAt = replace.indexOf("settlePendingTime(target.absolutePath")
         val readAt = replace.indexOf("val actual = if (existed) target.lastModified() else 0L")
-        assertTrue(lockAt in 0 until readAt)
-        assertTrue(readAt < replace.indexOf("AzuMediaDates.afterSave(existed, if (existed) baseTime(keyOf(target.absolutePath), actual) else 0L, newFileTime)"))
+        assertTrue(lockAt in 0 until settleAt)
+        assertTrue(settleAt < readAt)
+        assertTrue(readAt < replace.indexOf("AzuMediaDates.afterSave(existed, actual, newFileTime)"))
+        assertFalse(safe.contains("baseTime("))
+        assertFalse(safe.contains("intendedTimes"))
+        assertFalse(safe.contains("rememberIntended"))
         val edit = java.io.File(root, "activities/EditActivity.kt").readText().replace("\r\n", "\n")
         assertFalse(edit.contains("azuTimeAfterSave"))
         assertFalse(edit.contains("AzuMediaDates.afterSave("))

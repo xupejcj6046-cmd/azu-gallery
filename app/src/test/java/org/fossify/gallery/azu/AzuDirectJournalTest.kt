@@ -219,10 +219,14 @@ class AzuDirectJournalTest {
     fun cannotPutBack_exportsTheVersionBeforeSaving_andStopsWritingThatPhoto() {
         // Claude 建議 1、小問題 4：寫壞了又放不回去：寫入前的版本匯出到看得到的資料夾；這張這次 App 開著的期間不再直接寫
         val exported = File(tmp.root, "Pictures/阿梓相簿救回")
-        AzuSafeWrite.exporter = { file, name ->
+        val requests = ArrayList<AzuRescueCopy.Request>()
+        AzuSafeWrite.exporter = { request ->
+            requests.add(request)
             exported.mkdirs()
-            file.copyTo(File(exported, name))
-            "Pictures/阿梓相簿救回"
+            val dst = File(exported, request.name)
+            request.file.copyTo(dst)
+            if (request.time > 0L) dst.setLastModified(request.time)
+            AzuRescueCopy.Result("Pictures/阿梓相簿救回", dst.name)
         }
         val f = photo()
         var opens = 0
@@ -234,6 +238,13 @@ class AzuDirectJournalTest {
         assertEquals("Pictures/阿梓相簿救回", r.exportedTo)
         assertEquals(listOf<Byte>(1, 2, 3, 4, 5, 6), File(exported, f.name).readBytes().toList())
         assertTrue("匯出成功才清掉 App 裡那份、拿掉紀錄", rescue().listFiles().isNullOrEmpty() && AzuDirectJournal.all().isEmpty())
+        // azu27 第七輪（Codex 第 26 項、Claude 小問題 3）：寫入前那份帶原本的修改時間；這次編輯的結果也匯出一份（時間 = 寫入前 + 1 秒）
+        assertEquals(listOf("IMG_D.jpg", "IMG_D-編輯後.jpg"), requests.map { it.name })
+        assertEquals(listOf(t0, t0 + 1000L), requests.map { it.time })
+        assertEquals(t0, File(exported, f.name).lastModified())
+        assertTrue(r.editedExported)
+        assertEquals(List(8) { 9.toByte() }, File(exported, "IMG_D-編輯後.jpg").readBytes().toList())
+        assertTrue("暫存區也清掉", stage().listFiles().isNullOrEmpty())
         // 同一張再寫：直接擋下，目標不再被打開
         var openedAgain = false
         val again = write(target(f, open = { openedAgain = true; FileOutputStream(f) }), byteArrayOf(1))
@@ -245,7 +256,7 @@ class AzuDirectJournalTest {
 
     @Test
     fun cannotPutBack_exportFails_everythingStaysForTheNextLaunch() {
-        AzuSafeWrite.exporter = { _, _ -> null }
+        AzuSafeWrite.exporter = { null }
         val f = photo()
         var opens = 0
         val r = write(target(f, open = {
@@ -258,6 +269,9 @@ class AzuDirectJournalTest {
         assertEquals(listOf<Byte>(1, 2, 3, 4, 5, 6), kept.readBytes().toList())
         val e = AzuDirectJournal.all().single()
         assertEquals("紀錄留著，下次開 App 再匯出", kept.path, e.before)
+        // azu27 第七輪：這次編輯的結果也留著（搬進救援資料夾），匯不出去就什麼都不刪
+        assertEquals(List(8) { 9.toByte() }, rescue().listFiles()!!.single { it.name.startsWith("after-") }.readBytes().toList())
+        assertFalse(r.editedExported)
     }
 
     // ---------------------------------------------------------------- 時間
@@ -271,10 +285,19 @@ class AzuDirectJournalTest {
         assertFalse(r.timeKept)
         assertEquals(t0 + 1000L, s.time)
         assertFalse(s.applied)
-        // 新檔不知道來源時間（0）：本來就不用改，不算沒改成
+        // azu27 第七輪（Codex 第 9 項）：沒改成的留一筆「只差修改時間」的紀錄，重開 App 也在（下次再試）
+        AzuDirectJournal.resetForTest(journalDir)
+        val left = AzuDirectJournal.all().single()
+        assertEquals(AzuDirectJournal.TIME_NEW, left.phase)
+        assertEquals(f.absolutePath, left.target)
+        assertEquals(t0 + 1000L, left.wantTime)
+        assertEquals(1L, left.wantSize)
+        assertEquals(f.lastModified(), left.wroteTime)
+        // 新檔不知道來源時間（0）：本來就不用改，不算沒改成，也不留紀錄
         val g = File(tmp.root, "NEW.jpg")
         val r2 = write(target(g, setTime = { false }), byteArrayOf(7))
         assertTrue(r2.ok && r2.timeKept)
+        assertEquals(1, AzuDirectJournal.all().size)
     }
 
     @Test
@@ -285,6 +308,14 @@ class AzuDirectJournalTest {
         assertTrue(r.ok)
         assertFalse(r.timeKept)
         assertNotNull(s.key)
-        assertTrue(AzuDirectJournal.all().isEmpty())
+        // azu27 第七輪（Codex 第 9 項）。原本斷言「紀錄清掉了」——修改時間沒改成卻不留任何紀錄，就是 Codex 指出的問題。
+        // 換成更嚴的：寫入用的檔都清掉，但留一筆只管修改時間的紀錄（不帶寫入前版本、暫存檔的路徑），下次寫這張之前、下次開 App 再試
+        val left = AzuDirectJournal.all().single()
+        assertEquals(AzuDirectJournal.TIME_NEW, left.phase)
+        assertEquals(t0 + 1000L, left.newTime)
+        assertEquals("", left.before)
+        assertEquals("", left.stage)
+        assertTrue(left.timeOnly)
+        assertTrue(rescue().listFiles().isNullOrEmpty() && stage().listFiles().isNullOrEmpty())
     }
 }

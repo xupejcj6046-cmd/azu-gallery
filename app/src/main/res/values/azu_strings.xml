@@ -407,13 +407,25 @@
     <string name="azu_direct_rescued_to">Saving didn\'t complete and the photo may be incomplete. The version from before saving was saved to %1$s</string>
     <string name="azu_direct_unknown_target">Couldn\'t read what is currently at the destination, so nothing was saved to avoid overwriting it</string>
     <string name="azu_direct_time_unknown">Couldn\'t read this photo\'s current modification time, so nothing was saved</string>
-    <string name="azu_direct_rescue_full">The app\'s rescue folder is full, so nothing was saved. When the app is opened again it will try to move the rescued copies to Pictures/阿梓相簿救回</string>
+    <string name="azu_direct_rescue_full">The photos waiting to be rescued inside the app have reached the 1 GB limit, so nothing was saved and the photo was not touched. Reopen the app so it can move them to Pictures/阿梓相簿救回; free up some storage first if the phone is low on space</string>
     <string name="azu_direct_blocked">Saving into this photo failed a moment ago, so the app won\'t write into it again for now. Please use Save as</string>
     <string name="azu_direct_denied">No permission to write here, so nothing was saved</string>
-    <string name="azu_saved_time_not_kept">Saved, but this location doesn\'t let the app set the modification time (it isn\'t the original time + 1 second)</string>
+    <string name="azu_saved_time_not_kept">Saved, but this location doesn\'t let the app set the modification time (it isn\'t the original time + 1 second). The app will try again the next time it is opened</string>
     <string name="azu_resized_time_not_kept">%1$d photo(s) were resized, but this location doesn\'t let the app set their modification time</string>
     <string name="azu_direct_recovered_restored">%1$d photo(s) whose saving was interrupted last time were put back the way they were</string>
     <string name="azu_direct_recovered_exported">%1$d photo(s) whose saving was interrupted last time: the version from before saving was saved to %2$s</string>
     <string name="azu_revert_date_unsure">This original was backed up by an older version without its date taken, and the current date can\'t be confirmed as its own. To keep the date taken unchanged, it was not restored (the original is still kept)</string>
     <string name="azu_delete_forever_kept">%1$d item(s) could not be deleted and are still here</string>
+    <!-- azu27 第七輪：直接寫、開 App 救回的提示補齊（放不回去時編輯結果也存一份、修改時間放不回去、還有沒救回的） -->
+    <string name="azu_direct_rescued_edited_too">The result of this edit was saved too; its file name ends with -編輯後</string>
+    <string name="azu_direct_put_back_time_not_kept">Nothing was saved and the photo\'s content was put back, but its modification time couldn\'t be restored. The app will try again the next time it is opened</string>
+    <string name="azu_direct_export_time_lost">%1$d photo(s) saved to the rescue folder couldn\'t keep their original modification time</string>
+    <string name="azu_direct_export_taken_differs">%1$d photo(s) saved to the rescue folder may show a different date taken in the system gallery, and the app can\'t change it. The date taken stored inside the photo file is unchanged</string>
+    <string name="azu_direct_recovered_restored_no_time">%1$d photo(s) whose saving was interrupted last time had their content put back, but the modification time couldn\'t be restored. The app will try again the next time it is opened</string>
+    <string name="azu_direct_recovered_edited">The result of the last edit was saved too (%1$d file(s)); the file name ends with -編輯後</string>
+    <string name="azu_direct_recovered_damaged">For %1$d photo(s) the version from before saving no longer matches what was stored and may be incomplete. It was saved as it is to %2$s; the file name ends with -可能不完整</string>
+    <string name="azu_direct_recovered_lost">The version from before saving couldn\'t be found for: %1$s. Please open these photos and check that they are complete</string>
+    <string name="azu_direct_recovered_waiting">%1$d photo(s) still have the version from before saving kept inside the app; it couldn\'t be saved to %2$s this time and the app will try again the next time it is opened. Make sure the phone has free space and don\'t clear this app\'s data for now</string>
+    <string name="azu_direct_recovered_time">%1$d photo(s) whose saving was interrupted last time are fine, but the modification time couldn\'t be set. The app will try again the next time it is opened</string>
+    <string name="azu_direct_recovered_taken">After recovering photos whose saving was interrupted last time, %1$d photo(s) may show a different date taken in the system gallery and the app can\'t change it back. The date taken stored inside the photo file is unchanged</string>
 </resources>

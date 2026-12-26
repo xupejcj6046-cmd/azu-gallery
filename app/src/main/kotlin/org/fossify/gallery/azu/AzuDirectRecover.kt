@@ -8,10 +8,13 @@ import org.fossify.commons.extensions.getFileOutputStreamSync
 import org.fossify.commons.extensions.getFileUrisFromFileDirItems
 import org.fossify.commons.extensions.getFilenameFromPath
 import org.fossify.commons.extensions.getMimeType
+import org.fossify.commons.extensions.getParentPath
 import org.fossify.commons.extensions.getRealPathFromURI
 import org.fossify.commons.extensions.isRestrictedWithSAFSdk30
-import org.fossify.commons.extensions.rescanPaths
 import org.fossify.commons.extensions.tryFastDocumentDelete
+import org.fossify.commons.helpers.AzuHash
+import org.fossify.commons.helpers.AzuTakenKeep
+import org.fossify.commons.helpers.AzuTransfer
 import org.fossify.commons.models.FileDirItem
 import java.io.File
 import java.io.InputStream
@@ -32,7 +35,7 @@ fun Context.azuOpenTargetSync(path: String): OutputStream? {
     return getFileOutputStreamSync(path, path.getMimeType())
 }
 
-/** 直接寫原本沒有的檔、寫到一半失敗：刪掉這次寫的半份 */
+/** 直接寫原本沒有的檔、寫到一半失敗：刪掉這次寫的半份（呼叫的地方先證明過那是這次寫的） */
 fun Context.azuDeletePartialTarget(path: String) {
     try {
         val f = File(path)
@@ -48,23 +51,40 @@ fun Context.azuDirectTarget(path: String): AzuSafeWrite.DirectTarget = AzuSafeWr
     open = { azuOpenTargetSync(path) },
     read = { getFileInputStreamSync(path) },
     discard = { azuDeletePartialTarget(path) },
+    // azu27 第七輪（Codex 第 14 項）：寫入前媒體庫的拍攝時間記進紀錄，被砍掉、救回之後拿來核對
+    takenOf = { AzuDirectJournal.takenCode(AzuTakenKeep.before(this, path)) },
 )
 
 /**
  * azu27 第六輪（原則 4；Codex 第 7、20 項，Claude 建議 1）：開 App 時處理上次「直接寫到一半」留下的紀錄（[AzuDirectJournal]）。
  *
- * 只處理別的行程留下的（這個行程自己正在寫的不碰），每一筆在那張照片的寫入鎖裡看目標現在是哪一份：
- * - 跟這次要寫的新內容一模一樣：寫完了，只差收尾（修改時間改成該有的、清掉寫入前版本）。
- * - 跟寫入前一模一樣：根本沒動到（或已經放回），修改時間放回寫入前的、清掉。
- * - 停在半張（空的、或是新內容的開頭一段）：用寫入前的版本寫回去、讀回比對，修改時間放回寫入前的。
- * - 看不出來（讀不到、或內容是別的——可能是別的 App 後來改過）：目標不動，寫入前的版本匯出到看得到的資料夾。
- * 放回失敗也一樣匯出。匯出成功才清掉 App 裡那份；匯不出去就留著紀錄，下次開 App 再試（寧可多一份）。
+ * 只處理別的行程留下的（這個行程自己正在寫的不碰），每一筆在那張照片的寫入鎖裡看目標現在是哪一份。
+ *
+ * azu27 第七輪（原則 4「救回絕不覆蓋別人的修改」；Codex 第 6、7、8、9、14、24、26、30 項，Claude 建議 2、小問題 1～4）：
+ * - 跟這次要寫的新內容一模一樣：寫完了，只差收尾（修改時間改成該有的）。
+ * - 跟寫入前一模一樣：根本沒動到（或已經放回），修改時間放回寫入前的。
+ * - **證明得了**目標還停在那次寫到一半的樣子，才用寫入前的版本寫回去。三樣都要成立：
+ *   1. 內容：是空的，或是那次要寫的新內容的開頭一段（放回到一半被砍掉的：寫入前版本的開頭一段也算）；
+ *   2. 時間：目標檔的修改時間落在那次寫入還在寫的那段時間裡（紀錄檔的心跳，見 [inWriteWindow]）——之後又被動過就不算；
+ *   3. 沒有人正在寫：讀內容前後修改時間一樣，真的打開之前再看一次還是一樣。
+ *   原本只看第 1 樣，別的 App 之後改過、剛好清空或截短的檔也會被蓋回舊內容。
+ * - 證明不了、讀不到、放不回去：目標不動，寫入前的版本匯出到看得到的資料夾（帶原本的修改時間），這次編輯的結果也存一份。
+ *   匯出確認過才清掉 App 裡那份；匯不出去就留著紀錄，下次開 App 再試（寧可多一份）。
+ * - 寫入前的版本跟當初記下的對不上：絕不拿來放回、也絕不因此刪掉（原本會刪）；照現況匯出（檔名標明），確認過才收掉。
+ * - 修改時間改不上去：留一筆「只差修改時間」的紀錄，下次開 App 再試，不算完整救回（原本不看結果、直接清掉紀錄）。
+ * - 讀檔一律一塊一塊算雜湊、比開頭，整張不進記憶體。
  *
  * 救援資料夾裡沒有紀錄指著的檔（上一版留下的 before-／after-）：匯出後才刪。
  */
 object AzuDirectRecover {
     /** 救援資料夾裡沒有紀錄指著的檔，放多久才當成上一版留下的 */
     const val ORPHAN_AGE_MS = 10 * 60 * 1000L
+
+    /** 比修改時間的寬限：檔案系統的時間精度（FAT 是 2 秒）加上排程誤差 */
+    const val TIME_SLACK_MS = 3000L
+
+    /** 「只差修改時間」的紀錄最多留多久（目標一直讀不到、一直改不上去） */
+    const val TIME_ONLY_KEEP_MS = 30L * 24 * 60 * 60 * 1000
 
     /** 讀寫目標用的（單元測試換成假的） */
     class Io(
@@ -73,14 +93,20 @@ object AzuDirectRecover {
         val discard: (AzuDirectJournal.Entry) -> Unit,
         val timeOf: (AzuDirectJournal.Entry) -> Long,
         val setTime: (AzuDirectJournal.Entry, Long) -> Boolean,
-        /** 把 App 裡的檔匯出到看得到的資料夾（檔名用第二個參數），讀回比對過才回傳位置；失敗回傳 null */
-        val export: (File, String) -> String?,
+        /** 把 App 裡的檔匯出到看得到的資料夾：確定公開了、讀回雜湊相同才回傳結果；失敗回傳 null（見 [AzuRescueCopy.run]） */
+        val export: (AzuRescueCopy.Request) -> AzuRescueCopy.Result?,
+        /** 目標現在在不在：true 在、false 確定不在、null 看不出來（「只差修改時間」的紀錄用） */
+        val exists: (AzuDirectJournal.Entry) -> Boolean? = { null },
+        /** 目標現在的大小（不用讀內容就拿得到的；拿不到是 -1） */
+        val sizeOf: (AzuDirectJournal.Entry) -> Long = { -1L },
+        /** 這筆紀錄最後一次心跳（[AzuDirectJournal.beatOf]） */
+        val beatOf: (AzuDirectJournal.Entry) -> Long = { AzuDirectJournal.beatOf(it.op) },
     )
 
     class Done(
         /** 寫完了、這次只補收尾的 */
         val finished: Int = 0,
-        /** 停在半張、這次放回寫入前版本的 */
+        /** 停在半張、這次放回寫入前版本的（內容和修改時間都放回了） */
         val restored: Int = 0,
         /** 看不出來或放不回去、寫入前版本匯出的 */
         val exported: Int = 0,
@@ -89,16 +115,97 @@ object AzuDirectRecover {
         /** 匯出到哪裡（給提示用） */
         val exportedTo: String? = null,
         /**
-         * 這次救回動過目標的（寫回內容、改修改時間、刪掉沒寫完的新檔）。Android 11 以上要重新掃描這些，
-         * 媒體庫才會跟放回去的檔一致（被砍掉那一刻系統已經照寫到一半的檔掃描過，之後改回修改時間不會自己重掃）
+         * 這次救回動過目標的（寫回內容、改修改時間、刪掉沒寫完的新檔）。媒體庫要跟放回去的檔一致、
+         * 拍攝時間要跟寫入前記的一樣，見 [run]
          */
         val touched: List<AzuDirectJournal.Entry> = emptyList(),
+        /** [touched] 裡每一筆（用 op 查）現在該有的修改時間 */
+        val times: Map<String, Long> = emptyMap(),
+        /** 內容放回了、修改時間放不回去的（不算完整救回，紀錄留著下次再試） */
+        val restoredNoTime: Int = 0,
+        /** 修改時間還沒補上、紀錄留著的（全部） */
+        val timePending: Int = 0,
+        /** 其中這次救回才發現補不上的（要告訴使用者；之前就留著、這次重試還是不行的不再說） */
+        val timeToTell: Int = 0,
+        /** 之前沒補上、這次補上了的 */
+        val timeFixed: Int = 0,
+        /** 寫入前的版本跟當初記下的對不上、照現況匯出的 */
+        val damaged: Int = 0,
+        /** 寫入前的版本找不到了、沒辦法放回也沒得匯出的檔名 */
+        val lost: List<String> = emptyList(),
+        /** 這次編輯的結果也匯出了幾份 */
+        val edited: Int = 0,
+        /** 匯出了、但那一份的修改時間沒設成原本的 */
+        val exportTimeLost: Int = 0,
+        /** 匯出了、但那一份在媒體庫的拍攝時間跟寫入前記的不一樣（Android 11 以上 App 不能改） */
+        val exportTakenDiffers: Int = 0,
     )
+
+    /** 救回結果裡要告訴使用者的事（[AzuTempFiles] 換成文字） */
+    enum class Tell { RESTORED, RESTORED_NO_TIME, EXPORTED, EDITED, DAMAGED, LOST, WAITING, TIME, EXPORT_TIME, EXPORT_TAKEN }
+
+    class Line(val tell: Tell, val count: Int)
+
+    /**
+     * 這次救回要告訴使用者的每一項（Codex 第 30 項：原本只說放回幾張、匯出幾張；匯不出去還在等的、對不上的、找不到的都沒說）。
+     * 只補了收尾的（[Done.finished]）、之前就留著這次還是補不上修改時間的不用再說
+     */
+    fun tell(done: Done): List<Line> {
+        val out = ArrayList<Line>()
+        fun add(tell: Tell, count: Int) {
+            if (count > 0) out.add(Line(tell, count))
+        }
+        add(Tell.RESTORED, done.restored)
+        add(Tell.RESTORED_NO_TIME, done.restoredNoTime)
+        add(Tell.EXPORTED, done.exported)
+        add(Tell.EDITED, done.edited)
+        add(Tell.DAMAGED, done.damaged)
+        add(Tell.LOST, done.lost.size)
+        add(Tell.WAITING, done.waiting)
+        // 內容放回了、時間放不回去的已經在上面說了
+        add(Tell.TIME, done.timeToTell - done.restoredNoTime)
+        add(Tell.EXPORT_TIME, done.exportTimeLost)
+        add(Tell.EXPORT_TAKEN, done.exportTakenDiffers)
+        return out
+    }
+
+    private class Tally {
+        var finished = 0
+        var restored = 0
+        var exported = 0
+        var waiting = 0
+        var exportedTo: String? = null
+        var restoredNoTime = 0
+        var timePending = 0
+        var timeToTell = 0
+        var timeFixed = 0
+        var damaged = 0
+        val lost = ArrayList<String>()
+        var edited = 0
+        var exportTimeLost = 0
+        var exportTakenDiffers = 0
+        val times = HashMap<String, Long>()
+
+        fun exportedOne(r: AzuRescueCopy.Result) {
+            if (exportedTo == null) exportedTo = r.to
+            if (!r.timeKept) exportTimeLost++
+            if (!r.takenKept) exportTakenDiffers++
+        }
+    }
 
     /** 開 App 時（背景執行緒）：照紀錄救回別的行程留下、直接寫到一半的照片 */
     fun run(context: Context): Done {
         val app = context.applicationContext
         fun uri(e: AzuDirectJournal.Entry) = Uri.parse(e.target)
+        fun pathOf(e: AzuDirectJournal.Entry): String? = if (!e.isUri) {
+            e.target
+        } else {
+            try {
+                app.getRealPathFromURI(uri(e))
+            } catch (ignored: Exception) {
+                null
+            }
+        }
         val io = Io(
             read = { e -> if (e.isUri) app.contentResolver.openInputStream(uri(e)) else app.getFileInputStreamSync(e.target) },
             open = { e -> if (e.isUri) app.contentResolver.openOutputStream(uri(e), "wt") else app.azuOpenTargetSync(e.target) },
@@ -112,42 +219,79 @@ object AzuDirectRecover {
                     AzuSafeWrite.setTimeChecked(File(e.target), t)
                 }
             },
-            export = { f, name -> AzuRescueExport.export(app, f, name) },
+            export = { r -> AzuRescueExport.export(app, r) },
+            exists = { e ->
+                if (e.isUri) {
+                    null
+                } else if (app.getDoesFilePathExist(e.target)) {
+                    true
+                } else if (app.getDoesFilePathExist(e.target.getParentPath())) {
+                    false // 資料夾在、檔不在：確定不在了
+                } else {
+                    null // 連資料夾都看不到（記憶卡沒插？）：看不出來
+                }
+            },
+            sizeOf = { e -> if (e.isUri) -1L else File(e.target).let { f -> if (f.isFile) f.length() else -1L } },
         )
         val done = recover(AzuDirectJournal.all(), AzuSafeWrite.processToken, File(app.filesDir, AzuSafeWrite.RESCUE_DIR), io, System.currentTimeMillis()) { e, block ->
-            val lockPath = if (e.isUri) {
-                try {
-                    app.getRealPathFromURI(uri(e))
-                } catch (ignored: Exception) {
-                    null
-                }
-            } else {
-                e.target
-            }
-            AzuSafeWrite.withDirectLock(AzuSafeWrite.directKey(lockPath, e.target), block)
+            AzuSafeWrite.withDirectLock(AzuSafeWrite.directKey(pathOf(e), e.target), block)
         }
-        // Android 11 以上：放回、補時間、刪掉半張之後重新掃描，媒體庫的修改時間、大小（和照修改時間推算的拍攝時間）才會跟檔案一致。
-        // Android 8～10 不重新掃描（被砍掉時系統沒有自己掃，媒體庫還是原本的；重掃反而可能蓋掉使用者手動修過的拍攝日期）
-        if (org.fossify.commons.helpers.isRPlus()) {
-            val paths = done.touched.mapNotNull { e ->
-                if (!e.isUri) {
-                    e.target
-                } else {
+        settleMediaStore(app, done, ::pathOf)
+        return done
+    }
+
+    /**
+     * 救回動過的目標，媒體庫要跟著對：
+     * - Android 11 以上：重新掃描（被砍掉那一刻系統已經照寫到一半的檔掃過，之後改回修改時間不會自己重掃），
+     *   修改時間、大小才會跟檔案一致。拍攝時間 App 不能寫：掃完只比對，跟寫入前記下的不一樣就告訴使用者（Codex 第 14 項）。
+     * - Android 8～10：不重新掃描（直接寫檔不會觸發系統掃描，媒體庫還是寫入前的；重掃反而可能蓋掉使用者手動修過的拍攝日期）。
+     *   但不再只是假設：拿寫入前記下的拍攝時間對一次，不一樣就放回原值（只寫「保住原值」）。
+     */
+    private fun settleMediaStore(app: Context, done: Done, pathOf: (AzuDirectJournal.Entry) -> String?) {
+        class Item(val path: String, val time: Long, val taken: AzuTakenKeep.Taken?)
+
+        fun known(t: AzuTakenKeep.Taken?) = t is AzuTakenKeep.Taken.Value || t is AzuTakenKeep.Taken.Null
+        val items = done.touched.mapNotNull { e ->
+            pathOf(e)?.let { Item(it, done.times[e.op] ?: 0L, AzuDirectJournal.takenOf(e.taken)) }
+        }.distinctBy { it.path }
+        if (items.isEmpty()) return
+        fun tell(count: Int) {
+            if (count > 0) AzuNotice.postImportant(app.getString(org.fossify.gallery.R.string.azu_direct_recovered_taken, count))
+        }
+        try {
+            if (org.fossify.commons.helpers.isRPlus()) {
+                items.forEach { item -> item.taken?.takeIf { known(it) }?.let { AzuTakenKeep.keepCommitted(item.path, it) } }
+                val byPath = items.associateBy { it.path }
+                val differs = java.util.concurrent.atomic.AtomicInteger(0)
+                val left = java.util.concurrent.atomic.AtomicInteger(items.size)
+                AzuTakenKeep.scanFiles(app, items.map { it.path }) { path ->
                     try {
-                        app.getRealPathFromURI(uri(e))
-                    } catch (ignored: Exception) {
-                        null
+                        val item = byPath[path]
+                        if (item != null) {
+                            // 檔案時間改不回去的（掃描會拿現在的時間登記），把媒體庫的修改時間改回該有的
+                            AzuKeepDates.afterRescan(app, path, item.time)
+                            val taken = item.taken
+                            if (taken != null && known(taken) && !AzuTakenKeep.settled(app, path, taken)) differs.incrementAndGet()
+                        }
+                    } finally {
+                        if (left.decrementAndGet() == 0) tell(differs.get())
                     }
                 }
-            }.distinct()
-            if (paths.isNotEmpty()) {
-                try {
-                    app.rescanPaths(ArrayList(paths))
-                } catch (ignored: Exception) {
+            } else {
+                var differs = 0
+                for (item in items) {
+                    val taken = item.taken ?: continue
+                    if (!known(taken)) continue
+                    try {
+                        val action = AzuTakenKeep.decide(taken, AzuTakenKeep.before(app, item.path))
+                        if (action !is AzuTakenKeep.Action.None && !AzuTakenKeep.write(app, item.path, action)) differs++
+                    } catch (ignored: Exception) {
+                    }
                 }
+                tell(differs)
             }
+        } catch (ignored: Exception) {
         }
-        return done
     }
 
     fun recover(
@@ -158,174 +302,341 @@ object AzuDirectRecover {
         now: Long = System.currentTimeMillis(),
         inLock: (AzuDirectJournal.Entry, () -> Unit) -> Unit = { _, block -> block() },
     ): Done {
-        var finished = 0
-        var restored = 0
-        var exported = 0
-        var waiting = 0
-        var exportedTo: String? = null
-        val touched = LinkedHashSet<AzuDirectJournal.Entry>()
+        val tally = Tally()
+        val touched = LinkedHashMap<String, AzuDirectJournal.Entry>()
         val tracked = Io(
             read = io.read,
-            open = { e -> touched.add(e); io.open(e) },
-            discard = { e -> touched.add(e); io.discard(e) },
+            open = { e -> touched[e.op] = e; io.open(e) },
+            discard = { e -> touched[e.op] = e; io.discard(e) },
             timeOf = io.timeOf,
-            setTime = { e, t -> touched.add(e); io.setTime(e, t) },
+            setTime = { e, t -> touched[e.op] = e; io.setTime(e, t) },
             export = io.export,
+            exists = io.exists,
+            sizeOf = io.sizeOf,
+            beatOf = io.beatOf,
         )
         for (e in entries) {
             if (e.token == token) continue
             try {
                 inLock(e) {
-                    when (val o = one(e, rescueDir, tracked)) {
-                        Outcome.FINISHED -> finished++
-                        Outcome.UNTOUCHED -> Unit
-                        Outcome.RESTORED -> restored++
-                        is Outcome.EXPORTED -> {
-                            exported++
-                            if (exportedTo == null) exportedTo = o.to
-                        }
-                        Outcome.WAITING -> waiting++
-                    }
+                    if (e.timeOnly) timeOnly(e, tracked, now, tally) else one(e, rescueDir, tracked, tally)
                 }
             } catch (ignored: Exception) {
-                waiting++
+                tally.waiting++
             }
         }
         // 上一版留下、沒有紀錄指著的救援檔：匯出後才刪（匯不出去就留著）。
         // 剛建的不碰（這個行程正在直接寫的那張，寫入前版本存好了、紀錄還沒寫進去的那一下）
         rescueDir.listFiles()?.forEach { f ->
-            if (f.isFile && !AzuDirectJournal.uses(f) && now - f.lastModified() > ORPHAN_AGE_MS) {
-                val to = try {
-                    io.export(f, f.name.removePrefix("before-").removePrefix("after-"))
-                } catch (ignored: Exception) {
-                    null
-                }
-                if (to != null) {
-                    if (exportedTo == null) exportedTo = to
-                    exported++
-                    f.delete()
-                } else {
-                    waiting++
-                }
+            if (!f.isFile || now - f.lastModified() <= ORPHAN_AGE_MS) return@forEach
+            if (f.name.endsWith(AzuSafeWrite.PART_SUFFIX)) {
+                // 存到一半就被砍掉的（還沒改成正式檔名 = 還沒記紀錄、目標還沒被打開）：不是救援檔，清掉
+                f.delete()
+                return@forEach
             }
-        }
-        return Done(finished, restored, exported, waiting, exportedTo, touched.toList())
-    }
-
-    private sealed class Outcome {
-        object FINISHED : Outcome()
-        object UNTOUCHED : Outcome()
-        object RESTORED : Outcome()
-        class EXPORTED(val to: String) : Outcome()
-        object WAITING : Outcome()
-    }
-
-    private fun one(e: AzuDirectJournal.Entry, rescueDir: File, io: Io): Outcome {
-        val before = e.before.takeIf { it.isNotEmpty() }?.let { File(it) }
-        val beforeOk = before != null && before.isFile && before.length() == e.beforeSize && AzuSafeWrite.sha256(before) == e.beforeSha
-        val stage = File(e.stage)
-        val target = readAll(e, io)
-        val now = target?.let { sha(it) }
-
-        fun cleanup() {
-            before?.delete()
-            if (!e.keepStage) stage.delete()
-            File(rescueDir, "after-" + stage.name).takeIf { !e.keepStage }?.delete()
-            AzuDirectJournal.remove(e.op)
-        }
-
-        fun putTime(t: Long) {
-            if (t <= 0L) return
-            try {
-                if (!AzuMediaDates.sameTime(io.timeOf(e), t)) io.setTime(e, t)
-            } catch (ignored: Exception) {
-            }
-        }
-
-        fun exportBefore(): Outcome {
-            if (!beforeOk) {
-                // 寫入前的版本不見或壞了（不應該發生）：沒東西可給，紀錄留著也沒用
-                cleanup()
-                return Outcome.UNTOUCHED
-            }
-            val to = try {
-                io.export(before!!, e.name)
+            if (AzuDirectJournal.uses(f)) return@forEach
+            // 檔名是亂碼（看不出原本叫什麼）：用它存下來的時間取名（Claude 小問題 4），修改時間也帶過去
+            val r = try {
+                io.export(AzuRescueCopy.Request(f, AzuRescueCopy.orphanName(f.name, f.lastModified()), f.lastModified()))
             } catch (ignored: Exception) {
                 null
             }
-            if (to == null) return Outcome.WAITING
-            cleanup()
-            return Outcome.EXPORTED(to)
+            if (r != null) {
+                tally.exportedOne(r)
+                tally.exported++
+                f.delete()
+            } else {
+                tally.waiting++
+            }
+        }
+        return Done(
+            tally.finished, tally.restored, tally.exported, tally.waiting, tally.exportedTo, touched.values.toList(), tally.times,
+            tally.restoredNoTime, tally.timePending, tally.timeToTell, tally.timeFixed, tally.damaged, tally.lost, tally.edited,
+            tally.exportTimeLost, tally.exportTakenDiffers,
+        )
+    }
+
+    /**
+     * 目標檔現在的修改時間 [targetTime] 落在「那次寫入還在寫的那段時間」裡：不早於開始寫（[startedAt]，紀錄寫好的時間）、
+     * 不晚於那個行程最後一次心跳（[lastBeat]）再多一個心跳間隔。兩頭各留 [TIME_SLACK_MS]。讀不到時間的不算。
+     * 之後又被別人寫過的檔，修改時間會比最後一次心跳晚——那就證明不了是那次留下的。
+     */
+    fun inWriteWindow(targetTime: Long, startedAt: Long, lastBeat: Long): Boolean =
+        targetTime > 0L && lastBeat > 0L && targetTime >= startedAt - TIME_SLACK_MS &&
+            targetTime <= lastBeat + AzuDirectJournal.BEAT_MS + TIME_SLACK_MS
+
+    /**
+     * 目標檔現在的修改時間 [cur] 還是「內容確認當下」記下的 [wroteTime]（差在檔案系統的時間精度以內）：之後沒有再被動過。
+     * 只拿來決定要不要補修改時間（不動內容）
+     */
+    fun sameAsWritten(cur: Long, wroteTime: Long): Boolean = cur > 0L && wroteTime > 0L && Math.abs(cur - wroteTime) <= TIME_SLACK_MS
+
+    private enum class Kept { NONE, OK, MISMATCH, MISSING }
+
+    /** App 裡留的那份檔現在的狀態：大小、雜湊都跟紀錄一樣才是 OK */
+    private fun stateOf(file: File?, size: Long, sha: String): Kept = when {
+        file == null -> Kept.NONE
+        !file.isFile -> Kept.MISSING
+        file.length() != size -> Kept.MISMATCH
+        AzuHash.sha256({ file.inputStream() }) != sha -> Kept.MISMATCH
+        else -> Kept.OK
+    }
+
+    private fun timeOrZero(io: Io, e: AzuDirectJournal.Entry): Long = try {
+        io.timeOf(e)
+    } catch (ignored: Exception) {
+        0L
+    }
+
+    /** 這次要寫的新內容現在放在哪：暫存區原位，或已經搬進救援區（after-）；都不在是 null */
+    private fun stageOf(e: AzuDirectJournal.Entry, rescueDir: File): File? {
+        if (e.stage.isEmpty()) return null
+        val at = File(e.stage)
+        if (at.isFile) return at
+        return File(rescueDir, "after-" + at.name).takeIf { it.isFile }
+    }
+
+    private fun one(e: AzuDirectJournal.Entry, rescueDir: File, io: Io, tally: Tally) {
+        val before = e.before.takeIf { it.isNotEmpty() }?.let { File(it) }
+        val beforeState = stateOf(before, e.beforeSize, e.beforeSha)
+        val stage = stageOf(e, rescueDir)
+        val stageOk = stateOf(stage, e.newSize, e.newSha) == Kept.OK
+
+        // 目標現在的樣子：一塊一塊讀、算雜湊（整張不進記憶體）。讀之前、之後各看一次修改時間，一樣才算「沒有人正在寫它」
+        val seenTime = timeOrZero(io, e)
+        var size = -1L
+        val sha = AzuHash.sha256({ io.read(e) }) { size = it }
+        val steady = sha != null && timeOrZero(io, e) == seenTime
+
+        /** 收掉 App 裡這一筆用的檔。[record] = 紀錄也拿掉（還要留著補修改時間的不拿） */
+        fun cleanup(record: Boolean) {
+            before?.delete()
+            if (!e.keepStage) {
+                File(e.stage).delete()
+                File(rescueDir, "after-" + File(e.stage).name).delete()
+            }
+            if (record) AzuDirectJournal.remove(e.op)
         }
 
-        // 1. 寫完了（只差收尾）
-        if (target != null && target.size.toLong() == e.newSize && now == e.newSha) {
-            putTime(e.newTime)
-            cleanup()
-            return Outcome.FINISHED
-        }
-        // 2. 根本沒動到（或已經放回）
-        if (target != null && before != null && target.size.toLong() == e.beforeSize && now == e.beforeSha) {
-            putTime(e.beforeTime)
-            cleanup()
-            return Outcome.UNTOUCHED
-        }
-        // 3. 停在半張：空的，或是新內容的開頭一段（暫存檔還在才比得出來）
-        val partial = target != null && target.size.toLong() < e.newSize && (target.isEmpty() || isPrefixOf(target, stage))
-        if (before == null) {
-            // 原本沒有這個檔：寫到一半的半份能證明是這次寫的才刪，不然不動
-            if (partial) try {
-                io.discard(e)
-            } catch (ignored: Exception) {
-            }
-            cleanup()
-            return Outcome.UNTOUCHED
-        }
-        if (partial && beforeOk) {
-            val back = try {
-                io.open(e)?.use { o -> before!!.inputStream().use { it.copyTo(o) }; o.flush(); true } ?: false
+        /**
+         * 內容確認好了，補修改時間。回傳 true = 對了（或本來就不用改）。
+         * 改不上去回傳 false，這一筆改記成「只差修改時間」（[phase]），下次開 App、下次寫這一張之前再試（Codex 第 9 項：原本不看結果就清掉紀錄）
+         */
+        fun settleTime(want: Long, phase: String): Boolean {
+            if (want <= 0L) return true
+            tally.times[e.op] = want
+            if (AzuMediaDates.sameTime(timeOrZero(io, e), want)) return true
+            val set = try {
+                io.setTime(e, want)
             } catch (ignored: Exception) {
                 false
             }
-            val check = if (back) readAll(e, io) else null
-            if (check != null && check.size.toLong() == e.beforeSize && sha(check) == e.beforeSha) {
-                putTime(e.beforeTime)
-                cleanup()
-                return Outcome.RESTORED
-            }
+            if (set) return true
+            // 留下的這一筆只管修改時間：App 裡的檔（下面會收掉）、寫入前的拍攝時間（這次救回就核對，之後使用者可能自己改過）都不再帶著
+            AzuDirectJournal.put(
+                e.copy(phase = phase, wroteTime = timeOrZero(io, e), tries = e.tries + 1, before = "", stage = "", taken = AzuDirectJournal.NO_TAKEN)
+            )
+            tally.timePending++
+            tally.timeToTell++
+            return false
         }
-        // 4. 看不出來、或放不回去：目標不動，寫入前的版本匯出
-        return exportBefore()
-    }
 
-    private fun sha(b: ByteArray): String =
-        java.security.MessageDigest.getInstance("SHA-256").digest(b).joinToString("") { "%02x".format(it) }
+        // 1. 寫完了（只差收尾）
+        if (sha != null && size == e.newSize && sha == e.newSha) {
+            cleanup(record = settleTime(e.newTime, AzuDirectJournal.TIME_NEW))
+            tally.finished++
+            return
+        }
+        // 2. 根本沒動到（或已經放回）
+        if (sha != null && before != null && size == e.beforeSize && sha == e.beforeSha) {
+            cleanup(record = settleTime(e.beforeTime, AzuDirectJournal.TIME_BEFORE))
+            return
+        }
 
-    /** 整份讀進來（直接寫只用在照片，最多幾十 MB）；讀不到回傳 null */
-    private fun readAll(e: AzuDirectJournal.Entry, io: Io): ByteArray? = try {
-        io.read(e)?.use { it.readBytes() }
-    } catch (ignored: Exception) {
-        null
-    } catch (ignored: OutOfMemoryError) {
-        null
-    }
+        // 3. 證明得了目標還停在那次寫到一半的樣子嗎（內容、時間、沒有人正在寫，三樣都要）
+        fun headOf(whole: File, wholeSize: Long) = size < wholeSize && AzuTransfer.samePrefix({ whole.inputStream() }, { io.read(e) }, size)
+        val ourContent = steady && (
+            size == 0L ||
+                (stageOk && headOf(stage!!, e.newSize)) ||
+                // 放回到一半又被砍掉的：目標是「寫入前版本的開頭一段」（Claude 小問題 1）
+                (e.phase == AzuDirectJournal.RESTORING && beforeState == Kept.OK && headOf(before!!, e.beforeSize))
+            )
+        val ours = ourContent && inWriteWindow(seenTime, e.at, io.beatOf(e))
 
-    private fun isPrefixOf(head: ByteArray, stage: File): Boolean = try {
-        if (!stage.isFile || stage.length() < head.size) {
-            false
-        } else {
-            stage.inputStream().use { s ->
-                val buf = ByteArray(head.size)
-                var read = 0
-                while (read < buf.size) {
-                    val n = s.read(buf, read, buf.size - read)
-                    if (n < 0) break
-                    read += n
+        /** 真的要動目標之前再看一次：修改時間（拿得到大小的也看大小）跟剛剛讀內容的時候一樣 */
+        fun stillAsSeen(): Boolean {
+            if (timeOrZero(io, e) != seenTime) return false
+            val n = try {
+                io.sizeOf(e)
+            } catch (ignored: Exception) {
+                -1L
+            }
+            return n < 0L || n == size
+        }
+
+        fun export(file: File, name: String, time: Long, taken: String = AzuDirectJournal.NO_TAKEN): AzuRescueCopy.Result? = try {
+            io.export(AzuRescueCopy.Request(file, name, time, taken))
+        } catch (ignored: Exception) {
+            null
+        }
+
+        // 這次編輯的結果也存一份（Claude 小問題 3：原本匯出寫入前版本之後就把它刪了）。復原原圖時那一份是原圖備份本身：不匯出、不刪。
+        // 匯不出去的留在救援資料夾，之後當成沒有紀錄的救援檔再匯出；還在暫存區的回傳出來，等寫入前那份收掉（有位置了）再搬進去
+        fun settleEdited(): File? {
+            if (e.keepStage || stage == null) return null
+            if (!stageOk) {
+                stage.delete()
+                return null
+            }
+            val r = export(stage, AzuRescueCopy.editedName(e.name), e.newTime)
+            if (r != null) {
+                stage.delete()
+                tally.edited++
+                tally.exportedOne(r)
+                return null
+            }
+            return stage.takeIf { it.parentFile?.absolutePath != rescueDir.absolutePath }
+        }
+
+        if (before == null) {
+            // 原本沒有這個檔：寫到一半的半份證明得了是那次寫的才刪，不然不動。這次要存的內容還在的話存一份到看得到的資料夾
+            if (ours && stillAsSeen()) {
+                try {
+                    io.discard(e)
+                } catch (ignored: Exception) {
                 }
-                read == buf.size && buf.contentEquals(head)
+            }
+            val left = settleEdited()
+            AzuDirectJournal.remove(e.op)
+            left?.let { AzuSafeWrite.moveIntoRescue(it, rescueDir) }
+            return
+        }
+
+        if (ours && beforeState == Kept.OK) {
+            // 目標沒變才記下「正在放回」（記不下來就不放）：放回到一半又被砍掉，下次認得出那半份。期間照樣打心跳。
+            // 記好之後、真的打開之前再看一次（記那一下要寫到儲存裝置上，會花一點時間）
+            val back = AzuDirectJournal.beating(e.op) {
+                stillAsSeen() &&
+                    (e.phase == AzuDirectJournal.RESTORING || AzuDirectJournal.put(e.copy(phase = AzuDirectJournal.RESTORING))) &&
+                    stillAsSeen() &&
+                    try {
+                        io.open(e)?.use { o ->
+                            before.inputStream().use { AzuHash.copy(it, o) }
+                            true
+                        } ?: false
+                    } catch (ignored: Exception) {
+                        false
+                    }
+            }
+            if (back) {
+                var n = -1L
+                if (AzuHash.sha256({ io.read(e) }) { n = it } == e.beforeSha && n == e.beforeSize) {
+                    val timed = settleTime(e.beforeTime, AzuDirectJournal.TIME_BEFORE)
+                    cleanup(record = timed)
+                    // 內容放回了、修改時間放不回去：不算完整救回（Codex 第 9 項）
+                    if (timed) tally.restored++ else tally.restoredNoTime++
+                    return
+                }
             }
         }
-    } catch (ignored: Exception) {
-        false
+
+        // 4. 證明不了、讀不到、放不回去：目標不動，寫入前的版本匯出到看得到的資料夾（確認過才收掉 App 裡這份）
+        when (beforeState) {
+            Kept.OK -> {
+                val r = export(before, e.name, e.beforeTime, e.taken)
+                if (r == null) {
+                    tally.waiting++
+                    return
+                }
+                val left = settleEdited()
+                before.delete()
+                AzuDirectJournal.remove(e.op)
+                left?.let { AzuSafeWrite.moveIntoRescue(it, rescueDir) }
+                tally.exported++
+                tally.exportedOne(r)
+            }
+
+            Kept.MISMATCH -> {
+                // 寫入前的版本跟當初記下的對不上（Codex 第 7 項）：不能拿來放回，也絕不因此刪掉（原本直接刪）。
+                // 照現況匯出、檔名標明；匯出那份讀回雜湊相同、確定公開了，才收掉 App 裡這份
+                val r = export(before, AzuRescueCopy.damagedName(e.name), e.beforeTime, e.taken)
+                if (r == null) {
+                    tally.waiting++
+                    return
+                }
+                val left = settleEdited()
+                before.delete()
+                AzuDirectJournal.remove(e.op)
+                left?.let { AzuSafeWrite.moveIntoRescue(it, rescueDir) }
+                tally.damaged++
+                tally.exportedOne(r)
+            }
+
+            else -> {
+                // 紀錄說有寫入前的版本，檔卻不在了：沒有東西可以放回或匯出。告訴使用者是哪一張；這次編輯的結果還在就存一份
+                val left = settleEdited()
+                AzuDirectJournal.remove(e.op)
+                left?.let { AzuSafeWrite.moveIntoRescue(it, rescueDir) }
+                tally.lost.add(e.name)
+            }
+        }
+    }
+
+    /**
+     * 「只差修改時間」的紀錄：再試一次。目標還是內容確認當下的那一份（修改時間、大小跟記下的一樣）才補；
+     * 對不上 = 之後被別人動過，紀錄作廢、不碰。還是改不上去就留著（最多留 [TIME_ONLY_KEEP_MS]）
+     */
+    private fun timeOnly(e: AzuDirectJournal.Entry, io: Io, now: Long, tally: Tally) {
+        val want = e.wantTime
+        fun drop() = AzuDirectJournal.remove(e.op)
+        if (want <= 0L) {
+            drop()
+            return
+        }
+        val exists = try {
+            io.exists(e)
+        } catch (ignored: Exception) {
+            null
+        }
+        if (exists == false) {
+            drop()
+            return
+        }
+        val expired = now - e.at > TIME_ONLY_KEEP_MS
+        val cur = timeOrZero(io, e)
+        if (cur <= 0L) {
+            // 現在讀不到（記憶卡沒插？）：留著下次再看
+            if (expired) drop() else tally.timePending++
+            return
+        }
+        if (AzuMediaDates.sameTime(cur, want)) {
+            drop()
+            return
+        }
+        val size = try {
+            io.sizeOf(e)
+        } catch (ignored: Exception) {
+            -1L
+        }
+        if (!sameAsWritten(cur, e.wroteTime) || (size >= 0L && size != e.wantSize)) {
+            drop()
+            return
+        }
+        val set = try {
+            io.setTime(e, want)
+        } catch (ignored: Exception) {
+            false
+        }
+        if (set) {
+            drop()
+            tally.times[e.op] = want
+            tally.timeFixed++
+        } else if (expired) {
+            drop()
+        } else {
+            // 還是不行：留著下次再試。發現的當下已經說過（存檔時的提示，或那次救回的通知），不再每次開 App 都說
+            AzuDirectJournal.put(e.copy(tries = e.tries + 1))
+            tally.timePending++
+        }
     }
 }

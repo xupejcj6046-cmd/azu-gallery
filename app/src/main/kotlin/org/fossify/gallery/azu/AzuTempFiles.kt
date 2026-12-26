@@ -1,6 +1,8 @@
 package org.fossify.gallery.azu
 
 import android.content.Context
+import org.fossify.gallery.R
+import org.fossify.gallery.extensions.azuDirectFailMessage
 import org.fossify.gallery.helpers.TEMP_FOLDER_NAME
 import java.io.File
 
@@ -18,6 +20,28 @@ import java.io.File
 object AzuTempFiles {
     private const val DAY_MS = 24L * 60 * 60 * 1000
 
+    /**
+     * 開 App 救回的結果寫成給使用者看的話，一項一行（azu27 第七輪，Codex 第 30 項：匯不出去還在等的、
+     * 跟當初存的對不上的、找不到的、修改時間／拍攝日期沒保住的都要說，原本只說放回幾張、匯出幾張）
+     */
+    private fun recoverNotice(app: Context, done: AzuDirectRecover.Done): String {
+        val to = done.exportedTo ?: AzuRescueExport.shownPath
+        return AzuDirectRecover.tell(done).joinToString("\n") { line ->
+            when (line.tell) {
+                AzuDirectRecover.Tell.RESTORED -> app.getString(R.string.azu_direct_recovered_restored, line.count)
+                AzuDirectRecover.Tell.RESTORED_NO_TIME -> app.getString(R.string.azu_direct_recovered_restored_no_time, line.count)
+                AzuDirectRecover.Tell.EXPORTED -> app.getString(R.string.azu_direct_recovered_exported, line.count, to)
+                AzuDirectRecover.Tell.EDITED -> app.getString(R.string.azu_direct_recovered_edited, line.count)
+                AzuDirectRecover.Tell.DAMAGED -> app.getString(R.string.azu_direct_recovered_damaged, line.count, to)
+                AzuDirectRecover.Tell.LOST -> app.getString(R.string.azu_direct_recovered_lost, done.lost.joinToString("、"))
+                AzuDirectRecover.Tell.WAITING -> app.getString(R.string.azu_direct_recovered_waiting, line.count, AzuRescueExport.shownPath)
+                AzuDirectRecover.Tell.TIME -> app.getString(R.string.azu_direct_recovered_time, line.count)
+                AzuDirectRecover.Tell.EXPORT_TIME -> app.getString(R.string.azu_direct_export_time_lost, line.count)
+                AzuDirectRecover.Tell.EXPORT_TAKEN -> app.getString(R.string.azu_direct_export_taken_differs, line.count)
+            }
+        }
+    }
+
     fun cleanupInBackground(context: Context) {
         AzuSafeWrite.init(context.applicationContext.filesDir, context.applicationContext.noBackupFilesDir)
         // azu27 第六輪（原則 2）：丟回收桶「處理中」的紀錄（幾個小檔，啟動時讀進來；回收桶那幾份馬上受保護）
@@ -34,18 +58,20 @@ object AzuTempFiles {
             AzuDirectJournal.init(File(app.noBackupFilesDir, "azu_direct_pending"))
         } catch (ignored: Exception) {
         }
-        AzuSafeWrite.exporter = { f, name -> AzuRescueExport.export(app, f, name) }
+        AzuSafeWrite.exporter = { request -> AzuRescueExport.export(app, request) }
+        // azu27 第七輪（Codex 第 30 項）：一定要讓使用者看到的通知存檔（還沒按確定的，下次開 App 再顯示）；
+        // 寫壞了放不回去的當下，除了跳提示也用這個再說一次
+        try {
+            AzuNotice.init(File(app.noBackupFilesDir, "azu_notice.txt"))
+        } catch (ignored: Exception) {
+        }
+        AzuSafeWrite.onRescued = { name, r -> AzuNotice.postImportant(name + "\n" + app.azuDirectFailMessage(r)) }
         val cache = app.cacheDir ?: return
         Thread {
             // 上次直接寫到一半被砍掉的：先照紀錄放回或匯出（要用暫存區的檔比對，所以在清暫存區之前做）
             try {
-                val done = AzuDirectRecover.run(app)
-                val parts = ArrayList<String>()
-                if (done.restored > 0) parts.add(app.getString(org.fossify.gallery.R.string.azu_direct_recovered_restored, done.restored))
-                if (done.exported > 0) {
-                    parts.add(app.getString(org.fossify.gallery.R.string.azu_direct_recovered_exported, done.exported, done.exportedTo ?: AzuRescueExport.shownPath))
-                }
-                if (parts.isNotEmpty()) AzuNotice.post(parts.joinToString("\n"))
+                val text = recoverNotice(app, AzuDirectRecover.run(app))
+                if (text.isNotEmpty()) AzuNotice.postImportant(text)
             } catch (ignored: Exception) {
             }
             try {

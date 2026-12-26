@@ -24,12 +24,15 @@ class AzuWriteTimeTest {
     private val t0 = 1684030830000L // 2023-05-14 10:20:30
 
     /** 跟 App 一樣先指定紀錄資料夾（見 AzuSafeWriteTest）：沒有紀錄資料夾就不會寫進原檔，改用改名換上（Windows 不能改名蓋過現有檔） */
+    private lateinit var journalDir: File
+
     @org.junit.Before
     fun initJournal() {
         AzuSafeWrite.init(tmp.newFolder("app_files"))
         // azu27 第六輪：直接寫一定要先記處理中紀錄（記不下來就不寫）
         AzuSafeWrite.resetDirectForTest()
-        AzuDirectJournal.resetForTest(tmp.newFolder("direct_pending"))
+        journalDir = tmp.newFolder("direct_pending")
+        AzuDirectJournal.resetForTest(journalDir)
     }
 
     @org.junit.After
@@ -303,23 +306,111 @@ class AzuWriteTimeTest {
         assertTrue(before.contentEquals(f.readBytes()))
     }
 
+    // azu27 第七輪（Codex 第 9、10 項）。換掉原本的 sdCardTimeCannotBeSet_nextSaveStillUsesTheIntendedBase：
+    // 那個測試要求「修改時間改不上去時，下一次拿記憶體裡記的『該有的時間』當寫入前的時間」。那跟使用者的規則
+    // （寫入前目標檔實際的修改時間 + 1 秒）不一樣，而且只記在記憶體，重開 App 之後算出來又不同。
+    // 換成下面三個更嚴的：改不上去要留一筆重開 App 也在的紀錄；下次寫之前先把上次的補上；
+    // 補不上就照實際讀到的時間算；之後被別人動過的檔，那筆紀錄作廢、絕不拿舊值去改。
+
     @Test
-    fun sdCardTimeCannotBeSet_nextSaveStillUsesTheIntendedBase() {
-        // Claude 小問題 3：檔案時間改不上去時，第一次寫完檔案是「現在」；第二次不能拿「現在 + 1 秒」，要接著第一次該有的時間
+    fun timeThatCannotBeSet_leavesARecord_andTheNextSaveSettlesItFirst() {
         val f = photo()
         val now = t0 + 86_400_000L
+        var canSet = false
+        val asked = ArrayList<Long>()
+        val setTime: (Long) -> Boolean = { asked.add(it); canSet && AzuSafeWrite.setTimeChecked(f, it) }
         val s1 = AzuSafeWrite.Stamp()
-        val s2 = AzuSafeWrite.Stamp()
-        assertTrue(direct(fileTarget(f, now = now, setTime = { false }), byteArrayOf(5), s1).ok)
-        assertEquals(now, f.lastModified())
+        val r1 = direct(fileTarget(f, now = now, setTime = setTime), byteArrayOf(5), s1)
+        assertTrue(r1.ok)
+        assertFalse(r1.timeKept)
+        assertEquals("檔案時間改不上去：停在寫完的當下", now, f.lastModified())
         assertEquals(t0 + 1000L, s1.time)
-        assertTrue(direct(fileTarget(f, now = now, setTime = { false }), byteArrayOf(6), s2).ok)
-        assertEquals("接著第一次該有的時間 + 1 秒", t0 + 2000L, s2.time)
-        // 檔案被別人改過（時間不是我們寫完的那個）：照檔案現在的時間
-        f.setLastModified(now + 5000L)
+        // 留了一筆「只差修改時間」的紀錄：重開 App（從資料夾重新讀）也在
+        AzuDirectJournal.resetForTest(journalDir)
+        val left = AzuDirectJournal.all().single()
+        assertEquals(AzuDirectJournal.TIME_NEW, left.phase)
+        assertEquals(t0 + 1000L, left.newTime)
+        assertEquals(now, left.wroteTime)
+        assertEquals("", left.before)
+        // 第二次寫：這次改得上去。先把上次的補上（t0 + 1 秒），這次讀到的寫入前時間就是它，所以是 t0 + 2 秒
+        canSet = true
+        asked.clear()
+        val s2 = AzuSafeWrite.Stamp()
+        val r2 = direct(fileTarget(f, now = now, setTime = setTime), byteArrayOf(6), s2)
+        assertTrue(r2.ok && r2.timeKept)
+        assertEquals("先補上次的，再改這次的", listOf(t0 + 1000L, t0 + 2000L), asked)
+        assertEquals(t0 + 2000L, s2.time)
+        assertEquals(t0 + 2000L, f.lastModified())
+        assertTrue("都補上了，不留紀錄", AzuDirectJournal.all().isEmpty())
+    }
+
+    @Test
+    fun timeThatStillCannotBeSet_theRuleUsesTheTimeActuallyRead() {
+        val f = photo()
+        val now = t0 + 86_400_000L
+        assertTrue(direct(fileTarget(f, now = now, setTime = { false }), byteArrayOf(5), AzuSafeWrite.Stamp()).ok)
+        // 還是改不上去：照規則「寫入前目標檔實際的修改時間 + 1 秒」（實際是上次寫完的當下），不拿記的值
+        val s2 = AzuSafeWrite.Stamp()
+        val r2 = direct(fileTarget(f, now = now + 60_000L, setTime = { false }), byteArrayOf(6, 6), s2)
+        assertTrue(r2.ok)
+        assertFalse(r2.timeKept)
+        assertEquals(now + 1000L, s2.time)
+        // 紀錄只留最新的一筆（上一筆講的那份內容已經被這次換掉）
+        val left = AzuDirectJournal.all().single()
+        assertEquals(now + 1000L, left.newTime)
+        assertEquals(now + 60_000L, left.wroteTime)
+        assertEquals(2L, left.newSize)
+    }
+
+    @Test
+    fun timeRecord_isDroppedWhenSomeoneElseTouchedTheFile() {
+        val f = photo()
+        val now = t0 + 86_400_000L
+        assertTrue(direct(fileTarget(f, now = now, setTime = { false }), byteArrayOf(5), AzuSafeWrite.Stamp()).ok)
+        assertEquals(1, AzuDirectJournal.all().size)
+        // 之後檔案被別人動過（修改時間不是我們寫完的那個）：那筆紀錄作廢，不拿「t0 + 1 秒」去改；照檔案現在的時間 + 1 秒
+        f.setLastModified(now + 500_000L)
+        val asked = ArrayList<Long>()
         val s3 = AzuSafeWrite.Stamp()
-        assertTrue(direct(fileTarget(f, now = now, setTime = { false }), byteArrayOf(7), s3).ok)
-        assertEquals(now + 6000L, s3.time)
+        val r3 = direct(
+            fileTarget(f, now = now + 900_000L, setTime = { asked.add(it); AzuSafeWrite.setTimeChecked(f, it) }), byteArrayOf(7), s3,
+        )
+        assertTrue(r3.ok && r3.timeKept)
+        assertEquals(listOf(now + 501_000L), asked)
+        assertEquals(now + 501_000L, f.lastModified())
+        assertTrue(AzuDirectJournal.all().isEmpty())
+        // 大小不一樣也算被動過（時間剛好一樣的情況）
+        val g = photo("IMG_T2.jpg")
+        assertTrue(direct(fileTarget(g, now = now, setTime = { false }), byteArrayOf(5), AzuSafeWrite.Stamp()).ok)
+        g.writeBytes(byteArrayOf(1, 2, 3, 4))
+        g.setLastModified(now)
+        asked.clear()
+        assertTrue(direct(fileTarget(g, now = now + 900_000L, setTime = { asked.add(it); AzuSafeWrite.setTimeChecked(g, it) }), byteArrayOf(7), null).ok)
+        assertEquals(listOf(now + 1000L), asked)
+    }
+
+    @Test
+    fun ordinarySave_timeThatCannotBeSet_isRecordedAndSettledToo() {
+        // 一般存檔（先寫暫存檔再換上）也一樣（Codex 第 9 項：原本改不上去就算了，沒有任何紀錄）
+        val f = photo()
+        val stuck = object : File(f.path) {
+            override fun setLastModified(time: Long): Boolean = false
+        }
+        val s1 = AzuSafeWrite.Stamp()
+        assertEquals(AzuSafeWrite.Result.OK, save(stuck, byteArrayOf(9), s1))
+        assertFalse(s1.applied)
+        assertEquals(t0 + 1000L, s1.time)
+        AzuDirectJournal.resetForTest(journalDir)
+        val left = AzuDirectJournal.all().single()
+        assertEquals(AzuDirectJournal.TIME_NEW, left.phase)
+        assertEquals(f.absolutePath, left.target)
+        assertEquals(t0 + 1000L, left.newTime)
+        // 下一次存（改得上去了）：先補上次的，這次是 t0 + 2 秒；直接寫和一般存檔用同一套紀錄
+        val s2 = AzuSafeWrite.Stamp()
+        assertEquals(AzuSafeWrite.Result.OK, save(f, byteArrayOf(8), s2))
+        assertEquals(t0 + 2000L, s2.time)
+        assertEquals(t0 + 2000L, f.lastModified())
+        assertTrue(AzuDirectJournal.all().isEmpty())
     }
 
     @Test

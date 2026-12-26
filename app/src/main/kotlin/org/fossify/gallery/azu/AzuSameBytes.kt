@@ -35,12 +35,16 @@ object AzuSameBytes {
         }
     }
 
-    /** 讀滿一塊（串流一次可能只給幾個位元組）；回傳讀到幾個，到底了回傳 0 */
+    /**
+     * 讀滿一塊（串流一次可能只給幾個位元組）；回傳讀到幾個，到底了回傳 0。
+     * azu27 第七輪：讀不動（要了卻一直回 0 個位元組）丟例外，[same] 當成「不一樣」——原本會在這裡無限空轉
+     */
     private fun fill(input: InputStream, buf: ByteArray): Int {
         var n = 0
         while (n < buf.size) {
             val r = input.read(buf, n, buf.size - n)
             if (r < 0) break
+            if (r == 0) throw java.io.IOException("read stalled")
             n += r
         }
         return n
