@@ -663,6 +663,70 @@ class AzuDirectProofTest {
     // ---------------------------------------------------------------- Codex 第 14 項：寫入前媒體庫的拍攝時間
 
     @Test
+    fun editedResultSavedBesideTheRescue_carriesThePhotosTakenTime_andSaysSoWhenItIsNotKept() {
+        // azu27 第七輪實機後補的：寫壞又放不回去的當下另存的「-編輯後」那一份，原本不帶寫入前的拍攝時間
+        // （平板 Android 9：系統照 EXIF 重算，差 8 小時）。兩份都要帶；哪一份沒保住都要照實回報，而且算得出是幾張
+        val code = AzuDirectJournal.takenCode(AzuTakenKeep.Taken.Value(t0 - 5000L))
+        val got = ArrayList<AzuRescueCopy.Request>()
+        var lost: (AzuRescueCopy.Request) -> Boolean = { false }
+        var timeLost: (AzuRescueCopy.Request) -> Boolean = { false }
+        AzuSafeWrite.exporter = { request ->
+            got.add(request)
+            exported.mkdirs()
+            val dst = File(exported, request.name)
+            request.file.copyTo(dst)
+            AzuRescueCopy.Result("Pictures/阿梓相簿救回", dst.name, timeKept = !timeLost(request), takenKept = !lost(request))
+        }
+        // 每個情境用另一張照片（寫壞過的那一張，這次 App 開著的期間不會再直接寫）
+        fun breakIt(name: String): AzuSafeWrite.DirectResult {
+            got.clear()
+            val f = photo(name)
+            var n = 0
+            val r = write(target(f, open = { if (n++ == 0) breaksAfter(f, 2) else null }, takenOf = { code }))
+            assertEquals(AzuSafeWrite.Direct.RESCUED, r.direct)
+            assertTrue(r.editedExported)
+            assertEquals(listOf(name, AzuRescueCopy.editedName(name)), got.map { it.name })
+            assertEquals("寫入前那份", code, got[0].taken)
+            assertEquals("編輯後那份也帶著", code, got[1].taken)
+            return r
+        }
+        // 兩份都保住
+        var r = breakIt("IMG_T1.jpg")
+        assertTrue(r.exportTakenKept)
+        assertEquals(0, r.exportTakenDiffers)
+        assertTrue(r.exportTimeKept)
+        assertEquals(0, r.exportTimeLost)
+        // 只有編輯後那份沒保住（Android 11 以上 App 不能寫，只能比對）：照實回報 1 張
+        lost = { it.name.contains("編輯後") }
+        r = breakIt("IMG_T2.jpg")
+        assertFalse(r.exportTakenKept)
+        assertEquals(1, r.exportTakenDiffers)
+        // 兩份都沒保住：2 張
+        lost = { true }
+        r = breakIt("IMG_T3.jpg")
+        assertFalse(r.exportTakenKept)
+        assertEquals(2, r.exportTakenDiffers)
+        assertTrue("拍攝時間的事不算到修改時間頭上", r.exportTimeKept)
+        // 修改時間也一樣：編輯後那份的時間沒設上去（例如那一份是經系統文件介面建的），原本不會說
+        lost = { false }
+        timeLost = { it.name.contains("編輯後") }
+        r = breakIt("IMG_T4.jpg")
+        assertTrue(r.exportTakenKept)
+        assertFalse(r.exportTimeKept)
+        assertEquals(1, r.exportTimeLost)
+        timeLost = { true }
+        r = breakIt("IMG_T5.jpg")
+        assertEquals(2, r.exportTimeLost)
+        // 提示的張數照實際份數（原本寫死 1）
+        val msg = listOf(
+            File("src/main/kotlin/org/fossify/gallery/extensions/Activity.kt"),
+            File("app/src/main/kotlin/org/fossify/gallery/extensions/Activity.kt"),
+        ).first { it.isFile }.readText()
+        assertTrue(msg.contains("getString(R.string.azu_direct_export_time_lost, r.exportTimeLost.coerceAtLeast(1))"))
+        assertTrue(msg.contains("getString(R.string.azu_direct_export_taken_differs, r.exportTakenDiffers.coerceAtLeast(1))"))
+    }
+
+    @Test
     fun takenTimeBeforeTheWrite_isRecorded_andTravelsWithTheExport() {
         val f = photo()
         val code = AzuDirectJournal.takenCode(AzuTakenKeep.Taken.Value(t0 - 5000L))
@@ -694,10 +758,12 @@ class AzuDirectProofTest {
         assertEquals(listOf(f.name), got.map { it.name })
         assertEquals(t0, got[0].time)
         assertEquals(code, got[0].taken)
-        // 重開 App 再匯出也帶著；編輯結果是新內容，不帶
+        // 重開 App 再匯出也帶著。
+        // azu27 第七輪實機後換成更嚴的：原本斷言「編輯結果是新內容，不帶」（NO_TAKEN）。平板 Android 9 實測，不帶的那一份
+        // 由系統照 EXIF 重算，跟原本媒體庫的拍攝時間差了 8 小時（寫入前那份有保住）。編輯結果是同一張照片，也要帶著
         relaunch(open = { null })
         assertEquals(code, requests.single { it.name == f.name }.taken)
-        assertEquals(AzuDirectJournal.NO_TAKEN, requests.single { it.name.contains("編輯後") }.taken)
+        assertEquals(code, requests.single { it.name.contains("編輯後") }.taken)
         assertEquals(t0 + 1000L, requests.single { it.name.contains("編輯後") }.time)
         // 原本沒有的新檔不查；查的時候出錯當成沒記，照樣寫
         val fresh = File(tmp.root, "NEW.jpg")

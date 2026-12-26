@@ -1153,7 +1153,8 @@ object AzuSafeWrite {
      * 或沒寫成、內容放回去了但修改時間放不回去（[putBack]）——都要照實說（Codex 第 9 項），而且留了紀錄下次再試。
      * [exportedTo]：寫壞了放不回去時，寫入前的版本匯出到哪裡（null = 還留在 App 裡，下次開 App 再匯出）。
      * [editedExported]：那時候這次編輯的結果也匯出了一份（檔名結尾「-編輯後」）。
-     * [exportTimeKept]／[exportTakenKept]：匯出的那一份，修改時間／媒體庫的拍攝時間有沒有保留成原本的。
+     * [exportTimeKept]／[exportTakenKept]：匯出的那幾份（寫入前的版本、這次編輯的結果），修改時間／媒體庫的拍攝時間
+     * 都有保留成原本的才是 true；[exportTimeLost]／[exportTakenDiffers] 是沒保住的份數。
      */
     class DirectResult(
         val direct: Direct,
@@ -1163,6 +1164,8 @@ object AzuSafeWrite {
         val editedExported: Boolean = false,
         val exportTimeKept: Boolean = true,
         val exportTakenKept: Boolean = true,
+        val exportTimeLost: Int = if (exportTimeKept) 0 else 1,
+        val exportTakenDiffers: Int = if (exportTakenKept) 0 else 1,
     ) {
         val ok: Boolean get() = direct == Direct.OK
 
@@ -1437,6 +1440,8 @@ object AzuSafeWrite {
                     }
                 }
                 var edited = false
+                var editedTimeKept = true
+                var editedTakenKept = true
                 if (exported != null && export != null) {
                     // 這次編輯的結果也存一份（Claude 小問題 3：原本匯出寫入前的版本之後就把它刪了）。
                     // 復原原圖時那一份是原圖備份本身：不匯出、不刪
@@ -1444,14 +1449,17 @@ object AzuSafeWrite {
                     if (!keepStage) {
                         val after = File(rescueDir, "after-" + stage.name).takeIf { it.isFile } ?: stage.takeIf { it.isFile }
                         if (after != null) {
+                            // 編輯結果是同一張照片，也帶著寫入前媒體庫的拍攝時間（原本不帶：Android 8～10 系統會照 EXIF 重算）
                             val second = try {
-                                export(AzuRescueCopy.Request(after, AzuRescueCopy.editedName(t.name), newTime))
+                                export(AzuRescueCopy.Request(after, AzuRescueCopy.editedName(t.name), newTime, taken))
                             } catch (_: Exception) {
                                 null
                             }
                             if (second != null) {
                                 after.delete()
                                 edited = true
+                                editedTimeKept = second.timeKept
+                                editedTakenKept = second.takenKept
                             } else if (after.parentFile?.absolutePath != rescueDir.absolutePath) {
                                 leftInCache = after
                             }
@@ -1462,9 +1470,13 @@ object AzuSafeWrite {
                     // 匯不出去、還留在暫存區的：寫入前那份刪掉之後有位置了，搬進救援資料夾（下次開 App 當成救援檔再匯出）
                     leftInCache?.let { moveIntoRescue(it, rescueDir) }
                 }
+                // 兩份裡哪一份沒保住都要照實說，而且說得出是幾份
+                val timeLost = (if (exported?.timeKept == false) 1 else 0) + (if (editedTimeKept) 0 else 1)
+                val takenDiffers = (if (exported?.takenKept == false) 1 else 0) + (if (editedTakenKept) 0 else 1)
                 val result = DirectResult(
                     Direct.RESCUED, exportedTo = exported?.to, editedExported = edited,
-                    exportTimeKept = exported?.timeKept ?: true, exportTakenKept = exported?.takenKept ?: true,
+                    exportTimeKept = timeLost == 0, exportTakenKept = takenDiffers == 0,
+                    exportTimeLost = timeLost, exportTakenDiffers = takenDiffers,
                 )
                 try {
                     onRescued?.invoke(t.name, result)

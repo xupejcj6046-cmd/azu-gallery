@@ -490,7 +490,8 @@ object AzuDirectRecover {
                 stage.delete()
                 return null
             }
-            val r = export(stage, AzuRescueCopy.editedName(e.name), e.newTime)
+            // 編輯結果是同一張照片，也帶著寫入前媒體庫的拍攝時間（原本不帶：平板 Android 9 實測，系統照 EXIF 重算，差了 8 小時）
+            val r = export(stage, AzuRescueCopy.editedName(e.name), e.newTime, e.taken)
             if (r != null) {
                 stage.delete()
                 tally.edited++

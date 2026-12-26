@@ -1515,8 +1515,8 @@ fun android.content.Context.azuDirectFailMessage(r: AzuSafeWrite.DirectResult): 
         val lines = ArrayList<String>()
         lines.add(r.exportedTo?.let { getString(R.string.azu_direct_rescued_to, it) } ?: getString(R.string.azu_direct_rescued))
         if (r.editedExported) lines.add(getString(R.string.azu_direct_rescued_edited_too))
-        if (!r.exportTimeKept) lines.add(getString(R.string.azu_direct_export_time_lost, 1))
-        if (!r.exportTakenKept) lines.add(getString(R.string.azu_direct_export_taken_differs, 1))
+        if (!r.exportTimeKept) lines.add(getString(R.string.azu_direct_export_time_lost, r.exportTimeLost.coerceAtLeast(1)))
+        if (!r.exportTakenKept) lines.add(getString(R.string.azu_direct_export_taken_differs, r.exportTakenDiffers.coerceAtLeast(1)))
         lines.joinToString("\n")
     }
     // azu27 第七輪（Codex 第 9 項）：沒存成、內容放回去了，但修改時間放不回去：照實說（已經留紀錄，下次開 App 再試）
