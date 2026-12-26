@@ -148,6 +148,48 @@ class AzuSafRound9Test {
         assertFalse(saf.contains("findFile("))
     }
 
+    // 下面四項是故意改壞驗證補的：把 look 裡「出錯就回查不出來」改回「不在」，原本整套測試照過（上面那一項只釘了它用 seenBy、
+    // 兩個查詢函式自己不接例外，沒有釘 look 自己的出口）。別家提供者那一條（自己列資料夾）沒有 seenBy 可以靠，三個出口都在 look 裡
+    private fun realLook(): String =
+        code("azu/AzuSafeWrite.kt").substringAfter("private fun look(name: String)").substringBefore("private fun find(name: String)")
+
+    @Test
+    fun realSafDocs_anErrorWhileLooking_isCannotTell_notNotThere() {
+        // 組網址、列資料夾、讀游標，哪一步丟例外都一樣：查不出來。這就是審查說的「查詢遇到例外時回傳不存在」
+        assertTrue(realLook().contains("            } catch (_: Exception) {\n                return AzuDocSwap.Seen.UNKNOWN to null\n            }\n"))
+    }
+
+    @Test
+    fun realSafDocs_aProviderThatGivesNoAnswer_isCannotTell_notNotThere() {
+        // 列資料夾沒拿到游標：提供者沒有回答，不是「空資料夾」
+        assertTrue(realLook().contains("                ) ?: return AzuDocSwap.Seen.UNKNOWN to null\n"))
+    }
+
+    @Test
+    fun realSafDocs_aListThatIsStillLoading_isCannotTell_notNotThere() {
+        // 清單還在載入就是不完整：沒看到不等於不在。先看有沒有找到、再看是不是還在載入，最後才說不在
+        val look = realLook()
+        assertTrue(look.contains("val loading = it.extras?.getBoolean(android.provider.DocumentsContract.EXTRA_LOADING, false) == true\n"))
+        assertTrue(
+            look.contains(
+                "                    when {\n" +
+                    "                        hit != null -> AzuDocSwap.Seen.YES to hit\n" +
+                    "                        loading -> AzuDocSwap.Seen.UNKNOWN to null\n" +
+                    "                        else -> AzuDocSwap.Seen.NO to null\n" +
+                    "                    }\n",
+            ),
+        )
+    }
+
+    @Test
+    fun realSafDocs_saysNotThereInExactlyOnePlace_afterTheWholeFolderWasListed() {
+        val look = realLook()
+        assertEquals("整段只有一個地方回「不在」：整個資料夾列完、不是還在載入、也沒看到這個名字", 1, look.split("AzuDocSwap.Seen.NO").size - 1)
+        assertEquals("回「查不出來」的有三個：沒拿到游標、還在載入、出錯", 3, look.split("AzuDocSwap.Seen.UNKNOWN to null").size - 1)
+        // 系統提供者那一條不自己下結論，交給 seenBy（上面直接跑過的那個函式）
+        assertEquals(1, look.split("AzuDocSwap.seenBy(").size - 1)
+    }
+
     // ---------------------------------------------------------------- 開 App 的救回：有一個查不出來就什麼都不做
 
     /** 換到一半被砍掉之後可能留下的樣子 */
