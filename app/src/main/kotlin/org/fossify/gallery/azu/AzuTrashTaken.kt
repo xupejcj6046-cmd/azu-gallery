@@ -131,23 +131,81 @@ object AzuTrashTaken {
     }
 
     /**
-     * 回收桶裡舊的那份改了名字（同一路徑又丟了一張進來）：記的值跟著搬。
+     * 回收桶裡舊的那份要改名字（同一路徑又丟了一張進來）：記的值跟著搬。[rename] 是真的改檔名的那一步。
      * azu27 實機測試發現：新名字上可能還留著一張已經永久刪掉的照片的記錄；舊的那份自己沒記錄時，
      * 原本直接 return，那筆舊記錄就會被當成這張的，還原時套上別張照片的拍攝日期。改成新名字一律換成這份的（沒有就清掉）
+     *
+     * azu27 第八輪（Codex 第 30 項）：分三步，每一步都等真的寫到儲存裝置上（commit）——
+     * 1. 先把值寫到新名字上（舊名字那筆先留著）；寫不進去就不改名、新名字上不留值，回傳 false（呼叫的地方就不放新的那一張進來）。
+     * 2. 改名。沒改成就把剛寫到新名字上的拿掉，回傳 false（舊的那份原封不動）。
+     * 3. 改名成功才拿掉舊名字那筆。
+     * 原本是先改名、再排到背景慢慢寫（apply）：這中間 App 被砍掉，舊的那份就沒有記到拍攝時間了
+     * （Android 8～10 還原之後日期會被系統重算）。現在中途被砍掉頂多多留一筆（兩個名字都有），不會少。
      */
-    fun move(context: Context, oldTrashPath: String, newTrashPath: String) {
-        try {
-            val p = prefs(context)
-            val v = movedValue(p.all[key(oldTrashPath)])
-            val editor = p.edit().remove(key(oldTrashPath))
-            if (v != null) editor.putString(key(newTrashPath), v) else editor.remove(key(newTrashPath))
-            editor.apply()
-        } catch (ignored: Exception) {
+    fun move(context: Context, oldTrashPath: String, newTrashPath: String, rename: () -> Boolean): Boolean = try {
+        move(prefs(context), oldTrashPath, newTrashPath, rename)
+    } catch (e: Exception) {
+        false
+    }
+
+    /** [move] 的本體（單元測試拿假的設定檔跑同一個） */
+    internal fun move(p: android.content.SharedPreferences, oldTrashPath: String, newTrashPath: String, rename: () -> Boolean): Boolean {
+        val v = movedValue(p.all[key(oldTrashPath)])
+        val editor = p.edit()
+        if (v != null) editor.putString(key(newTrashPath), v) else editor.remove(key(newTrashPath))
+        if (!editor.commit()) {
+            // 寫不進去：系統的設定檔是先改記憶體、再寫檔，記憶體那份可能已經改了——拿掉，新名字上不留沒寫進檔案的值
+            try {
+                p.edit().remove(key(newTrashPath)).commit()
+            } catch (ignored: Exception) {
+            }
+            return false
         }
+        val renamed = try {
+            rename()
+        } catch (e: Exception) {
+            false
+        }
+        if (!renamed) {
+            p.edit().remove(key(newTrashPath)).commit()
+            return false
+        }
+        // 拿不掉也沒關係（多留一筆）：那個名字上之後放進新照片時，整筆會被換掉
+        p.edit().remove(key(oldTrashPath)).commit()
+        return true
     }
 
     /** 搬到新名字時新名字該放的值；null = 新名字上原有的記錄要清掉 */
     fun movedValue(oldRaw: Any?): String? = decode(oldRaw)?.let { encode(it) }
+
+    /**
+     * azu27 第八輪（Codex 第 30 項）：整批丟進回收桶時，每一張原本的拍攝時間是開始時一次查好的（一張查一次太慢）。
+     * 輪到某一張時，它如果已經不是開始時看到的那個檔（別的 App 在這段時間換過：大小或修改時間不一樣），
+     * 整批查到的值講的就不是它了：只重查那一張（[refresh]）；沒變的不重查。
+     * [seen]：整批查**之前**每一張的大小、修改時間（比查的時間早拿，「跟那時一樣」才代表查的時候也是這個檔）。
+     * 只給丟的那一條執行緒用。
+     */
+    class Batch(private val rows: org.fossify.commons.helpers.AzuTakenKeep.Rows, private val seen: Map<String, AzuTrashBatch.Stat?>) {
+        private val fresh = HashMap<String, Taken>()
+        private val version = HashMap<String, AzuTrashBatch.Stat?>()
+
+        /** [path] 原本的拍攝時間（重查過的用重查的） */
+        fun taken(path: String): Taken = fresh[path] ?: rows.taken(path)
+
+        /** 記的值是照哪一個版本的檔查的（大小、修改時間；不知道是 null） */
+        fun versionOf(path: String): AzuTrashBatch.Stat? = if (version.containsKey(path)) version[path] else seen[path]
+
+        /** [now]（這個檔現在的大小、修改時間）還是查拍攝時間時的那個版本嗎。讀不到的不算 */
+        fun about(path: String, now: AzuTrashBatch.Stat?): Boolean = now != null && now == versionOf(path)
+
+        /** 輪到 [path]：已經不是查的時候的那個版本，就用 [requery] 只重查這一張。回傳有沒有重查 */
+        fun refresh(path: String, now: AzuTrashBatch.Stat?, requery: (String) -> Taken): Boolean {
+            if (about(path, now)) return false
+            fresh[path] = requery(path)
+            version[path] = now
+            return true
+        }
+    }
 
     /** 還原時呼叫：只讀不刪（沒記過回傳 null） */
     fun peek(context: Context, trashPath: String): Saved? = try {

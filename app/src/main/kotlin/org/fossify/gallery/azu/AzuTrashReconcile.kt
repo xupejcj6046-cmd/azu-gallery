@@ -27,6 +27,15 @@ import java.io.File
  * 結算哪些：別的行程留下來的（App 被砍掉、手機重開），和這個行程裡流程已經結束的。這個行程裡流程還在跑的
  * （正在抄、在排隊等系統確認、等結果回來）不碰（[AzuTrashLock.isFlying]）。
  * 雜湊只在「可以結算」的那一刻才算，全部在背景執行緒。
+ *
+ * azu27 第八輪（Codex 第 5、7、8、28 項，Claude 建議修 1、小 6、小 7）：
+ * - 「重新開過機」只認開機次數（兩邊都讀得到、而且不一樣）；不再拿手機時間推算。
+ * - 第六輪測試版留下、沒有雜湊的舊紀錄（那一版沒有請求檔，看不出送過沒有），不管是「等刪原檔」還是「結果不明」，
+ *   一律保護到重新開機（原本「等刪原檔」的直接結算：系統確認框還開著時被砍掉的就是這個狀態）。
+ * - 確認系統畫面不在要**連續**兩次：中間有一次看不出來，先前記的時間就作廢（[Over.Forget]）。
+ * - 要算的雜湊先在回收桶的鎖外面算好（[warm]）；鎖裡只確認檔案的大小、修改時間跟算的時候一樣才拿來用。
+ *   原本整個在鎖裡算：幾 GB 的影片要讀很久，這段時間還原、清空、自動清理、別的丟入全部在等。
+ * - 整個回收桶暫停時照實際原因講（[AzuTrashWhy]），用對話框；紀錄資料夾讀不到的隔一陣子自動再試。
  */
 object AzuTrashReconcile {
     /** 送出時的那個工作現在的樣子：整個不在了／裡面只剩這個 App 自己的畫面／看不出來（可能還有系統畫面） */
@@ -54,10 +63,9 @@ object AzuTrashReconcile {
 
     /** 結算時看得到的東西（單元測試換成假的） */
     class World(
-        /** 這次開機的次數（讀不到 −1）、開機後經過的毫秒、這次開機的時間（牆上時鐘） */
+        /** 這次開機的次數（讀不到 −1）、開機後經過的毫秒 */
         val bootNow: Int,
         val elapsedNow: Long,
-        val bootWallTime: Long,
         val probe: (taskId: Int) -> TaskProbe,
         val source: (AzuTrashJournal.Entry) -> AzuTrashBatch.Presence,
         val sourceStat: (String) -> AzuTrashBatch.Stat?,
@@ -66,7 +74,16 @@ object AzuTrashReconcile {
         val trashSha: (AzuTrashJournal.Entry) -> String?,
         /** 第六輪測試版留下的舊紀錄沒有雜湊：只能把兩份逐位元組比一次 */
         val sameBytes: (AzuTrashJournal.Entry) -> Boolean = { false },
-    )
+        /** 回收桶那份現在的大小、修改時間（不在是 null） */
+        val trashStat: (String) -> AzuTrashBatch.Stat? = { p -> File(p).takeIf { it.isFile }?.let { AzuTrashBatch.Stat(it.length(), it.lastModified()) } },
+    ) {
+        /** 同一個世界，換掉幾個看法（[settle] 用：同一輪裡每個工作只探一次、算好的雜湊拿來用） */
+        internal fun with(
+            probe: (Int) -> TaskProbe = this.probe,
+            sourceSha: (AzuTrashJournal.Entry) -> String? = this.sourceSha,
+            trashSha: (AzuTrashJournal.Entry) -> String? = this.trashSha,
+        ) = World(bootNow, elapsedNow, probe, source, sourceStat, trashExists, sourceSha, trashSha, sameBytes, trashStat)
+    }
 
     class Done(
         val duplicates: List<AzuTrashJournal.Entry>,
@@ -93,28 +110,32 @@ object AzuTrashReconcile {
 
         /** 已經確認系統畫面不在，再等這麼久 */
         class Soon(val inMs: Long) : Over()
+
+        /** 先前記過「確認系統畫面不在」，這次卻看不出來了：記的時間作廢，之後要重新連續確認（azu27 第八輪 Codex 第 7 項） */
+        class Forget(val requestId: Int) : Over()
     }
 
     /**
      * 這一筆的系統刪除請求確定結束了嗎。[request] 是還掛著、管這一張的請求（沒有＝沒送過，或已經確定結束、請求檔刪掉了）。
+     * [recordBoot] 這一筆紀錄是第幾次開機寫的（[AzuTrashJournal.bootOf]；不知道 −1）——只有沒有雜湊的舊紀錄會用到。
      */
-    fun requestOver(e: AzuTrashJournal.Entry, request: AzuTrashJournal.Request?, w: World): Over {
+    fun requestOver(e: AzuTrashJournal.Entry, request: AzuTrashJournal.Request?, w: World, recordBoot: Int = -1): Over {
         val margin = AzuTrashJournal.MARGIN_MS
         if (request == null) {
-            // 第六輪測試版留下的「結果不明」舊紀錄：不知道它的請求編號，當成送過；這次開機之前記的才算結束
-            val legacyUnknown = e.sha.isEmpty() && e.state == AzuTrashJournal.State.UNKNOWN
-            return if (legacyUnknown && !(w.bootWallTime > 0L && e.at < w.bootWallTime - margin)) Over.No else Over.Yes
+            // 有雜湊的（第七輪以後寫的）：請求檔是送出之前寫的，沒有請求檔＝沒送過，或那個請求已經確定結束
+            if (e.sha.isNotEmpty()) return Over.Yes
+            // 第六輪測試版留下的舊紀錄（沒有雜湊）：那一版沒有請求檔，「等刪原檔」和「結果不明」都看不出送過沒有
+            // （系統確認框開著時 App 被砍掉，留下的就是「等刪原檔」）。一律當成送過：證明重新開過機才算結束
+            return if (recordBoot >= 0 && w.bootNow >= 0 && recordBoot != w.bootNow) Over.Yes else Over.No
         }
-        // 重新開過機：那時候的系統確認框不可能還開著
-        if (request.boot >= 0 && w.bootNow >= 0) {
-            if (request.boot != w.bootNow) return Over.Yes
-        } else if (w.bootWallTime > 0L && request.at < w.bootWallTime - margin) {
-            return Over.Yes
-        }
+        // 重新開過機：那時候的系統確認框不可能還開著。只認開機次數（兩邊都讀得到、而且不一樣）；
+        // 讀不到就是證明不了——不拿手機時間推算（時間被調快、自動校時都會被當成重新開過機）
+        if (request.boot >= 0 && w.bootNow >= 0 && request.boot != w.bootNow) return Over.Yes
         // 送出時不在這個 App 自己的工作裡（從別的 App 開進來的畫面）：看不到那個工作，只能等結果或重新開機
         if (request.task < 0) return Over.No
         return when (w.probe(request.task)) {
-            TaskProbe.UNKNOWN -> Over.No
+            // 看不出來：先前記的「確認不在」作廢（要連續兩次都確認不在才算）
+            TaskProbe.UNKNOWN -> if (request.goneAt > 0L) Over.Forget(request.id) else Over.No
             TaskProbe.GONE, TaskProbe.ONLY_OURS -> when {
                 // 第一次確認系統畫面不在：先記下時間。使用者可能剛按了允許、系統還在背景刪，所以再等一段時間、再確認一次才算
                 request.goneAt <= 0L || request.goneAt > w.elapsedNow -> Over.NoteGone(request.id, w.elapsedNow)
@@ -185,7 +206,11 @@ object AzuTrashReconcile {
         markDamaged: (AzuTrashJournal.Entry) -> Unit,
         forget: (AzuTrashJournal.Entry) -> Unit = {},
         current: (String) -> AzuTrashJournal.Entry? = { op -> entries.firstOrNull { it.op == op } },
+        bootOf: (String) -> Int = { -1 },
     ): Done {
+        // 同一輪裡每個工作只探一次（鎖外面先看一次、鎖裡再看一次，要是同一個答案）
+        val probes = HashMap<Int, TaskProbe>()
+        val world = w.with(probe = { id -> probes.getOrPut(id) { w.probe(id) } })
         val duplicates = ArrayList<AzuTrashJournal.Entry>()
         val different = ArrayList<AzuTrashJournal.Entry>()
         val damaged = ArrayList<AzuTrashJournal.Entry>()
@@ -197,24 +222,28 @@ object AzuTrashReconcile {
             recheck = minOf(recheck ?: Long.MAX_VALUE, ms)
         }
         entries.forEach { listed ->
+            // 要算雜湊的先在鎖外面算好（大檔要讀很久）；鎖裡照樣重新看一次，算好的值對得上才用
+            val ready = warm(listed, world, requestOf, bootOf, current)
             inLock {
                 // 進鎖之後照現在的紀錄看（排隊等鎖的時候可能已經被別的流程結算掉、或狀態改了）
                 val e = current(listed.op) ?: return@inLock
                 val request = requestOf(e.op)
-                val over = requestOver(e, request, w)
+                val over = requestOver(e, request, ready, bootOf(e.op))
                 when (over) {
                     is Over.NoteGone -> {
                         noteGone(over.requestId, over.at)
                         soon(AzuTrashJournal.MARGIN_MS)
                     }
 
+                    // 這次看不出來：先前記的時間清掉（0＝沒確認過）
+                    is Over.Forget -> noteGone(over.requestId, 0L)
                     is Over.Soon -> soon(over.inMs)
                     // 這個請求確定結束了：請求檔收掉（它管的其他幾張之後就不用再查一次）。
                     // 這一筆自己能不能結算是另一回事（原檔看不出在不在的，紀錄照樣留著等）
                     is Over.Yes -> if (request != null) closeRequest(request.id)
                     else -> {}
                 }
-                when (verdict(e, over, w)) {
+                when (verdict(e, over, ready)) {
                     Verdict.WAIT -> waiting.add(e)
                     Verdict.DROPPED -> {
                         remove(e)
@@ -250,9 +279,49 @@ object AzuTrashReconcile {
         return Done(duplicates, different, damaged, normal, dropped, waiting, recheck)
     }
 
+    /**
+     * azu27 第八輪（Claude 小 7）：[listed] 這一筆現在如果輪得到結算，先把要用的雜湊算好（在回收桶的鎖外面叫；不改任何東西），
+     * 回傳「算好的值還對得上就拿來用」的 [World]：算的時候記下檔案的大小、修改時間，之後（鎖裡）問雜湊的那一刻檔案還是
+     * 那個大小、修改時間才給算好的值，不然當場重算。這一筆還不能結算、是沒有雜湊的舊紀錄、看的時候出錯：回傳原本的 [w]。
+     */
+    internal fun warm(
+        listed: AzuTrashJournal.Entry,
+        w: World,
+        requestOf: (String) -> AzuTrashJournal.Request?,
+        bootOf: (String) -> Int,
+        current: (String) -> AzuTrashJournal.Entry?,
+    ): World {
+        val e = safe { current(listed.op) } ?: return w
+        if (e.sha.isEmpty()) return w
+        if (safe { requestOver(e, requestOf(e.op), w, bootOf(e.op)) } !is Over.Yes) return w
+        if (safe { w.trashExists(e.trash) } != true) return w
+        val seen = safe { w.source(e) } ?: return w
+        val source = if (seen == AzuTrashBatch.Presence.UNKNOWN && e.gone) AzuTrashBatch.Presence.ABSENT else seen
+        if (source == AzuTrashBatch.Presence.UNKNOWN) return w
+        val trashAt = safe { w.trashStat(e.trash) }
+        val trashSha = if (trashAt == null) null else safe { w.trashSha(e) }
+        val sourceAt = if (source == AzuTrashBatch.Presence.PRESENT) safe { w.sourceStat(e.source) } else null
+        val sourceSha = if (sourceAt == null) null else safe { w.sourceSha(e) }
+        return w.with(
+            sourceSha = { x -> if (x.op == e.op && sourceAt != null && w.sourceStat(x.source) == sourceAt) sourceSha else w.sourceSha(x) },
+            trashSha = { x -> if (x.op == e.op && trashAt != null && w.trashStat(x.trash) == trashAt) trashSha else w.trashSha(x) },
+        )
+    }
+
     private val main by lazy { Handler(Looper.getMainLooper()) }
 
-    private val brokenTold = java.util.concurrent.atomic.AtomicBoolean(false)
+    /** 這個行程已經講過的暫停原因（原因變了會再講一次） */
+    private val pauseTold = java.util.concurrent.atomic.AtomicReference<AzuTrashJournal.Pause?>(null)
+
+    /** 上次重試讀紀錄資料夾的時間（開機後經過的毫秒） */
+    @Volatile
+    private var retriedAt = 0L
+
+    /** 紀錄資料夾讀不到的時候，隔多久再試一次 */
+    const val RETRY_EVERY_MS = 30_000L
+
+    /** 現在該不該再試一次（純判斷）：沒試過、或離上次試已經超過 [every]；時間倒退（不可能）也試 */
+    fun shouldRetry(now: Long, last: Long, every: Long = RETRY_EVERY_MS): Boolean = last <= 0L || now < last || now - last >= every
 
     /** 這個行程裡已經重算過、還是「對不上」的那幾筆：不用每次回到畫面都整份重讀（下次開 App 會再看一次） */
     private val damagedChecked: MutableSet<String> = java.util.Collections.synchronizedSet(HashSet())
@@ -300,7 +369,8 @@ object AzuTrashReconcile {
     /** 單元測試用：像 App 重開（這個行程記在記憶體裡的東西都清掉） */
     fun resetForTest() {
         damagedChecked.clear()
-        brokenTold.set(false)
+        pauseTold.set(null)
+        retriedAt = 0L
     }
 
     /**
@@ -314,7 +384,7 @@ object AzuTrashReconcile {
                 again = true
                 return
             }
-            // 有讀不懂的紀錄：不知道哪一個系統請求還掛著、管哪幾張，一筆都不結算（整個回收桶暫停，重新開機後恢復）
+            // 有讀不懂的紀錄、紀錄資料夾讀不到：不知道哪一個系統請求還掛著、管哪幾張，一筆都不結算（整個回收桶暫停）
             if (AzuTrashJournal.brokenCount() > 0) return
             if (candidates().isEmpty()) return
             running = true
@@ -340,7 +410,7 @@ object AzuTrashReconcile {
 
     /**
      * 照 [w] 看到的狀態，把現在輪得到的紀錄結算一次（背景執行緒；App 和單元測試跑同一個）。
-     * 有讀不懂的紀錄時一筆都不結算：不知道哪一個系統請求還掛著、管哪幾張（整個回收桶暫停，重新開機後恢復）。
+     * 有讀不懂的紀錄、紀錄資料夾讀不到時一筆都不結算：不知道哪一個系統請求還掛著、管哪幾張（整個回收桶暫停）。
      * [forget]：原檔確定不在了（清 App 日期表原路徑那筆）。
      */
     fun settleNow(w: World, forget: (AzuTrashJournal.Entry) -> Unit): Done {
@@ -358,6 +428,7 @@ object AzuTrashReconcile {
             markDamaged = { AzuTrashLock.markDamaged(it.op) },
             forget = forget,
             current = { AzuTrashJournal.get(it) },
+            bootOf = { AzuTrashJournal.bootOf(it) },
         )
         AzuTrashJournal.all().forEach { if (it.state == AzuTrashJournal.State.DAMAGED) damagedChecked.add(it.op) }
         return done
@@ -376,7 +447,9 @@ object AzuTrashReconcile {
         if (done.duplicates.isNotEmpty()) lines.add(app.getString(R.string.azu_bin_unsure_settled, done.duplicates.size))
         if (done.different.isNotEmpty()) lines.add(app.getString(R.string.azu_bin_settled_different, done.different.size))
         if (done.damaged.isNotEmpty()) lines.add(app.getString(R.string.azu_bin_copy_damaged, done.damaged.size))
-        if (lines.isNotEmpty()) AzuNotice.post(lines.joinToString("\n"))
+        // azu27 第八輪（Codex 第 28 項）：結算的結果字多、要使用者自己決定怎麼處理，改用對話框
+        // （一閃而過的提示在 Android 12 以上會被截短，後半句「請自己確認後再決定」看不到）
+        if (lines.isNotEmpty()) AzuNotice.postDialog(lines.joinToString("\n\n"))
         val wait = done.recheckInMs
         if (wait != null && !recheckPosted) {
             recheckPosted = true
@@ -389,12 +462,30 @@ object AzuTrashReconcile {
 
     /** 畫面 onResume 叫（主執行緒）：只看記憶體裡的數字，有事才開背景執行緒 */
     fun onResume(context: Context) {
-        if (AzuTrashJournal.brokenCount() > 0) {
-            // 讀不懂的處理中紀錄還在（整個回收桶暫停）：開 App 後提示一次
-            if (brokenTold.compareAndSet(false, true)) AzuNotice.post(context.applicationContext.getString(R.string.azu_bin_paused_broken))
+        val pause = AzuTrashJournal.pause()
+        if (pause != null) {
+            val app = context.applicationContext
+            // 整個回收桶暫停中：這個行程講一次（原因變了再講一次），照實際原因講。
+            // azu27 第八輪（Codex 第 28 項）：改用對話框（原本是一閃而過的提示，Android 12 以上還會被截短，最重要的「怎麼恢復」看不到）
+            if (pauseTold.getAndSet(pause) != pause) AzuNotice.postDialog(app.getString(AzuTrashWhy.textOf(AzuTrashWhy.ofPause(pause))))
+            // 紀錄資料夾讀不到的：隔一陣子再試一次（儲存空間一時出錯，之後好了就恢復）
+            if (pause == AzuTrashJournal.Pause.DIR) retryLater(app)
             return
         }
+        pauseTold.set(null)
         if (AzuTrashJournal.count() == 0) return
         kick(context)
+    }
+
+    private fun retryLater(app: Context) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (!shouldRetry(now, retriedAt)) return
+        retriedAt = now
+        Thread {
+            try {
+                if (AzuTrashJournal.retry()) kick(app)
+            } catch (ignored: Exception) {
+            }
+        }.start()
     }
 }

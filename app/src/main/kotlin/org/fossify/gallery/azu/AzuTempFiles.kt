@@ -45,13 +45,12 @@ object AzuTempFiles {
     fun cleanupInBackground(context: Context) {
         AzuSafeWrite.init(context.applicationContext.filesDir, context.applicationContext.noBackupFilesDir)
         // azu27 第六輪（原則 2）：丟回收桶「處理中」的紀錄（幾個小檔，啟動時讀進來；回收桶那幾份馬上受保護）
-        // azu27 第七輪（原則 1；Codex 第 21 項）：帶回收桶資料夾（紀錄裡的路徑要在它裡面）、這次開機的次數和時間
+        // azu27 第七輪（原則 1；Codex 第 21 項）：帶回收桶資料夾（紀錄裡的路徑要在它裡面）、這次開機的次數
         // （上一次開機留下的系統刪除請求一定已經結束了；讀不懂的紀錄也要確定是上一次開機的才移到旁邊）
-        try {
-            val a = context.applicationContext
-            AzuTrashJournal.init(File(a.noBackupFilesDir, "azu_trash_pending"), a.filesDir, AzuTrashWorld.bootCount(a), AzuTrashWorld.bootWallTime())
-        } catch (ignored: Exception) {
-        }
+        // azu27 第八輪（Codex 第 6 項、Claude 小 6）：這裡出任何錯（資料夾拿不到、列不出檔案…）都算「紀錄讀不到」，
+        // 整個回收桶先暫停——原本例外被吃掉之後當成「一筆紀錄都沒有」，處理中的那幾份就沒人保護了
+        val a = context.applicationContext
+        AzuTrashJournal.start({ File(a.noBackupFilesDir, "azu_trash_pending") }, { a.filesDir }, { AzuTrashWorld.bootCount(a) })
         // azu27 第六輪（原則 4）：直接寫進照片（打開就清空）的處理中紀錄；寫壞了放不回去時，寫入前的版本匯出到看得到的資料夾
         val app = context.applicationContext
         try {

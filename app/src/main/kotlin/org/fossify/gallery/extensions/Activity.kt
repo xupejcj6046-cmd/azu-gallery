@@ -399,12 +399,13 @@ fun BaseSimpleActivity.azuTrashPaths(paths: List<String>, onDone: (gone: List<St
     ensureBackgroundThread {
         val app = applicationContext
         val OTGPath = config.OTGPath
+        // azu27 第八輪（Codex 第 6 項、Claude 小 6）：紀錄資料夾先前讀不到的，丟之前再試一次（讀得進來了就照常做）
+        org.fossify.gallery.azu.AzuTrashJournal.retry()
         // azu27 第七輪（Codex 第 21 項）：有讀不懂的處理中紀錄＝不知道回收桶裡哪一份還受保護：整個回收桶先暫停，原檔都不動
         if (org.fossify.gallery.azu.AzuTrashJournal.brokenCount() > 0) {
-            runOnUiThread {
-                toast(R.string.azu_bin_paused_broken, android.widget.Toast.LENGTH_LONG)
-                onDone(emptyList(), paths)
-            }
+            // azu27 第八輪（Codex 第 28 項）：照實際原因講（三種暫停不是都「重新開機後會恢復」），用對話框
+            org.fossify.gallery.azu.AzuNotice.postDialog(org.fossify.gallery.azu.AzuTrashWhy.pausedText(app))
+            runOnUiThread { onDone(emptyList(), paths) }
             return@ensureBackgroundThread
         }
         // 抄好、記了「處理中」的都放進這份清單（抄到一半出錯也拿得到：漏掉的話那一張會一直卡在處理中，Codex 第 23 項）
@@ -423,7 +424,8 @@ fun BaseSimpleActivity.azuTrashPaths(paths: List<String>, onDone: (gone: List<St
         val ready = if (copyBroke) emptyList() else org.fossify.gallery.azu.AzuTrashBatch.toDelete(result, sourceStat, trashStat)
         val readyBySource = ready.associateBy { it.source }
         val sourceSha: (org.fossify.gallery.azu.AzuTrashBatch.Copied) -> String? = { org.fossify.gallery.azu.AzuTrashWorld.sourceSha(app, it.source) }
-        val trashSha: (org.fossify.gallery.azu.AzuTrashBatch.Copied) -> String? = { org.fossify.gallery.azu.AzuTrashWorld.trashSha(it.trash) }
+        // azu27 第八輪（Claude 小 7）：回收桶那份剛抄好時整份讀回來驗過；之後大小、修改時間沒變就用驗過的雜湊，不再整份重讀
+        val trashSha: (org.fossify.gallery.azu.AzuTrashBatch.Copied) -> String? = { org.fossify.gallery.azu.AzuTrashWorld.trashShaOf(it.op, it.trash) }
         val boot = org.fossify.gallery.azu.AzuTrashWorld.bootCount(app)
         val task = org.fossify.gallery.azu.AzuTaskWatch.ownTaskOf(this)
         // 確定結束了的系統請求（有結果、或根本沒送出）：結算前把它們的請求檔收掉
@@ -536,8 +538,15 @@ private fun BaseSimpleActivity.azuUndoTrash(c: org.fossify.gallery.azu.AzuTrashB
     val trash = File(c.trash)
     // azu27 第六輪（Codex 第 16 項）：回收桶那份刪不掉＝兩份都留著（紀錄不動，那份照樣是回收桶裡一張正常的照片）；
     // 丟例外讓結算算成「兩份都留」，提示才不會說成「只剩原處那張」
-    if (trash.exists() && !org.fossify.gallery.azu.AzuRestore.removeTrashCopy(trash, File(recycleBinPath), trash.length(), File(c.source))) {
-        throw java.io.IOException("回收桶那份刪不掉")
+    if (trash.exists()) {
+        // azu27 第八輪（Codex 第 26 項）：刪回收桶那份之前的最後一眼——原檔現在還是抄的那一份（大小、修改時間都沒變）才刪；
+        // 大小拿抄的時候記下的去比（原本拿回收桶那份現在的大小，等於只比了「兩份現在一樣大」）
+        val sourceNow = org.fossify.gallery.azu.AzuTrashWorld.statOf(applicationContext, c.source, config.OTGPath)
+        if (!org.fossify.gallery.azu.AzuTrashBatch.mayDropCopy(c, sourceNow) ||
+            !org.fossify.gallery.azu.AzuRestore.removeTrashCopy(trash, File(recycleBinPath), c.size, File(c.source))
+        ) {
+            throw java.io.IOException("回收桶那份刪不掉")
+        }
     }
     try {
         mediaDB.updateDeleted(c.source, 0, "$RECYCLE_BIN${c.source}")
@@ -564,7 +573,10 @@ private fun BaseSimpleActivity.movePathsInRecycleBin(
     // 媒體庫原本是 NULL 也記（還原後維持 NULL）；App 日期表的值一起記。
     // azu27 審查（Claude 第 2 項）：App 日期表原路徑那筆不在這裡刪（原檔還沒刪，系統刪除確認按取消的話照片還在、日期卻沒了）；
     // 原檔確定刪掉了才清（見 azuForgetAppDatesOfGone）
-    val takenBefore = org.fossify.commons.helpers.AzuTakenKeep.queryRows(applicationContext, paths)
+    // azu27 第八輪（Codex 第 30 項）：整批查之前先記每一張的大小、修改時間；輪到某一張時它已經不是那個版本
+    // （別的 App 在這段時間換過），就只重查那一張（見 AzuTrashTaken.Batch）
+    val seenBefore = paths.associateWith { org.fossify.gallery.azu.AzuTrashWorld.statOf(applicationContext, it, OTGPath) }
+    val takenBefore = org.fossify.gallery.azu.AzuTrashTaken.Batch(org.fossify.commons.helpers.AzuTakenKeep.queryRows(applicationContext, paths), seenBefore)
     var keepFailed = 0
     var busy = 0
     var unknownTaken = 0
@@ -601,17 +613,23 @@ private fun BaseSimpleActivity.movePathsInRecycleBin(
                 op
             )
             savedByOp[op] = s
-            org.fossify.gallery.azu.AzuTrashTaken.put(this, trash.path, s)
+            // azu27 第八輪（Codex 第 30 項）：抄好的這一份還是查拍攝時間時的那個版本才記；不是就不丟這一張（原檔不動）
+            takenBefore.about(source, org.fossify.gallery.azu.AzuTrashWorld.statOf(applicationContext, source, OTGPath)) &&
+                org.fossify.gallery.azu.AzuTrashTaken.put(this, trash.path, s)
         },
         removeTaken = { trash, op -> org.fossify.gallery.azu.AzuTrashTaken.removeIf(this, trash.path, op) },
         // azu27 第六輪（原則 2）：抄好、驗證好就記一筆「處理中」到檔案（AzuTrashJournal），記不進去就不動原檔
         journal = { c ->
-            org.fossify.gallery.azu.AzuTrashLock.markPending(
+            val recorded = org.fossify.gallery.azu.AzuTrashLock.markPending(
                 org.fossify.gallery.azu.AzuTrashJournal.Entry(
                     c.op, c.source, c.trash, c.size, c.modified, org.fossify.gallery.azu.AzuTrashJournal.State.WAITING,
                     org.fossify.gallery.azu.AzuSafeWrite.processToken, System.currentTimeMillis(), c.sha
                 )
             )
+            // azu27 第八輪（Claude 小 7）：這一份剛整份讀回來驗過（AzuTrashCopy.one）：記下它現在的大小、修改時間，
+            // 之後沒變就不用再整份重讀
+            if (recorded) org.fossify.gallery.azu.AzuTrashWorld.verified.note(c.op, c.trash, c.sha)
+            recorded
         },
         unjournal = { op -> org.fossify.gallery.azu.AzuTrashLock.clearPending(op) },
         moveRow = { source, trash, op ->
@@ -633,6 +651,15 @@ private fun BaseSimpleActivity.movePathsInRecycleBin(
         val trashFile = File("$recycleBinPath/$source")
         // azu27 審查（Codex 第 9、10 項，Claude 第 5 項）：每一張在回收桶的鎖裡做完，跟自動清理、補建、還原錯開
         val error: Exception? = org.fossify.gallery.azu.AzuTrashLock.withLock {
+            // azu27 第八輪（Codex 第 30 項）：這一張已經不是整批查拍攝時間時的那個檔（大小或修改時間變了）：只重查這一張；
+            // 重查還是查不到原本的拍攝時間的（Android 8～10）一樣不丟
+            val requeried = takenBefore.refresh(source, org.fossify.gallery.azu.AzuTrashWorld.statOf(applicationContext, source, OTGPath)) { p ->
+                org.fossify.commons.helpers.AzuTakenKeep.queryRows(applicationContext, listOf(p)).taken(p)
+            }
+            if (requeried && org.fossify.commons.helpers.AzuTakenKeep.mustStop(takenBefore.taken(source))) {
+                unknownTaken++
+                return@withLock null
+            }
             // 回收桶裡同一路徑的舊檔移不開、上一份還在處理中，就不放這一張（不准蓋掉、移走舊檔）
             if (!room(trashFile)) return@withLock null
             when (val one = org.fossify.gallery.azu.AzuTrashCopy.one(source, trashFile, op, io)) {
@@ -692,11 +719,15 @@ private fun BaseSimpleActivity.azuEnsureTrashRow(trashFile: File, source: String
  * 要在 [org.fossify.gallery.azu.AzuTrashLock] 裡呼叫。
  */
 private fun BaseSimpleActivity.azuKeepOlderRecycleBinCopy(trashFile: File): org.fossify.gallery.azu.AzuTrashLock.Room {
-    val room = org.fossify.gallery.azu.AzuTrashLock.makeRoom(trashFile, { getAlternativeFile(it) })
+    // azu27 第八輪（Codex 第 30 項）：舊的那份記的拍攝時間跟著改名一起搬——先寫到新名字上、確實寫進去了才改名
+    // （寫不進去就不改名＝Blocked，新的這一張不放進來）。原本是改完名才排到背景慢慢寫，這中間 App 被砍掉那筆就沒了
+    val room = org.fossify.gallery.azu.AzuTrashLock.makeRoom(
+        trashFile, { getAlternativeFile(it) },
+        rename = { from, to -> org.fossify.gallery.azu.AzuTrashTaken.move(this, from.path, to.path) { from.renameTo(to) } },
+    )
     if (room is org.fossify.gallery.azu.AzuTrashLock.Room.Moved) {
         val renamed = room.to
         try {
-            org.fossify.gallery.azu.AzuTrashTaken.move(this, trashFile.path, renamed.path)
             val oldDbPath = RECYCLE_BIN + trashFile.absolutePath.removePrefix(recycleBinPath)
             val newDbPath = RECYCLE_BIN + renamed.absolutePath.removePrefix(recycleBinPath)
             mediaDB.azuRenameDeleted(oldDbPath, renamed.name, newDbPath)
@@ -732,8 +763,12 @@ fun BaseSimpleActivity.azuRestoreRecycleBinPaths(paths: ArrayList<String>, callb
         var shownRestoringToPictures = false
         var failed = 0
         var busy = 0
+        // azu27 第八輪：因為還在處理中（或整個回收桶暫停）沒放回去的那幾份，最後照每一張實際的原因講
+        val azuBusyPaths = ArrayList<String>()
         var needPermission = 0
         var trashLeft = 0
+        // azu27 第八輪（Codex 第 6 項、Claude 小 6）：紀錄資料夾先前讀不到的，先再試一次
+        org.fossify.gallery.azu.AzuTrashJournal.retry()
         // azu27 第七輪（Codex 第 5 項同一類）：沒放好、要清掉的那一份證明不了還是這次寫的（可能被別的程式換過）：不刪，最後告訴使用者
         val unsure = ArrayList<String>()
         for ((index, source) in paths.withIndex()) {
@@ -772,6 +807,7 @@ fun BaseSimpleActivity.azuRestoreRecycleBinPaths(paths: ArrayList<String>, callb
                 // azu27 第七輪：原檔確定不在了、但這份跟丟進去時對不上的（DAMAGED）可以還原——它是唯一剩下的一份
                 if (org.fossify.gallery.azu.AzuTrashLock.blocksRestore(source)) {
                     busy++
+                    azuBusyPaths.add(source)
                     return@withLock null
                 }
                 if (getDoesFilePathExist(destination)) {
@@ -847,10 +883,8 @@ fun BaseSimpleActivity.azuRestoreRecycleBinPaths(paths: ArrayList<String>, callb
         val failedCount = failed + busy + needPermission
         if (needPermission > 0) toast(getString(R.string.azu_restore_need_permission, needPermission), android.widget.Toast.LENGTH_LONG)
         // azu27 第七輪（Claude 小問題 5）：還在處理中的講清楚為什麼沒放回去（原本只說「有幾個沒放回去」）
-        if (busy > 0) {
-            val paused = org.fossify.gallery.azu.AzuTrashJournal.brokenCount() > 0
-            toast(if (paused) getString(R.string.azu_bin_paused_broken) else getString(R.string.azu_bin_item_busy, busy), android.widget.Toast.LENGTH_LONG)
-        }
+        // azu27 第八輪（Codex 第 28 項、Claude 建議修 1）：照每一張實際的原因講（要等、要重新開機、要給權限、整個暫停），用對話框
+        if (azuBusyPaths.isNotEmpty()) org.fossify.gallery.azu.AzuTrashWhy.tell(this, azuBusyPaths)
         if (trashLeft > 0) toast(getString(R.string.azu_restore_trash_left, trashLeft), android.widget.Toast.LENGTH_LONG)
         if (unsure.isNotEmpty()) toast(getString(org.fossify.commons.R.string.azu_copy_target_unsure, unsure.size, unsure.first()), android.widget.Toast.LENGTH_LONG)
         runOnUiThread {
@@ -926,8 +960,12 @@ fun BaseSimpleActivity.emptyTheRecycleBin(callback: ((left: Int) -> Unit)? = nul
  */
 private fun BaseSimpleActivity.azuEmptyTheRecycleBin(disabling: Boolean, callback: (left: Int) -> Unit) {
     ensureBackgroundThread {
+        // azu27 第八輪（Codex 第 6 項、Claude 小 6）：紀錄資料夾先前讀不到的，先再試一次
+        org.fossify.gallery.azu.AzuTrashJournal.retry()
         // azu27 第七輪（Codex 第 21 項）：有讀不懂的處理中紀錄＝不知道哪一份還受保護：整個回收桶先暫停，一份都不刪
         val paused = org.fossify.gallery.azu.AzuTrashJournal.brokenCount() > 0
+        // azu27 第八輪：因為還在處理中而跳過的那幾份，最後照每一張實際的原因講
+        val azuSkipped = ArrayList<String>()
         val left = if (paused) {
             // 還留著幾個：照資料庫裡回收桶有幾筆算（至少 1：不能讓畫面以為清空了、把回收桶關掉）
             try {
@@ -948,6 +986,7 @@ private fun BaseSimpleActivity.azuEmptyTheRecycleBin(disabling: Boolean, callbac
                         skip = { org.fossify.gallery.azu.AzuTrashLock.isPending(it.path) },
                         skipped = skipped,
                     )
+                    azuSkipped.addAll(skipped.map { it.path })
                     val rowFiles = rows.map { File(it.path.replaceFirst(RECYCLE_BIN, bin)) }
                     val cleared = org.fossify.gallery.azu.AzuTrashAdopt.canClearAll(left, org.fossify.gallery.azu.AzuTrashLock.pendingCount(), rowFiles)
                     if (cleared) {
@@ -970,13 +1009,15 @@ private fun BaseSimpleActivity.azuEmptyTheRecycleBin(disabling: Boolean, callbac
             }
         }
         when {
-            paused -> toast(R.string.azu_bin_paused_broken, android.widget.Toast.LENGTH_LONG)
+            // azu27 第八輪（Codex 第 28 項）：照實際原因講，用對話框
+            paused -> org.fossify.gallery.azu.AzuNotice.postDialog(org.fossify.gallery.azu.AzuTrashWhy.pausedText(this))
             left == 0 -> toast(org.fossify.commons.R.string.recycle_bin_emptied)
             left < 0 -> toast(org.fossify.commons.R.string.unknown_error_occurred)
             // 「清空並停用」有刪不掉的：回收桶先不關（關了那些照片就看不到、救不回來），要講清楚
             disabling -> toast(getString(R.string.azu_empty_bin_partial_not_disabled, left), android.widget.Toast.LENGTH_LONG)
             else -> toast(getString(R.string.azu_empty_bin_partial, left))
         }
+        if (!paused && azuSkipped.isNotEmpty()) org.fossify.gallery.azu.AzuTrashWhy.tell(this, azuSkipped)
         callback(left)
     }
 }

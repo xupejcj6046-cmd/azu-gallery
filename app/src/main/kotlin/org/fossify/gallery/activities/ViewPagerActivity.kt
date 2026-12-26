@@ -1562,8 +1562,9 @@ class ViewPagerActivity : BaseViewerActivity(), ViewPager.OnPageChangeListener, 
         // azu27 第五輪（Codex 第 3 項）：回收桶裡剛抄進來、原檔還在等刪的那一份不能在這裡永久刪掉
         // azu27 第七輪（Claude 小問題 5）：講一聲為什麼沒反應（原本直接不動）
         if (org.fossify.gallery.azu.AzuTrashLock.isPending(fileDirItem.path)) {
-            val paused = org.fossify.gallery.azu.AzuTrashJournal.brokenCount() > 0
-            toast(if (paused) getString(R.string.azu_bin_paused_broken) else getString(R.string.azu_bin_item_busy, 1), android.widget.Toast.LENGTH_LONG)
+            // azu27 第八輪（Codex 第 28 項、Claude 建議修 1）：照實際的原因講（要等、要重新開機、要給權限、整個暫停），用對話框
+            val azuPath = fileDirItem.path
+            ensureBackgroundThread { org.fossify.gallery.azu.AzuTrashWhy.tell(applicationContext, listOf(azuPath)) }
             return
         }
         checkManageMediaOrHandleSAFDialogSdk30(fileDirItem.path) {

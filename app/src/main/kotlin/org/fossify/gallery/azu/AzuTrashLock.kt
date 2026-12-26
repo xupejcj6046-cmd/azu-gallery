@@ -17,6 +17,9 @@ object AzuTrashLock {
 
     fun <T> withLock(block: () -> T): T = lock.withLock(block)
 
+    /** 這條執行緒現在是不是拿著回收桶的鎖（單元測試用：證明要讀整個檔的事是在鎖外面做的） */
+    fun heldByCurrentThread(): Boolean = lock.isHeldByCurrentThread
+
     /**
      * azu27 第五輪（Codex 第 3 項）：「抄進回收桶了、原檔還沒刪完」的那幾份。刪原檔可能要等系統刪除確認框，這段時間鎖已經放開；
      * 清空、還原、從回收桶永久刪除、同名照片再丟進來都要跳過這幾份，免得回收桶那份先被清掉、原檔接著又被刪，兩份都沒了。
@@ -55,6 +58,9 @@ object AzuTrashLock {
     fun clearPending(op: String) {
         AzuTrashJournal.remove(op)
         flying.remove(op)
+        // azu27 第八輪（Claude 小 7）：這一次驗過的回收桶副本（AzuTrashWorld.verified）也不用記著了。
+        // 結算完、撤回、重開後的結算都從這裡結案，所以放在這裡
+        AzuTrashWorld.verified.forget(op)
     }
 
     /** 結果收不到：留著保護，標成「結果不明」（之後由 [AzuTrashReconcile] 等那個系統請求確定結束才結算） */

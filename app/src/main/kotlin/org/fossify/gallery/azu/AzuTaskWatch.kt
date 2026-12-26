@@ -93,13 +93,18 @@ object AzuTaskWatch : Application.ActivityLifecycleCallbacks {
     /**
      * 工作還在的時候怎麼判斷（[numActivities] 工作裡的畫面數、[topPackage] 最上面那個畫面是哪個 App 的、
      * [ours] 這個 App 自己在裡面還活著的畫面數）。單元測試直接測這個。
+     *
+     * azu27 第八輪（Codex 第 7 項）：兩個數字要**剛好一樣**才算「只剩自己的畫面」。原本是「系統說的畫面數 ≤ 自己數到的」就算——
+     * 兩個數字不是同一瞬間拿的，畫面重建到一半自己會多數到一個（舊的還沒結束、新的已經建了），這時系統確認框
+     * 明明還在（系統說 2 個：自己 1 個＋確認框），自己數到 2 個，就被當成沒有系統畫面了。對不上就是看不出來。
      */
     fun decide(numActivities: Int, topPackage: String?, ownPackage: String, ours: Int): AzuTrashReconcile.TaskProbe = when {
-        numActivities < 0 -> AzuTrashReconcile.TaskProbe.UNKNOWN
-        // 工作只是留在最近使用清單裡、裡面沒有任何畫面在跑
+        numActivities < 0 || ours < 0 -> AzuTrashReconcile.TaskProbe.UNKNOWN
+        // 兩邊數到的不一樣：多出來的可能是系統確認框，少的是數的時候畫面正在變
+        numActivities != ours -> AzuTrashReconcile.TaskProbe.UNKNOWN
+        // 工作只是留在最近使用清單裡、裡面沒有任何畫面在跑（自己也沒有畫面活著）
         numActivities == 0 -> AzuTrashReconcile.TaskProbe.ONLY_OURS
         topPackage == null || topPackage != ownPackage -> AzuTrashReconcile.TaskProbe.UNKNOWN
-        numActivities <= ours -> AzuTrashReconcile.TaskProbe.ONLY_OURS
-        else -> AzuTrashReconcile.TaskProbe.UNKNOWN
+        else -> AzuTrashReconcile.TaskProbe.ONLY_OURS
     }
 }

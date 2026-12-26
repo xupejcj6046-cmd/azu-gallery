@@ -105,9 +105,10 @@ object AzuTrashBatch {
 
         unknown || source == Presence.UNKNOWN -> After.UNSURE
         source == Presence.ABSENT -> if (c.sha.isNotEmpty() && trashSha() == c.sha) After.GONE else After.DAMAGED
-        // 兩份都要對得上：回收桶那份壞了（一樣大、內容不一樣）的不撤回，兩份都留著
+        // 兩份都要對得上：回收桶那份壞了（一樣大、內容不一樣）的不撤回，兩份都留著。
+        // azu27 第八輪（Codex 第 26 項）：原檔的雜湊放最後算——撤回會刪回收桶那份，原檔算完到刪之間不要再插一次整份讀回收桶那份
         sourceNow != null && sourceNow.size == c.size && sourceNow.modified == c.modified &&
-            c.sha.isNotEmpty() && sourceSha() == c.sha && trashSha() == c.sha -> After.UNDO
+            c.sha.isNotEmpty() && trashSha() == c.sha && sourceSha() == c.sha -> After.UNDO
 
         else -> After.KEEP_BOTH
     }
@@ -133,9 +134,15 @@ object AzuTrashBatch {
         unsure: (Copied) -> Unit = {},
         outcome: ((Copied, After) -> Unit)? = null,
         damaged: (Copied) -> Unit = {},
+        /** 每一張進鎖之前先叫（在鎖外面）：要花時間的準備（算雜湊）放這裡，不要拿著回收桶的鎖做 */
+        prepare: (Copied) -> Unit = {},
     ): List<String> {
         val gone = ArrayList<String>()
         copied.forEach { c ->
+            try {
+                prepare(c)
+            } catch (ignored: Exception) {
+            }
             val a = inLock {
                 val r = try {
                     look(c)
@@ -186,6 +193,15 @@ object AzuTrashBatch {
             c.sha.isNotEmpty() && trashSha(c) == c.sha && sourceSha(c) == c.sha && sourceStat(c.source) == before
     }
 
+    /** 鎖外面算好的原檔雜湊最多放多久（等鎖等超過這麼久就在鎖裡重算：算完到撤回之間，不能留太長的空檔給別的 App 換檔） */
+    const val WARM_MS = 3_000L
+
+    /** 在回收桶的鎖外面先算好的原檔雜湊：[at] 算之前原檔的大小、修改時間，[done] 算完的時間 */
+    internal class Warm(val at: Stat, val sha: String, val done: Long) {
+        /** 鎖裡可以拿來用嗎：原檔現在（[now]）還是算的時候那個大小、修改時間，而且算完還沒超過 [WARM_MS]（時間倒退也不用） */
+        fun usable(now: Stat?, clock: Long): Boolean = now == at && clock >= done && clock - done <= WARM_MS
+    }
+
     /**
      * azu27 第六輪（原則 2；Codex 第 1、2 項，Claude 必修 1）：刪完（或系統確認有結果、結果收不到）之後的結算，azuTrashPaths 跟單元測試跑同一個。
      * - 回收桶那份已經不歸這一次管：兩份都留，不撤回、不改紀錄（Codex 第 2 項）。
@@ -210,11 +226,27 @@ object AzuTrashBatch {
         /** 這一張還有系統請求掛著（請求檔還在＝那個請求可能還沒結束）：不管呼叫的地方怎麼說，一律當成結果不明 */
         requestOpen: (Copied) -> Boolean = { AzuTrashJournal.requestOf(it.op) != null },
         deleted: Set<String> = emptySet(),
+        /** 現在的時間（毫秒，只拿來算過了多久；單元測試換成假的） */
+        clock: () -> Long = { System.nanoTime() / 1_000_000L },
     ): Pair<List<String>, List<After>> {
         val outcomes = ArrayList<After>()
+        // azu27 第八輪（Claude 小 7）：要讀原檔算雜湊的只有一種——原檔還在、看起來還是抄的那一份（可能要撤回）。
+        // 先在回收桶的鎖外面算好（[Warm]）；鎖裡原檔還是算的時候那個大小、修改時間，而且是剛剛才算的，才拿來用，不然當場重算。
+        // 原本整個在鎖裡算：幾 GB 的影片按了取消之後，別的回收桶操作（還原、清空、自動清理、別的丟入）全部等它讀完
+        val warmed = HashMap<String, Warm>()
         val gone = settle(
             copied,
             inLock,
+            prepare = { c ->
+                if (c.sha.isNotEmpty() && AzuTrashLock.owns(c.op, c.trash) && c.source !in unknown && !requestOpen(c) && trashExists(c.trash)) {
+                    // 先看大小、修改時間（便宜）：原檔已經刪掉的（最常見）到這裡就結束，不用多問一次在不在
+                    val at = sourceStat(c.source)
+                    if (at != null && at.size == c.size && at.modified == c.modified && source(c) == Presence.PRESENT) {
+                        val sha = sourceSha(c)
+                        if (sha != null) warmed[c.op] = Warm(at, sha, clock())
+                    }
+                }
+            },
             look = { c ->
                 if (!AzuTrashLock.owns(c.op, c.trash)) {
                     After.KEEP_BOTH
@@ -222,9 +254,12 @@ object AzuTrashBatch {
                     if (c.source in deleted) AzuTrashJournal.setGone(c.op)
                     val seen = source(c)
                     val now = if (seen == Presence.UNKNOWN && AzuTrashJournal.get(c.op)?.gone == true) Presence.ABSENT else seen
+                    val statNow = sourceStat(c.source)
                     after(
-                        c, now, sourceStat(c.source), trashExists(c.trash),
-                        unknown = c.source in unknown || requestOpen(c), sourceSha = { sourceSha(c) }, trashSha = { trashSha(c) },
+                        c, now, statNow, trashExists(c.trash),
+                        unknown = c.source in unknown || requestOpen(c),
+                        sourceSha = { warmed[c.op]?.takeIf { it.usable(statNow, clock()) }?.sha ?: sourceSha(c) },
+                        trashSha = { trashSha(c) },
                     )
                 }
             },
@@ -236,6 +271,13 @@ object AzuTrashBatch {
         )
         return gone to outcomes
     }
+
+    /**
+     * azu27 第八輪（Codex 第 26 項）：撤回（原檔還在、要把回收桶那份刪掉）之前的最後一眼——原檔現在還是抄的那一份
+     * （大小、修改時間都沒變）才可以刪回收桶那份。原本刪之前只看「原檔在、跟回收桶那份一樣大」。
+     */
+    fun mayDropCopy(c: Copied, sourceNow: Stat?): Boolean =
+        sourceNow != null && sourceNow.size == c.size && sourceNow.modified == c.modified
 
     /**
      * 結算完的數字：沒丟進去的照原因分，[notDeleted] 抄好了但原檔沒刪掉（＝[undone]＋[bothKept]＋[unsure]）。

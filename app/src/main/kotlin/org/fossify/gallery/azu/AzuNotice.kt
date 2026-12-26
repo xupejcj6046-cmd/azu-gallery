@@ -25,6 +25,13 @@ import java.nio.file.StandardCopyOption
  * - [postImportant]：一定要讓使用者看到的（照片救回、匯出到哪裡、還有幾張沒救回）。存到檔案、用對話框顯示，
  *   按「確定」才算看過；行程在顯示前就結束、對話框沒按確定就被關掉，下次開 App、下一個畫面再顯示。
  *   原本這些也只記在記憶體、跳一下就沒了，而且「還有沒救回的」根本沒說。
+ *
+ * azu27 第八輪（Codex 第 28 項、Claude 小 9）：
+ * - 多一種 [postDialog]：要讓使用者看清楚、但不用留到下次開 App 的話（回收桶為什麼動不了、為什麼暫停）。
+ *   用對話框，不存檔。這些原本是一閃而過的提示，字多，Android 12 以上還會被截短。
+ * - 對話框不能用返回鍵關掉（只有「確定」）。原本按返回鍵會關掉、又不算看過，之後每回到一個畫面就再跳一次。
+ * - 對話框開著的時候畫面被系統重建（轉螢幕、分割畫面）或被關掉：對話框跟著沒了，要能在下一個畫面再顯示。
+ *   原本只靠「對話框關掉時」的通知把旗標放下來，這種情況收不到通知，旗標一直立著，之後整個行程都不再顯示。
  */
 object AzuNotice {
     private val main by lazy { Handler(Looper.getMainLooper()) }
@@ -37,8 +44,12 @@ object AzuNotice {
     @Volatile
     private var store = Store(null)
 
-    /** 重要通知的對話框正開著（只在主執行緒碰） */
-    private var showing = false
+    /** 這次開著的期間要用對話框講的話（不存檔；只在主執行緒碰）。見 [postDialog] */
+    private val spoken = ArrayList<String>()
+
+    /** 對話框現在開在哪個畫面上（只在主執行緒碰） */
+    private var dialog: WeakReference<android.app.Dialog>? = null
+    private var dialogHost: WeakReference<Activity>? = null
 
     /** App 啟動時設定一次：讀進上次還沒按確定的通知 */
     fun init(file: File) {
@@ -64,6 +75,20 @@ object AzuNotice {
         main.post { resumed?.get()?.let { showImportant(it) } }
     }
 
+    /**
+     * 要讓使用者看清楚、但不用留到下次開 App 的話：用對話框顯示，按「確定」才關（任何執行緒都可以叫）。
+     * 行程在顯示前就結束的話會漏掉（要留到下次的用 [postImportant]）。
+     */
+    fun postDialog(text: String) {
+        if (text.isBlank()) return
+        main.post {
+            if (text !in spoken) spoken.add(text)
+            // 一直沒有畫面可以顯示（行程在背景）也不會無限長：只留最新的幾則
+            while (spoken.size > Store.KEEP) spoken.removeAt(0)
+            resumed?.get()?.let { showImportant(it) }
+        }
+    }
+
     /** 畫面 onResume（主執行緒） */
     fun onResume(activity: Activity) {
         resumed = WeakReference(activity)
@@ -83,20 +108,48 @@ object AzuNotice {
         Toast.makeText(activity, text, Toast.LENGTH_LONG).show()
     }
 
+    /**
+     * 現在可以開新的對話框嗎（純判斷）：沒有開著的；或開著的那個畫面已經結束了（轉螢幕重建、被關掉——對話框跟著沒了，
+     * 而且這種情況不會收到「對話框關掉了」的通知）
+     */
+    fun mayOpen(open: Boolean, hostAlive: Boolean): Boolean = !open || !hostAlive
+
+    /** 對話框要顯示的內容：存檔的重要通知在前、這次要講的在後；一模一樣的只留一則（純函式） */
+    fun merged(important: List<String>, said: List<String>): List<String> = (important + said).distinct()
+
     private fun showImportant(activity: Activity) {
-        if (showing || activity.isFinishing || activity.isDestroyed) return
+        if (activity.isFinishing || activity.isDestroyed) return
+        val host = dialogHost?.get()
+        if (!mayOpen(dialog?.get()?.isShowing == true, host != null && !host.isFinishing && !host.isDestroyed)) return
         val shown = store.all()
-        if (shown.isEmpty()) return
+        val said = ArrayList(spoken)
+        val texts = merged(shown, said)
+        if (texts.isEmpty()) return
         try {
             val view = DialogMessageBinding.inflate(activity.layoutInflater, null, false)
-            view.message.text = shown.joinToString("\n\n")
+            view.message.text = texts.joinToString("\n\n")
             val builder = activity.getAlertDialogBuilder()
                 // 按了確定才算看過：只拿掉這次顯示的那幾則（顯示期間新來的留著，下次再顯示）
-                .setPositiveButton(org.fossify.commons.R.string.ok) { _, _ -> Thread { store.confirm(shown) }.start() }
-                .setOnDismissListener { showing = false }
-            activity.setupDialogStuff(view.root, builder, cancelOnTouchOutside = false) { showing = true }
+                .setPositiveButton(org.fossify.commons.R.string.ok) { _, _ ->
+                    spoken.removeAll(said.toSet())
+                    Thread { store.confirm(shown) }.start()
+                }
+                .setOnDismissListener { closed ->
+                    // 只認現在記著的那一個：舊畫面上那個晚到的通知，不能把新開的這個的紀錄清掉（不然會再疊一個上去）
+                    if (dialog?.get() === closed) {
+                        dialog = null
+                        dialogHost = null
+                    }
+                }
+            activity.setupDialogStuff(view.root, builder, cancelOnTouchOutside = false) { opened ->
+                // 不能用返回鍵關掉（只有「確定」）：原本按返回鍵會關掉、又不算看過，之後每回到一個畫面就再跳一次
+                opened.setCancelable(false)
+                dialog = WeakReference(opened)
+                dialogHost = WeakReference(activity)
+            }
         } catch (ignored: Exception) {
-            showing = false
+            dialog = null
+            dialogHost = null
         }
     }
 

@@ -97,7 +97,22 @@ class AzuNoticeTest {
         // 畫面一出來（onResume）就顯示還沒按確定的
         val notice = code("azu/AzuNotice.kt")
         assertTrue(notice.substringAfter("fun onResume(activity: Activity)").substringBefore("fun onPause").contains("showImportant(activity)"))
-        assertTrue("按了確定才算看過", notice.contains(".setPositiveButton(org.fossify.commons.R.string.ok) { _, _ -> Thread { store.confirm(shown) }.start() }"))
+        // azu27 第八輪（Codex 第 28 項、Claude 小 9）換成更嚴的：原本只釘「確定鈕那一行就是 store.confirm」。
+        // 現在確定鈕還要把這次用對話框講的話一起拿掉；「算看過」只有確定鈕這一條路（對話框被關掉不算）；
+        // 而且對話框不能用返回鍵、點外面關掉（原本按返回鍵會關掉、又不算看過，之後每回到一個畫面就再跳一次）
+        val show = notice.substringAfter("private fun showImportant(activity: Activity) {").substringBefore("\n    /**")
+        val ok = show.substringAfter(".setPositiveButton(org.fossify.commons.R.string.ok) { _, _ ->").substringBefore("\n                }")
+        assertTrue("按了確定才算看過", ok.contains("Thread { store.confirm(shown) }.start()"))
+        assertTrue(ok.contains("spoken.removeAll(said.toSet())"))
+        assertEquals("只有確定鈕會把通知算成看過", 1, Regex("""store\.confirm\(""").findAll(notice.substringBefore("class Store(")).count())
+        assertEquals(1, Regex("""spoken\.removeAll\(""").findAll(notice).count())
+        val dismiss = show.substringAfter(".setOnDismissListener { closed ->").substringBefore("\n                }")
+        assertTrue("關掉的是現在記著的那一個才放下旗標", dismiss.contains("if (dialog?.get() === closed) {"))
+        assertFalse("對話框被關掉不算看過", dismiss.contains("confirm") || dismiss.contains("removeAll"))
+        assertTrue("不能用返回鍵關", show.contains("opened.setCancelable(false)"))
+        assertTrue("點外面也不關", show.contains("activity.setupDialogStuff(view.root, builder, cancelOnTouchOutside = false) { opened ->"))
+        assertTrue("開在哪個畫面上要記著（那個畫面結束了才知道可以再開）", show.contains("dialogHost = WeakReference(activity)"))
+        assertTrue(show.contains("if (!mayOpen(dialog?.get()?.isShowing == true, host != null && !host.isFinishing && !host.isDestroyed)) return"))
         // 每一種要說的事都有字串，中英文的參數個數一樣（少一個 %，顯示時會當掉）
         val zh = File(root, "res/values-zh-rTW/azu_strings.xml").readText()
         val en = File(root, "res/values/azu_strings.xml").readText()
@@ -118,5 +133,25 @@ class AzuNoticeTest {
         for (name in used) assertEquals(name, args(zh, name), args(en, name))
         // 上限是 1 GB、照片沒被動到，要講清楚（Codex 第 25 項）
         assertTrue(Regex("<string name=\"azu_direct_rescue_full\">(.*?)</string>").find(zh)!!.groupValues[1].let { it.contains("1 GB") && it.contains("照片沒有動") })
+    }
+
+    /**
+     * azu27 第八輪（Claude 小 9）：對話框開著的時候畫面被系統重建（轉螢幕、分割畫面）或被關掉——對話框跟著沒了，
+     * 而且收不到「對話框關掉了」的通知。原本只靠那個通知把旗標放下來：這種情況旗標一直立著，之後整個行程都不再顯示。
+     */
+    @Test
+    fun dialogCanOpenAgain_whenTheScreenThatHadItIsGone() {
+        assertTrue("沒有開著的", AzuNotice.mayOpen(open = false, hostAlive = false))
+        assertTrue(AzuNotice.mayOpen(open = false, hostAlive = true))
+        assertFalse("開著、那個畫面也還在：不重複開", AzuNotice.mayOpen(open = true, hostAlive = true))
+        assertTrue("開著的那個畫面已經結束了（轉螢幕重建）：可以在新畫面再開", AzuNotice.mayOpen(open = true, hostAlive = false))
+    }
+
+    /** 對話框的內容：存檔的重要通知在前、這次要講的（回收桶為什麼動不了）在後；一模一樣的只留一則 */
+    @Test
+    fun dialogText_savedNoticesFirst_thenWhatWasSaidThisRun_withoutRepeats() {
+        assertEquals(listOf("救回 1 張", "回收桶暫停"), AzuNotice.merged(listOf("救回 1 張"), listOf("回收桶暫停")))
+        assertEquals(listOf("甲", "乙"), AzuNotice.merged(listOf("甲", "乙"), listOf("乙", "甲")))
+        assertTrue(AzuNotice.merged(emptyList(), emptyList()).isEmpty())
     }
 }

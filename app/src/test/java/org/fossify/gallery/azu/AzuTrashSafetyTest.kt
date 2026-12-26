@@ -212,7 +212,18 @@ class AzuTrashSafetyTest {
         assertFalse(pausedBranch.contains("clearRecycleBin"))
         assertFalse(pausedBranch.contains("deleteMediumPath"))
         assertTrue(empty.indexOf("AzuTrashAdopt.emptyBin(") > empty.indexOf("} else {"))
-        assertTrue(empty.contains("paused -> toast(R.string.azu_bin_paused_broken"))
+        // azu27 第八輪（Codex 第 28 項）換成更嚴的：原本釘的是「暫停就用一閃而過的提示說『重新開機後會恢復』」——
+        // 三種暫停不是都重新開機就好，長提示在 Android 12 以上還會被截短。現在照實際原因、用對話框講；
+        // 沒暫停、但有幾份被跳過的，也照每一份實際的原因講；清之前先再試讀一次紀錄資料夾（先前讀不到的話）
+        assertTrue(empty.contains("paused -> org.fossify.gallery.azu.AzuNotice.postDialog(org.fossify.gallery.azu.AzuTrashWhy.pausedText(this))"))
+        assertTrue(empty.contains("if (!paused && azuSkipped.isNotEmpty()) org.fossify.gallery.azu.AzuTrashWhy.tell(this, azuSkipped)"))
+        assertTrue(empty.contains("azuSkipped.addAll(skipped.map { it.path })"))
+        assertTrue(empty.indexOf("org.fossify.gallery.azu.AzuTrashJournal.retry()") in 0 until empty.indexOf("val paused = "))
+        // 整個 App 不再有「一律說處理中、請稍後再試」「一律說重新開機會好」的一閃而過的提示
+        val everything = src.walkTopDown().filter { it.isFile && it.name.endsWith(".kt") }
+            .joinToString("\n") { it.readText().replace(Regex("""//.*"""), "") }
+        assertFalse(everything.contains("azu_bin_item_busy"))
+        assertFalse(Regex("""toast\([^\n]*azu_bin_paused_broken""").containsMatchIn(everything))
         assertTrue("正在處理的不碰", empty.contains("skip = { org.fossify.gallery.azu.AzuTrashLock.isPending(it.path) }"))
         // 逐列清只清檔案不在的
         assertTrue(empty.indexOf("if (!rowFiles[i].exists()) mediaDB.deleteMediumPath(row.path)") > ifAll)
@@ -317,9 +328,12 @@ class AzuTrashSafetyTest {
         val guardAt = handle.indexOf("if (org.fossify.gallery.azu.AzuTrashLock.isPending(fileDirItem.path)) {")
         assertTrue(guardAt >= 0)
         val guard = handle.substring(guardAt).substringBefore("\n        }")
-        assertTrue(guard.contains("R.string.azu_bin_item_busy"))
-        assertTrue(guard.contains("R.string.azu_bin_paused_broken"))
-        assertTrue(guard.contains("toast("))
+        // azu27 第八輪（Codex 第 28 項、Claude 建議修 1）換成更嚴的：原本釘的是兩句固定的提示（「處理中，請稍後再試」
+        // 或「紀錄讀不懂」）——不管實際原因是什麼都叫人等，可是有的要重新開機、有的要給權限、等多久都不會好。
+        // 現在照這一份實際的原因講（AzuTrashWhy；每一種原因的行為測試見 AzuTrashWhyTest），用對話框、不用一閃而過的提示
+        assertTrue(guard.contains("val azuPath = fileDirItem.path"))
+        assertTrue(guard.contains("ensureBackgroundThread { org.fossify.gallery.azu.AzuTrashWhy.tell(applicationContext, listOf(azuPath)) }"))
+        assertFalse(guard.contains("toast("))
         assertTrue("講完一定要離開，不能往下刪", guard.trimEnd().endsWith("return"))
     }
 
@@ -327,12 +341,14 @@ class AzuTrashSafetyTest {
     @Test
     fun binScreenNeverForeverDeletesWhatIsStillPending() {
         val media = code("activities/MediaActivity.kt")
-        val tellAt = media.indexOf("val azuBusy = filtered.count { org.fossify.gallery.azu.AzuTrashLock.isPending(it.path) }")
+        // azu27 第八輪（Codex 第 28 項、Claude 建議修 1）換成更嚴的：原本只數被跳過的有幾份、講固定的一句（或「紀錄讀不懂」）；
+        // 現在把被跳過的那幾份交給 AzuTrashWhy，照每一份實際的原因講
+        val tellAt = media.indexOf("val azuBusy = filtered.filter { org.fossify.gallery.azu.AzuTrashLock.isPending(it.path) }.map { it.path }")
         val deleteAt = media.indexOf("deleteFilteredFiles(filtered.filter { !org.fossify.gallery.azu.AzuTrashLock.isPending(it.path) } as ArrayList<FileDirItem>)")
         assertTrue(tellAt in 0 until deleteAt)
         val tell = media.substring(tellAt, deleteAt)
-        assertTrue(tell.contains("R.string.azu_bin_item_busy, azuBusy"))
-        assertTrue(tell.contains("R.string.azu_bin_paused_broken"))
+        assertTrue(tell.contains("if (azuBusy.isNotEmpty()) ensureBackgroundThread { org.fossify.gallery.azu.AzuTrashWhy.tell(applicationContext, azuBusy) }"))
+        assertFalse(tell.contains("toast("))
         // 這個畫面叫 deleteFilteredFiles 的只有這一處（另一個是它自己的定義）：沒有別的路可以繞過這個過濾
         assertEquals(2, Regex("""deleteFilteredFiles\(""").findAll(media).count())
         assertTrue(media.contains("private fun deleteFilteredFiles(filtered: ArrayList<FileDirItem>) {"))

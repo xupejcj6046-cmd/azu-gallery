@@ -34,9 +34,6 @@ object AzuTrashWorld {
         -1
     }
 
-    /** 這次開機的時間（牆上時鐘，毫秒） */
-    fun bootWallTime(): Long = System.currentTimeMillis() - SystemClock.elapsedRealtime()
-
     /**
      * 「檔案系統說沒有這個檔」能不能信：儲存裝置要掛著，而且這個 App 看得到上面所有的照片和影片
      * （Android 11 以上沒有「所有檔案」權限、媒體讀取權又不完整——例如只允許部分相片——的時候，看不到不代表不在）。
@@ -121,6 +118,47 @@ object AzuTrashWorld {
     /** 回收桶那份現在的內容雜湊（讀不到回傳 null）。背景執行緒呼叫 */
     fun trashSha(trashPath: String): String? = AzuHash.sha256({ File(trashPath).inputStream() })
 
+    /**
+     * azu27 第八輪（Claude 小 7）：回收桶那份剛抄好、整份讀回來驗過雜湊的，記下它那時的大小、修改時間（[Verified]，只在記憶體）。
+     * 之後（刪原檔之前、結算的時候）那份的大小、修改時間還是一樣，就不用再整份讀一次：回收桶在 App 自己的資料夾裡，
+     * 別的 App 動不到；這個 App 自己的清空、還原、自動清理、同名再丟，處理中的那幾份都不碰。
+     * 原本同一份前後要讀三次（抄完讀回、刪原檔前、結算時），幾 GB 的影片每次都要讀很久。原檔那邊照舊每次都重算。
+     */
+    val verified = Verified()
+
+    /** [op] 那一次抄進 [trashPath] 的那份現在的內容雜湊：驗過、之後沒變的直接用驗過的值，不然整份讀出來算 */
+    fun trashShaOf(op: String, trashPath: String): String? = verified.shaOf(op, trashPath) ?: trashSha(trashPath)
+
+    /** 驗過的回收桶副本（操作編號 → 路徑、驗的時候的大小和修改時間、雜湊）。[stat] 單元測試換成假的 */
+    class Verified(
+        private val keep: Int = 4000,
+        private val stat: (String) -> AzuTrashBatch.Stat? = { p -> File(p).takeIf { it.isFile }?.let { AzuTrashBatch.Stat(it.length(), it.lastModified()) } },
+    ) {
+        private class Seen(val key: String, val at: AzuTrashBatch.Stat, val sha: String)
+
+        private val seen = object : LinkedHashMap<String, Seen>(64, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Seen>?): Boolean = size > keep
+        }
+
+        /** 剛驗過：[op] 那一次抄進 [trashPath] 的那份，內容雜湊是 [sha]（那份這時不在、沒有雜湊就不記） */
+        fun note(op: String, trashPath: String, sha: String) {
+            if (sha.isEmpty()) return
+            val at = stat(trashPath) ?: return
+            synchronized(seen) { seen[op] = Seen(AzuTrashJournal.keyOf(trashPath), at, sha) }
+        }
+
+        /** 驗過的值還能用嗎：同一次操作、同一個路徑，而且那份現在的大小、修改時間跟驗的時候一樣。不能用回傳 null */
+        fun shaOf(op: String, trashPath: String): String? {
+            val s = synchronized(seen) { seen[op] } ?: return null
+            if (s.key != AzuTrashJournal.keyOf(trashPath)) return null
+            return if (stat(trashPath) == s.at) s.sha else null
+        }
+
+        fun forget(op: String) {
+            synchronized(seen) { seen.remove(op) }
+        }
+    }
+
     /** [AzuTrashReconcile] 結算時看的東西 */
     fun of(context: Context): AzuTrashReconcile.World {
         val app = context.applicationContext
@@ -128,13 +166,12 @@ object AzuTrashWorld {
         return AzuTrashReconcile.World(
             bootNow = bootCount(app),
             elapsedNow = SystemClock.elapsedRealtime(),
-            bootWallTime = bootWallTime(),
             probe = { AzuTaskWatch.probe(app, it) },
             source = { e -> presence(app, e.source, otg) },
             sourceStat = { statOf(app, it, otg) },
             trashExists = { File(it).exists() },
             sourceSha = { sourceSha(app, it.source) },
-            trashSha = { trashSha(it.trash) },
+            trashSha = { trashShaOf(it.op, it.trash) },
             sameBytes = { e -> AzuSameBytes.same({ app.getFileInputStreamSync(e.source) }, { File(e.trash).inputStream() }) },
         )
     }

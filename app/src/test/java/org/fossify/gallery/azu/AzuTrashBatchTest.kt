@@ -357,14 +357,14 @@ class AzuTrashBatchTest {
     fun journal_encodesOddPaths_dropsHalfWritten_butABrokenRecordProtectsTheWholeBin() {
         val dir = tmp.newFolder("journal2")
         val binRoot = tmp.newFolder("files2")
-        AzuTrashJournal.resetForTest(dir, binRoot, bootCount = 7, bootWallTime = 1_700_000_000_000L)
+        AzuTrashJournal.resetForTest(dir, binRoot, bootCount = 7)
         val odd = "/storage/emulated/0/DCIM/a\\b\nc 照片.jpg"
         val oddTrash = File(binRoot, "storage/emulated/0/DCIM/odd.jpg").path
         assertTrue(AzuTrashJournal.put(entry("x", odd, oddTrash)))
         // 寫到一半被砍掉的紀錄（.part）、讀不懂的正式紀錄
         File(dir, "y.rec.part").writeText("半份")
         File(dir, "z~7.rec").writeText("壞掉")
-        AzuTrashJournal.resetForTest(dir, binRoot, bootCount = 7, bootWallTime = 1_700_000_000_000L)
+        AzuTrashJournal.resetForTest(dir, binRoot, bootCount = 7)
         assertEquals(odd, AzuTrashJournal.get("x")?.source)
         assertEquals(1, AzuTrashJournal.count())
         assertFalse("沒寫完的紀錄不算", File(dir, "y.rec.part").exists())
@@ -377,10 +377,10 @@ class AzuTrashBatchTest {
         assertEquals("清空不能說全部清掉了", 2, AzuTrashLock.pendingCount())
         assertFalse(AzuTrashAdopt.canClearAll(emptyList(), AzuTrashLock.pendingCount(), emptyList()))
         // 同一次開機再開幾次 App 都一樣
-        AzuTrashJournal.resetForTest(dir, binRoot, bootCount = 7, bootWallTime = 1_700_000_000_000L)
+        AzuTrashJournal.resetForTest(dir, binRoot, bootCount = 7)
         assertEquals(1, AzuTrashJournal.brokenCount())
         // 重新開過機：那一筆確定是上一次開機留下的，移到旁邊（留著不刪），保護解除
-        AzuTrashJournal.resetForTest(dir, binRoot, bootCount = 8, bootWallTime = 1_700_000_900_000L)
+        AzuTrashJournal.resetForTest(dir, binRoot, bootCount = 8)
         assertEquals(0, AzuTrashJournal.brokenCount())
         assertTrue(File(dir, "z~7.rec.bad").isFile)
         assertFalse(AzuTrashLock.isPending(other))
@@ -476,7 +476,7 @@ class AzuTrashBatchTest {
         probe: (Int) -> AzuTrashReconcile.TaskProbe = { AzuTrashReconcile.TaskProbe.UNKNOWN },
         source: (AzuTrashJournal.Entry) -> AzuTrashBatch.Presence = { presence(it.source) },
     ) = AzuTrashReconcile.World(
-        bootNow, elapsedNow, 1_700_000_000_000L, probe, source, ::stat, { File(it).exists() },
+        bootNow, elapsedNow, probe, source, ::stat, { File(it).exists() },
         { sha(File(it.source)) }, { sha(File(it.trash)) }, { AzuSameBytes.same(File(it.source), File(it.trash)) },
     )
 
@@ -542,7 +542,7 @@ class AzuTrashBatchTest {
         AzuTrashReconcile.resetForTest()
         setUpBin()
         val dir = tmp.newFolder("journal-p0")
-        AzuTrashJournal.resetForTest(dir, bin, bootCount = 5, bootWallTime = 1_700_000_000_000L)
+        AzuTrashJournal.resetForTest(dir, bin, bootCount = 5)
         val bytes = ByteArray(3000) { (it % 31).toByte() }
         val b = photo("storage/emulated/0/Download/b.jpg", bytes)
         val c = copyInPending(b)
@@ -585,7 +585,7 @@ class AzuTrashBatchTest {
         // App 被砍掉再開（同一次開機）也一樣：不能因為「上一個行程的事」就結算
         AzuTrashLock.resetForTest()
         AzuTrashReconcile.resetForTest()
-        AzuTrashJournal.resetForTest(dir, bin, bootCount = 5, bootWallTime = 1_700_000_000_000L)
+        AzuTrashJournal.resetForTest(dir, bin, bootCount = 5)
         val afterRestart = reconcile(world())
         assertTrue(afterRestart.settled.isEmpty() && afterRestart.duplicates.isEmpty())
         assertTrue(AzuTrashLock.isPending(c.trash))
@@ -840,5 +840,300 @@ class AzuTrashBatchTest {
         assertEquals("提示要說兩份都留著（Codex 第 16 項）", listOf(AzuTrashBatch.After.KEEP_BOTH), outcomes)
         assertTrue(a.isFile && File(c.trash).isFile)
         AzuTrashJournal.resetForTest(null)
+    }
+
+    // ---------------- azu27 第八輪（Claude 小 7、Codex 第 26 項）：大檔——原檔的雜湊在回收桶的鎖外面算、少讀幾次 ----------------
+
+    /** 跟 azuTrashPaths 一樣的結算，用真的回收桶鎖；[reads]／[trashReads] 記下每次整份讀檔的那一刻是不是拿著鎖 */
+    private fun settleWithRealLock(
+        copied: List<AzuTrashBatch.Copied>,
+        reads: MutableList<Boolean>,
+        unknown: Set<String> = emptySet(),
+        clock: () -> Long = { 0L },
+        beforeLock: () -> Unit = {},
+        trashReads: MutableList<Boolean>? = null,
+    ) = AzuTrashBatch.settleAfterDelete(
+        copied, unknown,
+        inLock = { block ->
+            beforeLock()
+            AzuTrashLock.withLock(block)
+        },
+        source = { presence(it.source) }, sourceStat = ::stat, trashExists = { File(it).exists() },
+        sourceSha = { c ->
+            reads.add(AzuTrashLock.heldByCurrentThread())
+            sha(File(c.source))
+        },
+        trashSha = { c ->
+            trashReads?.add(AzuTrashLock.heldByCurrentThread())
+            sha(File(c.trash))
+        },
+        undo = ::undo,
+        clock = clock,
+    )
+
+    /**
+     * 系統刪除確認按了取消（原檔還在）：要撤回，得整份讀原檔確認它還是抄的那一份。
+     * 原本拿著回收桶的鎖讀——幾 GB 的影片要讀很久，這段時間還原、清空、自動清理、別的丟入全部卡住。
+     * 現在在鎖外面讀，而且只讀一次。
+     */
+    @Test
+    fun cancelledDelete_theOriginalIsHashedOutsideTheBinLock_once() {
+        startJournal()
+        setUpBin()
+        val a = photo("DCIM/a.jpg", ByteArray(5000) { 7 })
+        val c = copyInPending(a)
+        val reads = ArrayList<Boolean>()
+        val (gone, outcomes) = settleWithRealLock(listOf(c), reads)
+        assertEquals(listOf(AzuTrashBatch.After.UNDO), outcomes)
+        assertTrue(gone.isEmpty())
+        assertEquals("原檔只讀一次，而且那時沒有拿著回收桶的鎖", listOf(false), reads)
+        assertEquals(listOf(a.path), undone)
+        assertFalse(File(c.trash).exists())
+        assertArrayEquals(ByteArray(5000) { 7 }, a.readBytes())
+        assertFalse(AzuTrashLock.isPending(c.trash))
+        AzuTrashJournal.resetForTest(null)
+    }
+
+    /** 鎖外面算好的值只在「剛剛才算的」時候用：等鎖等超過 WARM_MS（別的操作佔著鎖）就在鎖裡重算，時間倒退也重算 */
+    @Test
+    fun cancelledDelete_waitedTooLongForTheLock_isRehashedUnderTheLock() {
+        startJournal()
+        setUpBin()
+        val cases = listOf(
+            0L to listOf(false),
+            AzuTrashBatch.WARM_MS to listOf(false),
+            AzuTrashBatch.WARM_MS + 1L to listOf(false, true),
+            -1L to listOf(false, true),
+        )
+        cases.forEachIndexed { i, (waited, expected) ->
+            val a = photo("DCIM/w$i.jpg", ByteArray(2000) { i.toByte() })
+            val c = copyInPending(a)
+            var now = 50_000L
+            val reads = ArrayList<Boolean>()
+            val (_, outcomes) = settleWithRealLock(listOf(c), reads, clock = { now }, beforeLock = { now += waited })
+            assertEquals("等了 $waited 毫秒", expected, reads)
+            assertEquals("等了 $waited 毫秒：內容沒變，照樣撤回", listOf(AzuTrashBatch.After.UNDO), outcomes)
+            assertFalse(File(c.trash).exists())
+            assertTrue(a.isFile)
+        }
+        AzuTrashJournal.resetForTest(null)
+    }
+
+    /** 鎖外面算完之後、等鎖的時候原檔被改了（大小或修改時間變了）：算好的值不能用，也不撤回——兩份都留 */
+    @Test
+    fun cancelledDelete_originalChangedWhileWaitingForTheLock_keepsBoth() {
+        startJournal()
+        setUpBin()
+        val a = photo("DCIM/a.jpg", ByteArray(5000) { 7 })
+        val c = copyInPending(a)
+        val reads = ArrayList<Boolean>()
+        val (gone, outcomes) = settleWithRealLock(listOf(c), reads, beforeLock = {
+            a.writeBytes(ByteArray(6000) { 9 })
+            a.setLastModified(c.modified + 9_000L)
+        })
+        assertEquals(listOf(AzuTrashBatch.After.KEEP_BOTH), outcomes)
+        assertTrue(gone.isEmpty())
+        assertEquals("大小、修改時間就看得出來，不用再整份讀一次", listOf(false), reads)
+        assertTrue(undone.isEmpty())
+        assertArrayEquals("回收桶那份（改之前的內容）還在", ByteArray(5000) { 7 }, File(c.trash).readBytes())
+        assertArrayEquals(ByteArray(6000) { 9 }, a.readBytes())
+        AzuTrashJournal.resetForTest(null)
+    }
+
+    /**
+     * 等鎖等很久的時候，原檔被換成「大小、修改時間都一樣」的另一個檔：算好的值已經過期（超過 WARM_MS），鎖裡重算就抓得到。
+     * （過期之前的那幾秒換的抓不到——已知限制；刪回收桶那份之前還會再看一次大小、修改時間，見 mayDropCopy。）
+     */
+    @Test
+    fun cancelledDelete_swappedForALookalikeDuringALongWait_isCaughtByTheRehash() {
+        startJournal()
+        setUpBin()
+        val a = photo("DCIM/a.jpg", ByteArray(5000) { 7 })
+        val c = copyInPending(a)
+        var now = 50_000L
+        val reads = ArrayList<Boolean>()
+        val (gone, outcomes) = settleWithRealLock(listOf(c), reads, clock = { now }, beforeLock = {
+            now += AzuTrashBatch.WARM_MS + 1L
+            a.writeBytes(ByteArray(5000) { 8 })
+            a.setLastModified(c.modified)
+        })
+        assertEquals(listOf(AzuTrashBatch.After.KEEP_BOTH), outcomes)
+        assertTrue(gone.isEmpty())
+        assertEquals(listOf(false, true), reads)
+        assertTrue(undone.isEmpty())
+        assertArrayEquals(ByteArray(5000) { 7 }, File(c.trash).readBytes())
+        AzuTrashJournal.resetForTest(null)
+    }
+
+    /** 要讀原檔的只有「可能要撤回」那一種；原檔已經刪了（最常見）、結果不明、還有系統請求掛著、不歸這一次管的，都不讀原檔 */
+    @Test
+    fun originalIsOnlyHashedWhenAnUndoIsPossible() {
+        startJournal()
+        setUpBin()
+        val deleted = photo("DCIM/deleted.jpg", ByteArray(900) { 1 })
+        val unsure = photo("DCIM/unsure.jpg", ByteArray(900) { 2 })
+        val asked = photo("DCIM/asked.jpg", ByteArray(900) { 3 })
+        val notMine = photo("DCIM/notmine.jpg", ByteArray(900) { 4 })
+        val cDeleted = copyInPending(deleted)
+        val cUnsure = copyInPending(unsure)
+        val cAsked = copyInPending(asked)
+        // 只抄了、沒記處理中（＝回收桶那份不歸這一次管）
+        val cNotMine = copyIn(notMine)
+        deleted.delete()
+        assertTrue(AzuTrashJournal.openRequest(77, boot = 5, task = 1, ops = listOf(cAsked.op)))
+        val reads = ArrayList<Boolean>()
+        val trashReads = ArrayList<Boolean>()
+        val (gone, outcomes) = settleWithRealLock(
+            listOf(cDeleted, cUnsure, cAsked, cNotMine), reads, unknown = setOf(unsure.path), trashReads = trashReads,
+        )
+        assertEquals(
+            listOf(AzuTrashBatch.After.GONE, AzuTrashBatch.After.UNSURE, AzuTrashBatch.After.UNSURE, AzuTrashBatch.After.KEEP_BOTH),
+            outcomes,
+        )
+        assertEquals(listOf(deleted.path), gone)
+        assertTrue("一次都沒讀原檔", reads.isEmpty())
+        assertEquals("回收桶那份只有「原檔不在了」那一張要讀（確認它完整）", 1, trashReads.size)
+        AzuTrashJournal.resetForTest(null)
+    }
+
+    /** 撤回之前的兩次比對：先比回收桶那份、最後才比原檔（原檔算完到刪回收桶那份之間，不再插一次整份讀檔）；前面對不上就不用讀後面的 */
+    @Test
+    fun after_readsTheBinCopyFirst_andTheOriginalLast() {
+        val c = AzuTrashBatch.Copied("/s.jpg", "/bin/s.jpg", 10, 500, "op", "aa")
+        fun compare(sourceSha: String, trashSha: String): Pair<AzuTrashBatch.After, List<String>> {
+            val order = ArrayList<String>()
+            val a = AzuTrashBatch.after(
+                c, AzuTrashBatch.Presence.PRESENT, AzuTrashBatch.Stat(10, 500), trashExists = true, unknown = false,
+                sourceSha = {
+                    order.add("原檔")
+                    sourceSha
+                },
+                trashSha = {
+                    order.add("回收桶")
+                    trashSha
+                },
+            )
+            return a to order
+        }
+        assertEquals(AzuTrashBatch.After.UNDO to listOf("回收桶", "原檔"), compare("aa", "aa"))
+        assertEquals(AzuTrashBatch.After.KEEP_BOTH to listOf("回收桶"), compare("aa", "bb"))
+        assertEquals(AzuTrashBatch.After.KEEP_BOTH to listOf("回收桶", "原檔"), compare("bb", "aa"))
+    }
+
+    /** Codex 第 26 項：撤回要刪回收桶那份之前，再看一次原檔還是不是抄的那一份（大小、修改時間）；刪的時候拿抄的時候記的大小去比 */
+    @Test
+    fun undo_dropsTheBinCopyOnlyWhileTheOriginalIsStillTheCopiedOne() {
+        val c = AzuTrashBatch.Copied("/s.jpg", "/bin/s.jpg", 10, 500, "op", "aa")
+        assertTrue(AzuTrashBatch.mayDropCopy(c, AzuTrashBatch.Stat(10, 500)))
+        assertFalse("原檔不見了", AzuTrashBatch.mayDropCopy(c, null))
+        assertFalse("大小變了", AzuTrashBatch.mayDropCopy(c, AzuTrashBatch.Stat(11, 500)))
+        assertFalse("修改時間變了", AzuTrashBatch.mayDropCopy(c, AzuTrashBatch.Stat(10, 501)))
+        // 真的程式：先看原檔，再刪回收桶那份；不行就丟例外（結算算成「兩份都留著」，見 undoThatCannotRemoveTheBinCopy_isCountedAsBothKept）
+        val roots = listOf(File("src/main/kotlin"), File("app/src/main/kotlin"))
+        val act = File(roots.first { it.isDirectory }, "org/fossify/gallery/extensions/Activity.kt").readText().replace("\r\n", "\n")
+        val undo = act.substringAfter("private fun BaseSimpleActivity.azuUndoTrash(").substringBefore("\n}\n")
+        val look = undo.indexOf("val sourceNow = org.fossify.gallery.azu.AzuTrashWorld.statOf(applicationContext, c.source, config.OTGPath)")
+        val gate = undo.indexOf("if (!org.fossify.gallery.azu.AzuTrashBatch.mayDropCopy(c, sourceNow) ||")
+        val drop = undo.indexOf("!org.fossify.gallery.azu.AzuRestore.removeTrashCopy(trash, File(recycleBinPath), c.size, File(c.source))")
+        assertTrue(look >= 0 && gate > look && drop > gate)
+        assertEquals("刪回收桶那份只有這一處", 1, Regex("""removeTrashCopy\(""").findAll(undo).count())
+        assertFalse("不能拿回收桶那份現在的大小去比（等於只比「兩份現在一樣大」）", undo.contains("trash.length()"))
+        assertTrue(undo.substring(drop).contains("throw java.io.IOException("))
+    }
+
+    /** 回收桶那份剛抄好時整份讀回來驗過；之後大小、修改時間沒變就不用再整份讀（原本同一份前後要讀三次） */
+    @Test
+    fun verifiedBinCopy_isNotReadAgainWhileItsSizeAndTimeStayTheSame() {
+        setUpBin()
+        val t = File(bin, "storage/emulated/0/DCIM/a.jpg").apply {
+            parentFile!!.mkdirs()
+            writeBytes(ByteArray(700) { 3 })
+            setLastModified(1_700_000_000_000L)
+        }
+        val v = AzuTrashWorld.Verified()
+        assertNull("沒驗過", v.shaOf("op-1", t.path))
+        v.note("op-1", t.path, "aa")
+        assertEquals("aa", v.shaOf("op-1", t.path))
+        assertEquals("同一個檔的不同寫法也認", "aa", v.shaOf("op-1", File(t.parentFile, "./" + t.name).path))
+        assertNull("別次丟的不能用", v.shaOf("op-2", t.path))
+        assertNull("別的路徑不能用", v.shaOf("op-1", File(t.parentFile, "b.jpg").path))
+        // 修改時間變了：不能用；改回來又對得上
+        t.setLastModified(1_700_000_005_000L)
+        assertNull(v.shaOf("op-1", t.path))
+        t.setLastModified(1_700_000_000_000L)
+        assertEquals("aa", v.shaOf("op-1", t.path))
+        // 大小變了
+        t.writeBytes(ByteArray(701) { 3 })
+        t.setLastModified(1_700_000_000_000L)
+        assertNull(v.shaOf("op-1", t.path))
+        // 檔不在了
+        t.delete()
+        assertNull(v.shaOf("op-1", t.path))
+        // 那份不在的時候不記；沒有雜湊的不記
+        v.note("op-3", t.path, "cc")
+        t.writeBytes(ByteArray(700) { 3 })
+        assertNull(v.shaOf("op-3", t.path))
+        v.note("op-4", t.path, "")
+        assertNull(v.shaOf("op-4", t.path))
+        // 用不到了就忘掉
+        v.note("op-5", t.path, "ee")
+        assertEquals("ee", v.shaOf("op-5", t.path))
+        v.forget("op-5")
+        assertNull(v.shaOf("op-5", t.path))
+        // 只留最近的幾筆（不會一直長大）
+        val small = AzuTrashWorld.Verified(keep = 2)
+        small.note("1", t.path, "s1")
+        small.note("2", t.path, "s2")
+        small.note("3", t.path, "s3")
+        assertNull(small.shaOf("1", t.path))
+        assertEquals("s2", small.shaOf("2", t.path))
+        assertEquals("s3", small.shaOf("3", t.path))
+    }
+
+    @Test
+    fun trashShaOf_usesTheVerifiedValue_andFallsBackToReadingTheFile() {
+        setUpBin()
+        val t = File(bin, "storage/emulated/0/DCIM/v.jpg").apply {
+            parentFile!!.mkdirs()
+            writeBytes(ByteArray(700) { 3 })
+            setLastModified(1_700_000_000_000L)
+        }
+        val real = AzuHash.sha256(ByteArray(700) { 3 })
+        val op = "op-" + System.nanoTime()
+        try {
+            assertEquals("沒驗過：整份讀出來算", real, AzuTrashWorld.trashShaOf(op, t.path))
+            // 記一個假的值：拿得到它＝真的沒有重讀
+            AzuTrashWorld.verified.note(op, t.path, "f".repeat(64))
+            assertEquals("f".repeat(64), AzuTrashWorld.trashShaOf(op, t.path))
+            // 那份被動過（修改時間變了）：驗過的不算，整份重讀
+            t.setLastModified(1_700_000_009_000L)
+            assertEquals(real, AzuTrashWorld.trashShaOf(op, t.path))
+            // 這一次的處理中紀錄結案（結算完、撤回、重開後的結算都走 AzuTrashLock.clearPending）：驗過的值一起忘掉
+            AzuTrashWorld.verified.note(op, t.path, "e".repeat(64))
+            assertEquals("e".repeat(64), AzuTrashWorld.trashShaOf(op, t.path))
+            AzuTrashLock.clearPending(op)
+            assertEquals("結案之後不能還拿著舊的驗證結果", real, AzuTrashWorld.trashShaOf(op, t.path))
+        } finally {
+            AzuTrashWorld.verified.forget(op)
+        }
+    }
+
+    /** 真的程式：抄好、驗過、記了處理中才記進「驗過的」；刪原檔前的核對、流程的結算、重開後的結算都透過 trashShaOf 拿 */
+    @Test
+    fun app_notesTheVerifiedBinCopy_andAsksThroughTrashShaOf() {
+        val roots = listOf(File("src/main/kotlin"), File("app/src/main/kotlin"))
+        val root = File(roots.first { it.isDirectory }, "org/fossify/gallery")
+        val act = File(root, "extensions/Activity.kt").readText().replace("\r\n", "\n")
+        val copy = act.substringAfter("private fun BaseSimpleActivity.movePathsInRecycleBin(").substringBefore("\n}\n")
+        assertTrue(copy.contains("if (recorded) org.fossify.gallery.azu.AzuTrashWorld.verified.note(c.op, c.trash, c.sha)"))
+        // 忘掉的地方在 AzuTrashLock.clearPending（行為在上面那個測試）；流程裡撤回一張就是叫它
+        assertTrue(copy.contains("unjournal = { op -> org.fossify.gallery.azu.AzuTrashLock.clearPending(op) },"))
+        val trash = act.substringAfter("fun BaseSimpleActivity.azuTrashPaths(").substringBefore("\n}\n")
+        assertTrue(trash.contains("val trashSha: (org.fossify.gallery.azu.AzuTrashBatch.Copied) -> String? = { org.fossify.gallery.azu.AzuTrashWorld.trashShaOf(it.op, it.trash) }"))
+        assertFalse("流程裡不再直接整份讀回收桶那份", trash.contains("AzuTrashWorld.trashSha("))
+        val world = File(root, "azu/AzuTrashWorld.kt").readText().replace("\r\n", "\n")
+        assertTrue(world.substringAfter("fun of(context: Context)").contains("trashSha = { trashShaOf(it.op, it.trash) },"))
+        // 流程的結算走 settleAfterDelete（鎖外面先算原檔的雜湊在它裡面）
+        assertTrue(trash.contains("org.fossify.gallery.azu.AzuTrashBatch.settleAfterDelete("))
     }
 }

@@ -65,10 +65,10 @@ class AzuTrashSettleTest {
     }
 
     /** 像 App 啟動：記憶體裡的東西都沒了，從檔案重新讀（[boot] 這次開機是第幾次） */
-    private fun start(boot: Int, bootWall: Long = wall) {
+    private fun start(boot: Int) {
         AzuTrashLock.resetForTest()
         AzuTrashReconcile.resetForTest()
-        AzuTrashJournal.resetForTest(dir, bin, bootCount = boot, bootWallTime = bootWall)
+        AzuTrashJournal.resetForTest(dir, bin, bootCount = boot)
         bootNow = boot
     }
 
@@ -105,14 +105,17 @@ class AzuTrashSettleTest {
         else -> Presence.ABSENT
     }
 
+    /** 結算時每次整份讀檔算雜湊：哪一份（原檔／回收桶）、哪一筆、那一刻這條執行緒是不是拿著回收桶的鎖 */
+    private val hashed = ArrayList<Triple<String, String, Boolean>>()
+
     private fun world() = AzuTrashReconcile.World(
-        bootNow, elapsed, wall,
+        bootNow, elapsed,
         probe = { probed.add(it); probe },
         source = { presence(it.source) },
         sourceStat = ::stat,
         trashExists = { File(it).exists() },
-        sourceSha = { sha(File(it.source)) },
-        trashSha = { sha(File(it.trash)) },
+        sourceSha = { hashed.add(Triple("原檔", it.op, AzuTrashLock.heldByCurrentThread())); sha(File(it.source)) },
+        trashSha = { hashed.add(Triple("回收桶", it.op, AzuTrashLock.heldByCurrentThread())); sha(File(it.trash)) },
         sameBytes = { AzuSameBytes.same(File(it.source), File(it.trash)) },
     )
 
@@ -206,22 +209,43 @@ class AzuTrashSettleTest {
         assertFalse(AzuTrashLock.isPending(e.trash))
     }
 
-    /** 開機次數讀不到的手機：照時間看——這次開機前很久以前送的才算結束；差不多同時的不算 */
+    /**
+     * 開機次數讀不到的手機：不拿手機時間推算有沒有重新開過機（azu27 第八輪 Codex 第 8 項）。
+     * 換成更嚴的——原本這個測試叫 bootCountUnreadable_fallsBackToTime，釘的是「請求檔的時間比這次開機早 10 分鐘以上
+     * 就算上一次開機送的、收掉」。手機時間被調快、自動校時都會讓還開著的確認框被當成上一次開機的，保護跟著解除。
+     * 現在：紀錄再舊都不算；等哪一次讀得到開機次數，先記成那一次的，之後重新開機才算結束。
+     */
     @Test
-    fun bootCountUnreadable_fallsBackToTime() {
+    fun bootCountUnreadable_timeIsNeverTakenAsProofOfAReboot() {
         val a = photo("DCIM/a.jpg", byteArrayOf(1, 2, 3))
         start(-1)
         val e = pending(a, State.UNKNOWN)
-        // 請求是在這次開機之後送的
-        assertTrue(AzuTrashJournal.openRequest(31, boot = -1, task = 12, ops = listOf(e.op), now = wall + 3_600_000L))
-        start(-1)
-        assertTrue("請求檔的時間比這次開機晚：留著", AzuTrashJournal.reservedRequest(31))
+        val longAgo = wall - 400L * 86_400_000L
+        assertTrue(AzuTrashJournal.openRequest(31, boot = -1, task = 12, ops = listOf(e.op), now = longAgo))
+        // 紀錄檔、請求檔的時間都是一年多以前（＝手機時間後來被調快了一年多）
+        dir.listFiles()!!.forEach { assertTrue(it.setLastModified(longAgo)) }
+        repeat(2) {
+            start(-1)
+            assertTrue("讀不到開機次數：再舊也不能當成上一次開機送的", AzuTrashJournal.reservedRequest(31))
+            assertTrue(settle().settled.isEmpty())
+            assertTrue(AzuTrashLock.isPending(e.trash))
+        }
+        // 這次讀得到開機次數了：不知道是哪一次送的，先記成這一次的（還是不能結算）
+        start(9)
+        assertEquals(9, AzuTrashJournal.requestOf(e.op)!!.boot)
+        assertEquals(9, AzuTrashJournal.bootOf(e.op))
         assertTrue(settle().settled.isEmpty())
-        // 之後重新開機了（開機時間比請求檔晚很多）
-        val requestFile = dir.listFiles()!!.single { it.name.endsWith(".rq") }
-        start(-1, bootWall = requestFile.lastModified() + margin + 60_000L)
-        assertFalse("請求檔是上一次開機寫的：收掉", AzuTrashJournal.reservedRequest(31))
+        assertTrue(AzuTrashLock.isPending(e.trash))
+        // App 重開（同一次開機）：記下的還在
+        start(9)
+        assertEquals(9, AzuTrashJournal.requestOf(e.op)!!.boot)
+        assertTrue(AzuTrashJournal.reservedRequest(31))
+        assertTrue(settle().settled.isEmpty())
+        // 重新開機：這才確定結束
+        start(10)
+        assertFalse(AzuTrashJournal.reservedRequest(31))
         assertEquals(1, settle().duplicates.size)
+        assertTrue(a.isFile && File(e.trash).isFile)
     }
 
     // ---------------- 確認系統畫面不在（再等 10 分鐘） ----------------
@@ -254,9 +278,25 @@ class AzuTrashSettleTest {
         probe = TaskProbe.UNKNOWN
         assertTrue(settle().settled.isEmpty())
         assertTrue(AzuTrashLock.isPending(e.trash))
+        // azu27 第八輪（Codex 第 7 項）換成更嚴的：這一段原本是「下一次一看到沒有系統畫面就直接結算」（記的時間留著）。
+        // 中間看不出來的那一段，系統畫面可能又出現過——要「連續」兩次、隔 10 分鐘都確認不在才算。
+        // 所以看不出來的這一次要把記的時間清掉（寫進檔案），之後重新等
+        assertEquals("記的時間作廢", 0L, AzuTrashJournal.requestOf(e.op)!!.goneAt)
+        start(5)
+        assertEquals("App 重開還是清掉的", 0L, AzuTrashJournal.requestOf(e.op)!!.goneAt)
 
-        // 再確認一次還是沒有系統畫面：這個請求確定結束了，照實際狀態結算
+        // 又看到沒有系統畫面：重新算第一次
         probe = TaskProbe.GONE
+        val again = settle()
+        assertTrue("不能直接結算", again.settled.isEmpty())
+        assertEquals(margin, again.recheckInMs)
+        assertEquals(elapsed, AzuTrashJournal.requestOf(e.op)!!.goneAt)
+        assertTrue(AzuTrashLock.isPending(e.trash))
+        elapsed += margin - 1L
+        assertTrue("差 1 毫秒也還沒到", settle().settled.isEmpty())
+
+        // 再過滿 10 分鐘、再確認一次還是沒有：這個請求確定結束了，照實際狀態結算
+        elapsed += 1L
         val done = settle()
         assertEquals(listOf(e.op), done.duplicates.map { it.op })
         assertNull(AzuTrashJournal.requestOf(e.op))
@@ -540,13 +580,13 @@ class AzuTrashSettleTest {
         AzuTrashJournal.Entry("op", "/s.jpg", "/t.jpg", 10, 500, state, "上一個行程", at, sha, gone)
 
     private fun pure(
-        probe: TaskProbe = TaskProbe.UNKNOWN, boot: Int = 5, now: Long = 3_600_000L, bootWall: Long = wall,
+        probe: TaskProbe = TaskProbe.UNKNOWN, boot: Int = 5, now: Long = 3_600_000L,
         source: Presence = Presence.PRESENT, trash: Boolean = true, sourceSha: String? = "a".repeat(64), trashSha: String? = "a".repeat(64),
         stats: List<AzuTrashBatch.Stat?> = listOf(AzuTrashBatch.Stat(10, 500)), sameBytes: Boolean = false, asked: MutableList<Int>? = null,
     ): AzuTrashReconcile.World {
         var i = 0
         return AzuTrashReconcile.World(
-            boot, now, bootWall, { asked?.add(it); probe }, { source }, { stats[minOf(i++, stats.size - 1)] }, { trash },
+            boot, now, { asked?.add(it); probe }, { source }, { stats[minOf(i++, stats.size - 1)] }, { trash },
             { sourceSha }, { trashSha }, { sameBytes },
         )
     }
@@ -578,20 +618,30 @@ class AzuTrashSettleTest {
             // 記下的時間比現在還晚（不可能：當成沒記過，重新記）
             assertTrue(AzuTrashReconcile.requestOver(e, request(goneAt = 9_000_000L), pure(probe = p, now = 5_000_000L)) is Over.NoteGone)
         }
-        // 記過時間、過了 10 分鐘，但這次看不出來：不算
-        assertTrue(AzuTrashReconcile.requestOver(e, request(goneAt = 1L), pure(probe = TaskProbe.UNKNOWN, now = margin * 5)) is Over.No)
-        // 開機次數讀不到：照時間。請求比這次開機早很多才算上一次開機的
-        assertTrue(AzuTrashReconcile.requestOver(e, request(boot = -1, at = wall - margin - 1L), pure(boot = -1)) is Over.Yes)
-        assertTrue(AzuTrashReconcile.requestOver(e, request(boot = -1, at = wall - margin + 1L), pure(boot = -1)) is Over.No)
-        assertTrue(AzuTrashReconcile.requestOver(e, request(boot = 4, at = wall - margin - 1L), pure(boot = -1)) is Over.Yes)
+        // azu27 第八輪（Codex 第 7 項）換成更嚴的：記過時間、過了 10 分鐘，但這次看不出來——原本只是「這次不算」（Over.No），
+        // 記的時間留著，下一次一看到不在就直接結算。現在是「記的時間作廢」（Over.Forget：一樣不結算，還要把時間清掉重新等）
+        val forget = AzuTrashReconcile.requestOver(e, request(goneAt = 1L), pure(probe = TaskProbe.UNKNOWN, now = margin * 5))
+        assertEquals(31, (forget as Over.Forget).requestId)
+        assertTrue("沒記過時間的照舊", AzuTrashReconcile.requestOver(e, request(goneAt = 0L), pure(probe = TaskProbe.UNKNOWN, now = margin * 5)) is Over.No)
+        // azu27 第八輪（Codex 第 8 項）換成更嚴的：開機次數讀不到——原本照時間推算（請求比這次開機早 10 分鐘以上就算
+        // 上一次開機送的，這裡原本有兩個 Over.Yes）。手機時間被調快、自動校時都會中。現在讀不到就是證明不了：再舊都不算
+        assertTrue(AzuTrashReconcile.requestOver(e, request(boot = -1, at = wall - margin * 99), pure(boot = -1)) is Over.No)
+        assertTrue(AzuTrashReconcile.requestOver(e, request(boot = -1, at = 1L), pure(boot = 7)) is Over.No)
+        assertTrue(AzuTrashReconcile.requestOver(e, request(boot = 4, at = 1L), pure(boot = -1)) is Over.No)
         assertTrue("兩邊開機次數都讀得到就照開機次數，不看時間", AzuTrashReconcile.requestOver(e, request(at = wall - margin * 9), pure()) is Over.No)
-        // 第六輪測試版留下的「結果不明」舊紀錄（沒有雜湊、沒有請求檔）：這次開機之前記的才算結束
-        val legacyNew = entry(State.UNKNOWN, sha = "", at = wall + 1L)
-        val legacyOld = entry(State.UNKNOWN, sha = "", at = wall - margin - 1L)
-        assertTrue(AzuTrashReconcile.requestOver(legacyNew, null, pure()) is Over.No)
-        assertTrue(AzuTrashReconcile.requestOver(legacyOld, null, pure()) is Over.Yes)
-        assertTrue("開機時間不知道：不能當成舊的", AzuTrashReconcile.requestOver(legacyOld, null, pure(bootWall = 0L)) is Over.No)
-        assertTrue("舊紀錄但還沒送過（等刪原檔時被砍掉）", AzuTrashReconcile.requestOver(entry(State.WAITING, sha = ""), null, pure()) is Over.Yes)
+        // azu27 第八輪（Codex 第 5、8 項）換成更嚴的：第六輪測試版留下的舊紀錄（沒有雜湊、沒有請求檔）——
+        // 原本「結果不明」的照記的時間推算、「等刪原檔」的直接當成沒送過（Over.Yes）。可是系統確認框開著時 App 被砍掉，
+        // 留下的就是「等刪原檔」：那時解除保護，回收桶那份可以被清空，使用者之後按允許，兩份就都沒了。
+        // 現在兩種狀態都一樣：這一筆和這次開機的次數都讀得到、而且不一樣（＝重新開過機）才算結束
+        for (state in listOf(State.UNKNOWN, State.WAITING)) {
+            val legacy = entry(state, sha = "", at = wall - margin * 99)
+            assertTrue("$state 不知道是哪一次開機寫的", AzuTrashReconcile.requestOver(legacy, null, pure()) is Over.No)
+            assertTrue("$state 這次開機寫的", AzuTrashReconcile.requestOver(legacy, null, pure(), recordBoot = 5) is Over.No)
+            assertTrue("$state 上一次開機寫的", AzuTrashReconcile.requestOver(legacy, null, pure(), recordBoot = 4) is Over.Yes)
+            assertTrue("$state 這次的開機次數讀不到", AzuTrashReconcile.requestOver(legacy, null, pure(boot = -1), recordBoot = 4) is Over.No)
+        }
+        // 有雜湊的（第七輪以後寫的）不受影響：請求檔是送出之前寫的，沒有請求檔就是沒送過、或已經確定結束
+        assertTrue(AzuTrashReconcile.requestOver(entry(State.WAITING), null, pure(boot = -1)) is Over.Yes)
     }
 
     @Test
@@ -599,7 +649,7 @@ class AzuTrashSettleTest {
         val e = entry()
         fun v(w: AzuTrashReconcile.World, over: Over = Over.Yes, entry: AzuTrashJournal.Entry = e) = AzuTrashReconcile.verdict(entry, over, w)
         // 請求還沒確定結束：什麼都不看
-        for (over in listOf(Over.No, Over.NoteGone(31, 1L), Over.Soon(5L))) {
+        for (over in listOf(Over.No, Over.NoteGone(31, 1L), Over.Soon(5L), Over.Forget(31))) {
             assertEquals(Verdict.WAIT, v(pure(source = Presence.ABSENT), over))
             assertEquals(Verdict.WAIT, v(pure(trash = false), over))
         }
@@ -626,9 +676,9 @@ class AzuTrashSettleTest {
         assertEquals(Verdict.DIFFERENT, v(pure(sameBytes = false), entry = legacy))
         assertEquals(Verdict.NORMAL, v(pure(source = Presence.ABSENT, trashSha = null), entry = legacy))
         // 看的時候出錯：留著下次再看
-        val throwing = AzuTrashReconcile.World(5, 1L, wall, { TaskProbe.UNKNOWN }, { throw SecurityException() }, { null }, { true }, { null }, { null })
+        val throwing = AzuTrashReconcile.World(5, 1L, { TaskProbe.UNKNOWN }, { throw SecurityException() }, { null }, { true }, { null }, { null })
         assertEquals(Verdict.WAIT, v(throwing))
-        val noTrash = AzuTrashReconcile.World(5, 1L, wall, { TaskProbe.UNKNOWN }, { Presence.ABSENT }, { null }, { throw SecurityException() }, { null }, { null })
+        val noTrash = AzuTrashReconcile.World(5, 1L, { TaskProbe.UNKNOWN }, { Presence.ABSENT }, { null }, { throw SecurityException() }, { null }, { null })
         assertEquals(Verdict.WAIT, v(noTrash))
     }
 
@@ -650,6 +700,12 @@ class AzuTrashSettleTest {
         assertEquals(TaskProbe.ONLY_OURS, AzuTaskWatch.decide(2, me, me, ours = 2))
         // 工作只剩在最近使用清單裡、裡面沒有畫面
         assertEquals(TaskProbe.ONLY_OURS, AzuTaskWatch.decide(0, null, me, ours = 0))
+        // azu27 第八輪（Codex 第 7 項）：兩邊數到的要剛好一樣。原本「系統說的 ≤ 自己數到的」就算只剩自己的——
+        // 畫面重建到一半自己會多數到一個，這時系統確認框還在（系統說 2 個：自己 1 個＋確認框）也對得上
+        assertEquals(TaskProbe.UNKNOWN, AzuTaskWatch.decide(1, me, me, ours = 2))
+        assertEquals(TaskProbe.UNKNOWN, AzuTaskWatch.decide(2, me, me, ours = 3))
+        assertEquals("系統說沒有畫面、自己卻還數到一個：對不上", TaskProbe.UNKNOWN, AzuTaskWatch.decide(0, null, me, ours = 1))
+        assertEquals(TaskProbe.UNKNOWN, AzuTaskWatch.decide(1, me, me, ours = -1))
     }
 
     @Test
@@ -778,24 +834,42 @@ class AzuTrashSettleTest {
         assertFalse(File(dir, "y~5.rec.part").exists())
     }
 
-    /** 檔名裡沒有開機次數的（開機次數讀不到的手機）：照檔案時間判斷是不是上一次開機留下的 */
+    /**
+     * 檔名裡沒有開機次數、又讀不懂的紀錄（開機次數讀不到的手機寫的）：不照檔案時間判斷（azu27 第八輪 Codex 第 8 項）。
+     * 換成更嚴的——原本這個測試叫 unreadableRecord_withoutABootNumber_usesTheFileTime，釘的是「檔案時間比這次開機早
+     * 10 分鐘以上就當成上一次開機留下的、移到旁邊」。手機時間被調快就會中，整個回收桶的保護跟著解除。
+     * 現在：檔案時間再舊都不算（而且這種要照「卡住」講，不能說重新開機後會恢復）；
+     * 等哪一次讀得到開機次數，補記進檔名，之後重新開機才移到旁邊。
+     */
     @Test
-    fun unreadableRecord_withoutABootNumber_usesTheFileTime() {
+    fun unreadableRecord_withoutABootNumber_isNeverReleasedByTheClock() {
         start(-1)
         val bad = File(dir, "z~x.rec").apply { writeText("壞掉") }
-        // 這次開機之後才寫的
-        bad.setLastModified(wall + 5_000L)
-        start(-1)
+        val inBin = File(bin, "storage/emulated/0/DCIM/old.jpg").path
+        for (time in listOf(wall + 5_000L, wall - margin + 60_000L, wall - margin - 60_000L, wall - 400L * 86_400_000L)) {
+            assertTrue(bad.setLastModified(time))
+            start(-1)
+            assertEquals(1, AzuTrashJournal.brokenCount())
+            assertEquals("重新開機也證明不了它是舊的", AzuTrashJournal.Pause.STUCK, AzuTrashJournal.pause())
+            assertTrue(bad.isFile)
+            assertFalse(File(dir, "z~x.rec.bad").exists())
+            assertTrue(AzuTrashLock.isPending(inBin))
+        }
+        // 這次讀得到開機次數了：補記成這一次的（還是不能確定是舊的，但重新開機之後就認得出來）
+        start(7)
         assertEquals(1, AzuTrashJournal.brokenCount())
-        // 比這次開機早一點點（時鐘可能被調過）：還是不能確定
-        bad.setLastModified(wall - margin + 60_000L)
-        start(-1)
-        assertEquals(1, AzuTrashJournal.brokenCount())
-        // 比這次開機早很多：確定是上一次開機留下的
-        bad.setLastModified(wall - margin - 60_000L)
-        start(-1)
+        assertEquals(AzuTrashJournal.Pause.RECORD, AzuTrashJournal.pause())
+        assertTrue(File(dir, "z~7.rec").isFile)
+        assertFalse(bad.exists())
+        start(7)
+        assertEquals(AzuTrashJournal.Pause.RECORD, AzuTrashJournal.pause())
+        assertTrue(AzuTrashLock.isPending(inBin))
+        // 重新開機：確定是上一次開機留下的，移到旁邊（留著不刪），保護解除
+        start(8)
         assertEquals(0, AzuTrashJournal.brokenCount())
-        assertTrue(File(dir, "z~x.rec.bad").isFile)
+        assertNull(AzuTrashJournal.pause())
+        assertEquals("壞掉", File(dir, "z~7.rec.bad").readText())
+        assertFalse(AzuTrashLock.isPending(inBin))
     }
 
     @Test
@@ -833,5 +907,95 @@ class AzuTrashSettleTest {
         assertTrue(AzuTrashLock.owns(e.op, File(t.parentFile, "./" + t.name).path))
         assertFalse(AzuTrashLock.isPending(File(t.parentFile, "b.jpg").path))
         assertEquals(e.op, AzuTrashJournal.entryOf(File(t.parentFile, "./" + t.name).path)?.op)
+    }
+
+    // ---------------- azu27 第八輪（Claude 小 7）：大檔——結算的雜湊在回收桶的鎖外面算 ----------------
+
+    /**
+     * 結算要整份讀原檔、回收桶那份來比雜湊。原本是拿著回收桶的鎖讀：幾 GB 的影片要讀很久，這段時間丟回收桶、還原、
+     * 清空、自動清理全部卡住。現在先在鎖外面算好，鎖裡只看大小、修改時間有沒有變。
+     * 走 App 回到畫面時跑的那個結算（settleNow，真的鎖）。
+     */
+    @Test
+    fun settling_hashesOutsideTheBinLock_andEachFileOnlyOnce() {
+        val a = photo("DCIM/a.jpg", ByteArray(3000) { 1 })
+        val b = photo("DCIM/b.jpg", ByteArray(3000) { 2 })
+        val c = photo("DCIM/c.jpg", ByteArray(3000) { 3 })
+        val ea = pending(a, State.UNKNOWN)
+        val eb = pending(b, State.UNKNOWN)
+        val ec = pending(c, State.UNKNOWN)
+        // b 的原檔已經刪了；c 的系統請求還掛著（還不能結算）
+        b.delete()
+        assertTrue(AzuTrashJournal.openRequest(31, boot = 5, task = 12, ops = listOf(ec.op)))
+        val done = settle()
+        assertEquals(listOf(ea.op), done.duplicates.map { it.op })
+        assertEquals(listOf(eb.op), done.normal.map { it.op })
+        assertEquals(listOf(ec.op), done.waiting.map { it.op })
+        assertTrue("整份讀檔都在鎖外面：$hashed", hashed.none { it.third })
+        assertEquals("兩份都在：各讀一次（回收桶那份先）", listOf("回收桶", "原檔"), hashed.filter { it.second == ea.op }.map { it.first })
+        assertEquals("原檔不在：只讀回收桶那份", listOf("回收桶"), hashed.filter { it.second == eb.op }.map { it.first })
+        assertTrue("還不能結算的不用讀", hashed.none { it.second == ec.op })
+        assertTrue("結算絕不刪任何一份", a.isFile && File(ea.trash).isFile && File(eb.trash).isFile)
+    }
+
+    /** 鎖外面算好之後、輪到它之前，原檔被改掉了（大小、修改時間變了）：算好的不算數，在鎖裡重算，照現在的內容結算 */
+    @Test
+    fun settling_fileChangedAfterThePreHash_isRehashedUnderTheLock() {
+        val a = photo("DCIM/a.jpg", ByteArray(3000) { 1 })
+        val e = pending(a, State.UNKNOWN)
+        val w = world()
+        var changed = false
+        val swapping = AzuTrashReconcile.World(
+            w.bootNow, w.elapsedNow, w.probe, w.source, w.sourceStat, w.trashExists,
+            sourceSha = { x ->
+                val out = w.sourceSha(x)
+                // 第一次算完（鎖外面）之後，別的 App 把原檔改掉了
+                if (!changed) {
+                    changed = true
+                    a.writeBytes(ByteArray(4000) { 9 })
+                    a.setLastModified(e.modified + 5_000L)
+                }
+                out
+            },
+            trashSha = w.trashSha, sameBytes = w.sameBytes,
+        )
+        val done = AzuTrashReconcile.settleNow(swapping) { forgotten.add(it.source) }
+        assertEquals("照現在的內容：兩份不一樣", listOf(e.op), done.different.map { it.op })
+        assertTrue(done.duplicates.isEmpty())
+        assertEquals(
+            listOf(Triple("回收桶", e.op, false), Triple("原檔", e.op, false), Triple("原檔", e.op, true)),
+            hashed,
+        )
+        assertTrue("兩份都還在", a.isFile && File(e.trash).isFile)
+        assertArrayEquals(ByteArray(3000) { 1 }, File(e.trash).readBytes())
+    }
+
+    /** 回收桶那份在鎖外面算好之後被動過（不該發生；大小、修改時間變了）：一樣在鎖裡重算 */
+    @Test
+    fun settling_binCopyChangedAfterThePreHash_isRehashedUnderTheLock() {
+        val a = photo("DCIM/a.jpg", ByteArray(3000) { 1 })
+        val e = pending(a, State.UNKNOWN)
+        a.delete()
+        val w = world()
+        var changed = false
+        val swapping = AzuTrashReconcile.World(
+            w.bootNow, w.elapsedNow, w.probe, w.source, w.sourceStat, w.trashExists, w.sourceSha,
+            trashSha = { x ->
+                val out = w.trashSha(x)
+                if (!changed) {
+                    changed = true
+                    File(e.trash).writeBytes(ByteArray(3000) { 7 })
+                    File(e.trash).setLastModified(e.modified + 5_000L)
+                }
+                out
+            },
+            sameBytes = w.sameBytes,
+        )
+        val done = AzuTrashReconcile.settleNow(swapping) { forgotten.add(it.source) }
+        assertEquals("原檔不在了、回收桶那份跟記的不一樣：標成對不上，繼續保護", listOf(e.op), done.damaged.map { it.op })
+        assertTrue(done.normal.isEmpty())
+        assertEquals(listOf(Triple("回收桶", e.op, false), Triple("回收桶", e.op, true)), hashed)
+        assertTrue(AzuTrashLock.isPending(e.trash))
+        assertTrue("沒有當成正常結算：App 日期表那筆不清", forgotten.isEmpty())
     }
 }

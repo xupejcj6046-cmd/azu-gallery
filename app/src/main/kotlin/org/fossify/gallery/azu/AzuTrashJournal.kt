@@ -25,11 +25,29 @@ import java.util.zip.CRC32
  *   只要有一筆讀不懂、又不能確定是上一次開機留下的，整個回收桶都當成受保護（[brokenCount]；清空、還原、永久刪除、
  *   自動清理、同名再丟全部暫停），並告訴使用者。確定是上一次開機留下的（那時的系統確認框不可能還開著）才移到旁邊（.bad，留著不刪）。
  *
+ * azu27 第八輪（Codex 第 5、6、8、28 項，Claude 小 6）：
+ * - **紀錄資料夾本身讀不到**（建不起來、列不出檔案、讀到一半出錯）原本會變成「一筆紀錄都沒有」，保護整個消失。
+ *   現在是 [Pause.DIR]：整個回收桶先暫停，之後自動再試（[retry]）。只有整份讀進來了才開放會刪東西的操作。
+ * - **「是不是上一次開機留下的」只認開機次數**（寫的時候記在檔名、請求檔裡的，跟現在的不一樣）。原本讀不到開機次數時
+ *   拿手機時間推算——時間被調快、自動校時，都會被當成重新開過機，保護就提早解除了。
+ * - 檔名沒記開機次數的（第六輪測試版寫的、當時讀不到的）：當成這次開機寫的，把次數補進檔名（[adopt]），
+ *   下次重新開機才認得出是舊的。
+ * - 暫停的原因分三種（[Pause]），提示照實際原因講；讀不懂的紀錄移不開、證明不了是舊的，不能再說「重新開機後會恢復」。
+ *
  * 一筆一個小檔，先寫 .part、fsync、再改名，寫到一半被砍掉也不會留下讀不懂的紀錄。
  * 放在不會被雲端備份帶走的資料夾（裡面有照片路徑；還原到別台手機不該照著動檔案）。
  */
 object AzuTrashJournal {
     enum class State { WAITING, UNKNOWN, DAMAGED }
+
+    /**
+     * 整個回收桶為什麼先暫停（[pause]）：
+     * - [DIR]：紀錄資料夾讀不到——不知道有哪些處理中的紀錄。之後會自動再試。
+     * - [RECORD]：有讀不懂的紀錄，是這次開機寫的。重新開機後會移到旁邊（留著不刪）、恢復。
+     * - [STUCK]：有讀不懂的紀錄，而且證明不了它是上一次開機留下的（開機次數讀不到、檔名沒記次數又補不上），
+     *   或確定是舊的卻移不開。重新開機不一定會恢復。
+     */
+    enum class Pause { DIR, RECORD, STUCK }
 
     data class Entry(
         val op: String,
@@ -137,7 +155,7 @@ object AzuTrashJournal {
     private const val REQUEST_SUFFIX = ".rq"
     private const val BAD_SUFFIX = ".bad"
 
-    /** 時間上的保險距離：開機前這麼久以前寫的才算「上一次開機留下的」（時鐘會被調）；也是確認系統畫面不在之後要再等的時間 */
+    /** 確認系統畫面不在之後要再等的時間（使用者可能剛按了允許、系統還在背景刪檔） */
     const val MARGIN_MS = 10 * 60_000L
 
     private val OP_OK = Regex("[A-Za-z0-9_-]{1,80}")
@@ -161,9 +179,12 @@ object AzuTrashJournal {
     /** 回收桶資料夾（紀錄裡的回收桶路徑一定要在它裡面）；單元測試沒給就不檢查 */
     private var binRoot: String? = null
 
-    /** 這次開機的次數（讀不到 −1），和這次開機的時間（牆上時鐘，毫秒） */
+    /** 這次開機的次數（讀不到 −1） */
     private var bootNow = -1
-    private var bootWallTime = 0L
+
+    /** 這個資料夾整份讀進來了（列得出來、每個檔都看過）。[failed]：試過、讀不到 */
+    private var loaded = false
+    private var failed = false
 
     /** op → 紀錄（記憶體裡的一份，跟資料夾裡的檔案同步） */
     private val entries = LinkedHashMap<String, Entry>()
@@ -178,6 +199,9 @@ object AzuTrashJournal {
 
     /** 讀不懂、又不能確定是上一次開機留下的正式紀錄 */
     private val broken = ArrayList<File>()
+
+    /** [broken] 裡面，重新開機也不一定解得開的有幾筆（見 [Pause.STUCK]） */
+    private var stuck = 0
 
     /** 路徑的正規寫法（同一個檔的不同寫法：多的斜線、「.」「..」、/data/data 和 /data/user/0）；算不出來就用整理過的絕對路徑 */
     fun keyOf(path: String): String = try {
@@ -199,82 +223,185 @@ object AzuTrashJournal {
 
     private fun valid(r: Request): Boolean = r.id > 0 && r.ops.isNotEmpty() && r.ops.all { OP_OK.matches(it) }
 
-    /** 檔名裡記的開機次數（「名稱~次數.rec」）；沒有回傳 null */
-    private fun bootOfName(name: String): Int? =
-        name.substringBeforeLast('.').substringAfterLast('~', "").takeIf { it.isNotEmpty() }?.toIntOrNull()
+    /** 檔名裡記的開機次數（「名稱~次數.rec」）；沒記、讀不出來回傳 −1 */
+    private fun bootOfName(name: String): Int =
+        name.substringBeforeLast('.').substringAfterLast('~', "").toIntOrNull()?.takeIf { it >= 0 } ?: -1
 
-    /** 這個檔確定是上一次開機（或更早）寫的嗎：照檔名裡的開機次數；沒有就看檔案時間比這次開機早 [MARGIN_MS] 以上 */
-    private fun fromEarlierBoot(f: File): Boolean {
-        val named = bootOfName(f.name)
-        if (named != null && named >= 0 && bootNow >= 0) return named != bootNow
-        val time = f.lastModified()
-        return time > 0L && bootWallTime > 0L && time < bootWallTime - MARGIN_MS
+    /**
+     * [boot] 那一次開機確定不是這一次嗎（＝那時候的系統確認框不可能還開著）。兩邊的開機次數都讀得到、而且不一樣才算。
+     * azu27 第八輪（Codex 第 8 項）：不再拿手機時間推算（原本讀不到開機次數時，檔案時間比「現在減掉開機後經過的時間」
+     * 早 10 分鐘以上就算——手機時間被調快、自動校時都會中）。讀不到就是證明不了，繼續保護。
+     */
+    private fun earlierBoot(boot: Int): Boolean = boot >= 0 && bootNow >= 0 && boot != bootNow
+
+    /**
+     * 檔名沒記開機次數的（第六輪測試版寫的、寫的時候讀不到開機次數的）：當成這次開機寫的，把次數補進檔名；
+     * 之後重新開機才認得出它是舊的。補不上（這次也讀不到、改名失敗、新名字已經有檔）回傳原檔。
+     */
+    private fun adopt(f: File): File {
+        if (bootNow < 0 || bootOfName(f.name) >= 0) return f
+        val dot = f.name.lastIndexOf('.')
+        if (dot <= 0) return f
+        val to = File(f.parentFile, "${f.name.substring(0, dot).substringBeforeLast('~')}~$bootNow${f.name.substring(dot)}")
+        if (to.exists()) return f
+        return try {
+            Files.move(f.toPath(), to.toPath(), StandardCopyOption.ATOMIC_MOVE)
+            to
+        } catch (e: Exception) {
+            f
+        }
     }
 
     /**
      * App 啟動時設定一次（[dir] 不存在會建立）；讀進上次留下的紀錄。
-     * [binRoot] 回收桶資料夾；[bootCount] 這次開機的次數（讀不到給 −1）；[bootWallTime] 這次開機的時間（現在的時間減掉開機後經過的時間）。
+     * [binRoot] 回收桶資料夾；[bootCount] 這次開機的次數（讀不到給 −1）。
+     * 讀不到（資料夾建不起來、列不出檔案、讀到一半出錯）不會丟例外，會記成 [Pause.DIR]（整個回收桶先暫停）。
      */
-    fun init(dir: File, binRoot: File? = null, bootCount: Int = -1, bootWallTime: Long = 0L) {
+    fun init(dir: File, binRoot: File? = null, bootCount: Int = -1) {
         synchronized(entries) {
-            if (this.dir?.absolutePath == dir.absolutePath) return
+            if (loaded && this.dir?.absolutePath == dir.absolutePath) return
             this.dir = dir
             this.binRoot = binRoot?.let { keyOf(it.path) }
             this.bootNow = bootCount
-            this.bootWallTime = bootWallTime
-            entries.clear()
-            files.clear()
-            keys.clear()
-            requests.clear()
-            requestFiles.clear()
-            broken.clear()
-            dir.mkdirs()
-            val list = dir.listFiles() ?: return
-            list.forEach { f ->
-                when {
-                    // 寫到一半的新紀錄：那一筆還沒生效（寫紀錄在抄完之後、動原檔之前，這時原檔一定還在；請求檔在送出之前寫）
-                    f.name.endsWith(".part") -> f.delete()
-                    f.name.endsWith(SUFFIX) -> {
-                        val e = try {
-                            Entry.decode(f.readText(Charsets.UTF_8))
-                        } catch (ex: Exception) {
-                            null
-                        }
-                        if (e != null && valid(e)) {
-                            entries[e.op] = e
-                            files[e.op] = f
-                            keys[e.op] = keyOf(e.trash)
-                        } else {
-                            unreadable(f)
-                        }
+            load()
+        }
+    }
+
+    /**
+     * App 啟動時叫（[AzuTempFiles]）：準備參數、讀紀錄，哪一步出錯都算「讀不到」（整個回收桶先暫停），
+     * 不會變成「沒有紀錄」（azu27 第八輪 Codex 第 6 項：原本外面一層 try/catch 吃掉例外，之後當成一筆紀錄都沒有）。
+     */
+    fun start(dir: () -> File, binRoot: () -> File?, bootCount: () -> Int) {
+        synchronized(entries) {
+            // 記著怎麼準備參數：之後再試（[retry]）的時候整個重來（資料夾的位置當時可能就拿不到）
+            again = {
+                // 回收桶資料夾先記下來：紀錄資料夾拿不到的時候，至少知道「回收桶裡面」是哪裡（外面的路徑不歸這裡管）
+                val root = binRoot()
+                this.binRoot = root?.let { keyOf(it.path) }
+                init(dir(), root, bootCount())
+            }
+            attempt()
+        }
+    }
+
+    /** [start] 給的那一套（再試的時候重跑）；單元測試直接叫 [init] 的沒有 */
+    private var again: (() -> Unit)? = null
+
+    /** 讀一次（在 entries 的鎖裡叫）：哪一步丟例外都記成讀不到 */
+    private fun attempt() {
+        try {
+            val run = again
+            if (run != null) run() else load()
+        } catch (e: Exception) {
+            loaded = false
+            failed = true
+        }
+    }
+
+    /** 紀錄資料夾先前讀不到（[Pause.DIR]）：再讀一次。回傳現在是不是整份讀進來了。讀得進來的時候不會重讀 */
+    fun retry(): Boolean = synchronized(entries) {
+        if (failed) attempt()
+        loaded
+    }
+
+    private fun clear() {
+        entries.clear()
+        files.clear()
+        keys.clear()
+        requests.clear()
+        requestFiles.clear()
+        broken.clear()
+        stuck = 0
+        loaded = false
+        failed = false
+    }
+
+    /** 從 [dir] 整份重讀（在 entries 的鎖裡叫）。讀不到記成 [failed]，不丟例外 */
+    private fun load() {
+        clear()
+        val d = dir
+        // 資料夾建不起來、列不出檔案（儲存空間出錯時 listFiles 會回 null）：不知道有哪些處理中的紀錄，不能當成沒有
+        val list = try {
+            if (d == null) {
+                null
+            } else {
+                d.mkdirs()
+                if (d.isDirectory) d.listFiles() else null
+            }
+        } catch (e: Exception) {
+            null
+        }
+        if (list == null) {
+            failed = true
+            return
+        }
+        try {
+            read(list)
+            loaded = true
+        } catch (e: Exception) {
+            // 讀到一半出錯：讀進來的不完整，一樣當成讀不到
+            failed = true
+        }
+    }
+
+    private fun read(list: Array<File>) {
+        list.forEach { f ->
+            when {
+                // 寫到一半的新紀錄：那一筆還沒生效（寫紀錄在抄完之後、動原檔之前，這時原檔一定還在；請求檔在送出之前寫）
+                f.name.endsWith(".part") -> f.delete()
+                f.name.endsWith(SUFFIX) -> {
+                    val e = try {
+                        Entry.decode(f.readText(Charsets.UTF_8))
+                    } catch (ex: Exception) {
+                        null
+                    }
+                    if (e != null && valid(e)) {
+                        entries[e.op] = e
+                        files[e.op] = adopt(f)
+                        keys[e.op] = keyOf(e.trash)
+                    } else {
+                        unreadable(f)
                     }
                 }
             }
-            list.forEach { f ->
-                if (!f.name.endsWith(REQUEST_SUFFIX) || !f.isFile) return@forEach
-                val r = try {
-                    Request.decode(f.readText(Charsets.UTF_8))
-                } catch (ex: Exception) {
-                    null
-                }
-                when {
-                    r == null || !valid(r) -> unreadable(f)
-                    // 重新開過機：那時候的系統確認框不可能還開著，這個請求確定結束了
-                    fromEarlierBoot(f) -> f.delete()
-                    // 管的那幾張都已經沒有紀錄：沒有要保護的東西（有讀不懂的紀錄時不能這樣判斷——它管的可能就是那一筆）
-                    broken.isEmpty() && r.ops.none { it in entries } -> f.delete()
-                    else -> {
-                        requests[r.id] = r
-                        requestFiles[r.id] = f
-                    }
+        }
+        list.forEach { f ->
+            if (!f.name.endsWith(REQUEST_SUFFIX) || !f.isFile) return@forEach
+            val r = try {
+                Request.decode(f.readText(Charsets.UTF_8))
+            } catch (ex: Exception) {
+                null
+            }
+            if (r == null || !valid(r)) {
+                unreadable(f)
+                return@forEach
+            }
+            // 送出時是第幾次開機：請求裡記的；那時讀不到就看檔名
+            val sent = if (r.boot >= 0) r.boot else bootOfName(f.name)
+            when {
+                // 重新開過機：那時候的系統確認框不可能還開著，這個請求確定結束了
+                earlierBoot(sent) -> f.delete()
+                // 管的那幾張都已經沒有紀錄：沒有要保護的東西（有讀不懂的紀錄時不能這樣判斷——它管的可能就是那一筆）
+                broken.isEmpty() && r.ops.none { it in entries } -> f.delete()
+                else -> {
+                    // 不知道是哪一次開機送的：當成這次開機送的（補記下來；寫不進去就下次再補），重新開機之後才算結束
+                    val kept = if (sent < 0 && bootNow >= 0) r.copy(boot = bootNow) else r.copy(boot = sent)
+                    if (kept.boot != r.boot && bootOfName(f.name) < 0) write(f, kept.encode())
+                    requests[kept.id] = kept
+                    requestFiles[kept.id] = f
                 }
             }
         }
     }
 
-    /** 讀不懂的正式紀錄：確定是上一次開機留下的移到旁邊（留著不刪），不然記著（整個回收桶先當成受保護） */
+    /**
+     * 讀不懂的正式紀錄：確定是上一次開機留下的移到旁邊（留著不刪），不然記著（整個回收桶先當成受保護）。
+     * azu27 第八輪（Codex 第 28 項、Claude 小 6）：重新開機也不一定解得開的另外數（[stuck]）——
+     * 確定是舊的卻移不開；證明不了是舊的（這次的開機次數讀不到、檔名沒記次數又補不上）。
+     */
     private fun unreadable(f: File) {
-        if (fromEarlierBoot(f)) {
+        val tag = bootOfName(f.name)
+        if (earlierBoot(tag)) {
             val aside = File(f.parentFile, f.name + BAD_SUFFIX)
             val moved = try {
                 Files.move(f.toPath(), aside.toPath(), StandardCopyOption.REPLACE_EXISTING)
@@ -283,22 +410,25 @@ object AzuTrashJournal {
                 false
             }
             if (moved) return
+            stuck++
+            broken.add(f)
+            return
         }
-        broken.add(f)
+        // 檔名沒記次數的補記成這次開機的；補上了，或本來就是這次開機寫的：重新開機後就認得出是舊的
+        val at = if (tag < 0) adopt(f) else f
+        if (bootNow < 0 || bootOfName(at.name) < 0) stuck++
+        broken.add(at)
     }
 
-    /** 單元測試用：換一個資料夾重新讀（像 App 重開） */
-    fun resetForTest(dir: File?, binRoot: File? = null, bootCount: Int = -1, bootWallTime: Long = 0L) {
+    /** 單元測試用：換一個資料夾重新讀（像 App 重開）。[dir] 給 null＝還沒設定（沒有紀錄、不暫停） */
+    fun resetForTest(dir: File?, binRoot: File? = null, bootCount: Int = -1) {
         synchronized(entries) {
             this.dir = null
-            entries.clear()
-            files.clear()
-            keys.clear()
-            requests.clear()
-            requestFiles.clear()
-            broken.clear()
+            this.binRoot = null
+            again = null
+            clear()
         }
-        if (dir != null) init(dir, binRoot, bootCount, bootWallTime)
+        if (dir != null) init(dir, binRoot, bootCount)
     }
 
     private fun safe(name: String): String = name.replace(Regex("[^A-Za-z0-9_-]"), "_")
@@ -326,6 +456,8 @@ object AzuTrashJournal {
     /** 記一筆（寫到儲存裝置上才算數）。寫不進去、內容不合理回傳 false：呼叫的地方就不要動原檔 */
     fun put(e: Entry): Boolean = synchronized(entries) {
         val d = dir ?: return false
+        // 紀錄資料夾沒整份讀進來：不知道現在有哪些紀錄，不能再往裡面記（呼叫的地方就不會動原檔）
+        if (!loaded) return false
         if (!valid(e)) return false
         val f = files[e.op] ?: File(d, "${safe(e.op)}~${bootTag()}$SUFFIX")
         if (!write(f, e.encode())) return false
@@ -374,12 +506,12 @@ object AzuTrashJournal {
         entries.values.firstOrNull { keys[it.op] == key }
     }
 
-    /** 回收桶裡這個路徑現在是不是受保護（有紀錄指著它；有讀不懂的紀錄時回收桶裡每一個路徑都算） */
+    /** 回收桶裡這個路徑現在是不是受保護（有紀錄指著它；有讀不懂的紀錄、紀錄資料夾讀不到時回收桶裡每一個路徑都算） */
     fun protects(trashPath: String): Boolean = synchronized(entries) {
-        if (broken.isEmpty() && entries.isEmpty()) return false
+        if (!failed && broken.isEmpty() && entries.isEmpty()) return false
         val key = keyOf(trashPath)
-        if (broken.isNotEmpty()) {
-            // 不知道讀不懂的那筆保護哪一份：回收桶裡的全部算（回收桶外面的路徑不歸這裡管）
+        if (failed || broken.isNotEmpty()) {
+            // 不知道讀不懂的那筆（或讀不到的那些）保護哪一份：回收桶裡的全部算（回收桶外面的路徑不歸這裡管）
             val root = binRoot
             if (root == null || key.startsWith(root + File.separator)) return true
         }
@@ -390,8 +522,24 @@ object AzuTrashJournal {
 
     fun all(): List<Entry> = synchronized(entries) { ArrayList(entries.values) }
 
-    /** 讀不懂、又不能確定是上一次開機留下的紀錄有幾筆（>0：整個回收桶先當成受保護） */
-    fun brokenCount(): Int = synchronized(entries) { broken.size }
+    /**
+     * 讀不懂、又不能確定是上一次開機留下的紀錄有幾筆（>0：整個回收桶先當成受保護）。
+     * 紀錄資料夾本身讀不到也算一筆（不知道裡面有幾筆、保護哪幾份）。
+     */
+    fun brokenCount(): Int = synchronized(entries) { broken.size + if (failed) 1 else 0 }
+
+    /** 整個回收桶現在為什麼暫停（沒暫停回傳 null） */
+    fun pause(): Pause? = synchronized(entries) {
+        when {
+            failed -> Pause.DIR
+            stuck > 0 -> Pause.STUCK
+            broken.isNotEmpty() -> Pause.RECORD
+            else -> null
+        }
+    }
+
+    /** [op] 那一筆是第幾次開機寫的（記在檔名裡；不知道回傳 −1） */
+    fun bootOf(op: String): Int = synchronized(entries) { files[op]?.let { bootOfName(it.name) } ?: -1 }
 
     /**
      * 編號 [id] 的系統刪除請求準備送出，管 [ops] 這幾張：先記下來（寫到儲存裝置上才算數）。
@@ -399,6 +547,7 @@ object AzuTrashJournal {
      */
     fun openRequest(id: Int, boot: Int, task: Int, ops: List<String>, now: Long = System.currentTimeMillis()): Boolean = synchronized(entries) {
         val d = dir ?: return false
+        if (!loaded) return false
         val mine = ops.filter { it in entries }
         if (mine.isEmpty()) {
             dropRequest(id)
