@@ -1595,6 +1595,11 @@ class EditActivity : BaseCropActivity() {
                     lockPath = lockPath,
                     timeRule = rules.timeRule,
                     mustKnowTime = rules.mustKnowTime,
+                    // azu27 第八輪（Codex 第 14 項）：網址對得回實際路徑的，一樣記下寫入前媒體庫的拍攝時間（用路徑存的那條本來就有）——
+                    // 寫到一半被砍掉，救回匯出的那兩份才帶得到原本的拍攝時間。對不回路徑的（別家提供者的網址）媒體庫裡沒有對得上的那一筆
+                    takenOf = {
+                        org.fossify.gallery.azu.AzuDirectJournal.takenCodeFor(lockPath) { path -> org.fossify.commons.helpers.AzuTakenKeep.before(this, path) }
+                    },
                 )
                 val staged: File = encoded ?: return@ensureBackgroundThread
                 encoded = null // 交給 AzuSafeWrite.direct 處理（成功、失敗都會清掉）

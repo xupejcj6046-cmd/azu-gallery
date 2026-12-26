@@ -987,12 +987,24 @@ class AzuDirectProofTest {
         val after = rescue().listFiles()!!.single()
         assertTrue(after.name.startsWith("after-"))
         assertArrayEquals(edited, after.readBytes())
-        assertTrue(stage().listFiles().isNullOrEmpty() && AzuDirectJournal.all().isEmpty())
-        // 再下一次（放了一陣子、已經沒有紀錄指著）：當成救援檔匯出，檔名標「編輯後」，匯出後才刪
+        assertTrue(stage().listFiles().isNullOrEmpty())
+        // azu27 第八輪（Codex 第 19 項）換成更嚴的。原本斷言「這時候紀錄已經拿掉」，再下一次把它當成沒有紀錄的救援檔匯出
+        // （算在寫入前版本那一欄、檔名是存下來的時間，只檢查結尾是「-編輯後.jpg」）。沒有紀錄就沒有原檔名、該有的修改時間、
+        // 寫入前的拍攝時間可以帶。現在紀錄要留著（記成「只差這一份」），下一次照紀錄補：檔名就是「原檔名-編輯後」、
+        // 修改時間是寫入前 + 1 秒，而且算在「編輯的結果」那一欄
+        val pending = AzuDirectJournal.all().single()
+        assertEquals(AzuDirectJournal.EDITED, pending.phase)
+        assertEquals("寫入前那份已經匯出，不再指著它", "", pending.before)
+        assertEquals(1, done.editedWaiting)
+        assertEquals(0, done.waiting)
         val later = relaunch(now = System.currentTimeMillis() + 60 * 60 * 1000L)
-        assertEquals(1, later.exported)
-        assertTrue(rescue().listFiles().isNullOrEmpty())
-        assertTrue(exported.listFiles()!!.any { it.name.endsWith("-編輯後.jpg") && it.readBytes().contentEquals(edited) })
+        assertEquals(1, later.edited)
+        assertEquals("不是當成沒有紀錄的救援檔", 0, later.exported)
+        assertEquals(listOf("IMG_K-編輯後.jpg"), requests.map { it.name })
+        assertEquals("修改時間 = 寫入前 + 1 秒", t0 + 1000L, requests.single().time)
+        assertTrue(rescue().listFiles().isNullOrEmpty() && AzuDirectJournal.all().isEmpty())
+        assertArrayEquals(edited, File(exported, "IMG_K-編輯後.jpg").readBytes())
+        assertEquals(t0 + 1000L, File(exported, "IMG_K-編輯後.jpg").lastModified())
     }
 
     @Test

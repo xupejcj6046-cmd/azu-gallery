@@ -35,6 +35,7 @@ object AzuTempFiles {
                 AzuDirectRecover.Tell.DAMAGED -> app.getString(R.string.azu_direct_recovered_damaged, line.count, to)
                 AzuDirectRecover.Tell.LOST -> app.getString(R.string.azu_direct_recovered_lost, done.lost.joinToString("、"))
                 AzuDirectRecover.Tell.WAITING -> app.getString(R.string.azu_direct_recovered_waiting, line.count, AzuRescueExport.shownPath)
+                AzuDirectRecover.Tell.EDITED_WAITING -> app.getString(R.string.azu_direct_recovered_edited_waiting, line.count, AzuRescueExport.shownPath)
                 AzuDirectRecover.Tell.TIME -> app.getString(R.string.azu_direct_recovered_time, line.count)
                 AzuDirectRecover.Tell.EXPORT_TIME -> app.getString(R.string.azu_direct_export_time_lost, line.count)
                 AzuDirectRecover.Tell.EXPORT_TAKEN -> app.getString(R.string.azu_direct_export_taken_differs, line.count)
@@ -73,6 +74,13 @@ object AzuTempFiles {
         AzuSafeWrite.onWritten = { path, before, wrote -> AzuOriginals.noteWritten(app, path, before, wrote) }
         val cache = app.cacheDir ?: return
         Thread {
+            // azu27 第八輪（Claude 小 5）：直接寫的處理中紀錄有讀不懂的（已經改名留著，那次存檔有沒有存完沒辦法自動檢查）：
+            // 告訴使用者一次——原本直接略過、什麼都不說
+            try {
+                val unreadable = AzuDirectJournal.takeUnreadable()
+                if (unreadable > 0) AzuNotice.postImportant(app.getString(R.string.azu_direct_record_unreadable, unreadable, AzuRescueExport.shownPath))
+            } catch (ignored: Exception) {
+            }
             // 上次直接寫到一半被砍掉的：先照紀錄放回或匯出（要用暫存區的檔比對，所以在清暫存區之前做）
             try {
                 val text = recoverNotice(app, AzuDirectRecover.run(app))
@@ -113,7 +121,12 @@ object AzuTempFiles {
             }
             // 記憶卡上「先寫好再換上」換到一半被砍掉的：照紀錄換好或放回原檔
             try {
-                val fixed = AzuSafeWrite.recoverSaf(context.applicationContext)
+                // azu27 第八輪（Codex 第 17 項）：原本的位置後來有了別的檔——原檔和那次編輯的結果改成看得到的名字留著，要告訴使用者
+                val fixed = AzuSafeWrite.recoverSaf(context.applicationContext) { dir, target, original, edited ->
+                    val text = app.getString(R.string.azu_direct_saf_set_aside, target, original, dir) +
+                        if (edited != null) "\n" + app.getString(R.string.azu_direct_saf_set_aside_edited, edited) else ""
+                    AzuNotice.postImportant(text)
+                }
                 if (fixed.isNotEmpty()) org.fossify.commons.helpers.AzuTakenKeep.scanFiles(context, fixed.toList())
             } catch (ignored: Exception) {
             }

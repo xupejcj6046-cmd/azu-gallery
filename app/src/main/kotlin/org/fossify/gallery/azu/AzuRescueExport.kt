@@ -23,6 +23,10 @@ import java.io.OutputStream
  * - 帶原本的修改時間（公開之前設好）。原本沒設，匯出那份的修改時間是「現在」，相簿裡就排到今天。
  * - 媒體庫的拍攝時間：Android 8～10 掃描完放回寫入前記下的值；Android 11 以上 App 不能寫，只比對，對不上回報給呼叫的地方。
  * - 類型照副檔名、認不得再照內容認（見 [AzuRescueCopy.mimeFor]）；回報實際存成的檔名。
+ *
+ * azu27 第八輪（Codex 第 29 項）：Android 8～10 原本登記好、叫了系統掃描就回報「拍攝時間保住了」，不等掃描完——
+ * 這時候 App 被砍掉，登記在記憶體裡的值就沒了，呼叫的地方卻已經照「保住了」收掉 App 裡那份和紀錄。
+ * 現在等掃描完、讀回來真的一樣才算（見 [takenKept]）；等不到、查不到、出錯都照實當成沒保住。
  */
 object AzuRescueExport {
     const val FOLDER = "阿梓相簿救回"
@@ -162,35 +166,87 @@ object AzuRescueExport {
         }
     }
 
+    /** Android 8～10 等系統掃描完最多等多久；等不到就當成沒保住，照實說 */
+    const val SCAN_WAIT_MS = 15_000L
+
+    /** [takenKept] 要用到的動作（單元測試換成假的） */
+    internal class TakenIo(
+        /** 登記起來，系統掃描完把它放回去（[AzuTakenKeep.keepCommitted]） */
+        val keep: (AzuTakenKeep.Taken) -> Unit,
+        /** 請系統掃描這個檔。wait = 等它掃完、登記的值放回去之後才回來；回傳有沒有等到（不用等的一律 true） */
+        val scan: (wait: Boolean) -> Boolean,
+        /** 媒體庫現在記的拍攝時間 */
+        val stored: () -> AzuTakenKeep.Taken,
+        /** 寫回並讀回確認（[AzuTakenKeep.write]） */
+        val write: (AzuTakenKeep.Action) -> Boolean,
+        /** Android 11 以上重新查之前等一下 */
+        val pause: () -> Unit,
+    )
+
     /**
-     * 匯出那份在媒體庫的拍攝時間要跟寫入前記的一樣（Codex 第 14、26 項）。
-     * Android 8～10：登記起來、請系統掃描，掃完放回記下的值（只寫「保住原值」，見 [AzuTakenKeep]）。
-     * [scanAlways]（Android 8～9 直接建檔的）：沒記拍攝時間也要掃，相簿才看得到這個檔。
-     * Android 11 以上：App 不能寫，只比對；對不上回傳 false（呼叫的地方告訴使用者）。沒記、路徑查不到就沒得比，回傳 true。
+     * 匯出那份在媒體庫的拍攝時間是不是真的跟寫入前記的 [taken] 一樣（Codex 第 14、26 項；不碰 Android，單元測試直接跑）。
+     * - 沒記（[taken] 是 null）：沒得比，回傳 true。[scanAlways]（Android 8～9 直接建檔的）照樣請系統掃描，相簿才看得到這個檔，不用等。
+     * - 記了卻查不到存成的路徑（[pathKnown] 是 false）：確認不了，回傳 false（原本回傳 true）。
+     * - Android 8～10（[mayWrite]）：登記起來、請系統掃描，**等掃描完**再讀回來；不一樣就自己再寫一次並讀回確認。
+     *   等不到掃描完、媒體庫查不到這一筆、寫不進去都回傳 false（azu27 第八輪，Codex 第 29 項：原本叫了掃描就回傳 true）。
+     * - Android 11 以上：App 不能寫，只比對（查三次）；對不上回傳 false。
+     * 回傳 false 的，呼叫的地方會告訴使用者「拍攝日期可能跟原本不同」。
      */
+    internal fun takenKept(mayWrite: Boolean, pathKnown: Boolean, taken: AzuTakenKeep.Taken?, scanAlways: Boolean, io: TakenIo): Boolean {
+        if (taken == null) {
+            if (pathKnown && mayWrite && scanAlways) io.scan(false)
+            return true
+        }
+        if (!pathKnown) return false
+        fun readable(now: AzuTakenKeep.Taken) = now !is AzuTakenKeep.Taken.Failed && now !is AzuTakenKeep.Taken.Absent
+        if (mayWrite) {
+            io.keep(taken)
+            if (!io.scan(true)) return false
+            val now = io.stored()
+            if (!readable(now)) return false
+            val action = AzuTakenKeep.decide(taken, now)
+            return action is AzuTakenKeep.Action.None || io.write(action)
+        }
+        for (attempt in 0 until 3) {
+            val now = io.stored()
+            if (readable(now) && AzuTakenKeep.decide(taken, now) is AzuTakenKeep.Action.None) return true
+            if (attempt < 2) io.pause()
+        }
+        return false
+    }
+
+    /** [takenKept] 接上真的媒體庫。出錯就確認不了：記了拍攝時間的照實當成沒保住（原本一律回傳 true） */
     private fun settleTaken(app: Context, path: String?, code: String, scanAlways: Boolean): Boolean {
-        if (path == null) return true
         val taken = AzuDirectJournal.takenOf(code)?.takeIf { it is AzuTakenKeep.Taken.Value || it is AzuTakenKeep.Taken.Null }
+        val p = path.orEmpty()
         return try {
-            if (AzuTakenKeep.mayWriteTaken()) {
-                if (taken != null) AzuTakenKeep.keepCommitted(path, taken)
-                if (taken != null || scanAlways) AzuTakenKeep.scanFiles(app, listOf(path))
-                true
-            } else if (taken == null) {
-                true
-            } else {
-                var same = false
-                for (attempt in 0 until 3) {
-                    if (AzuTakenKeep.settled(app, path, taken)) {
-                        same = true
-                        break
-                    }
-                    Thread.sleep(300L)
-                }
-                same
-            }
+            takenKept(
+                AzuTakenKeep.mayWriteTaken(), path != null, taken, scanAlways,
+                TakenIo(
+                    keep = { AzuTakenKeep.keepCommitted(p, it) },
+                    scan = { wait ->
+                        if (!wait) {
+                            AzuTakenKeep.scanFiles(app, listOf(p))
+                            true
+                        } else if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+                            // 主執行緒上不能等（Android 8～9 掃描的連線要靠主執行緒接，等了一定等不到）：照樣請系統掃描，當成確認不了。
+                            // 匯出都在背景執行緒做，照理走不到這裡
+                            AzuTakenKeep.scanFiles(app, listOf(p))
+                            false
+                        } else {
+                            // 掃描完、登記的值放回去之後才會叫這個回呼（AzuTakenKeep.scanFiles 的 afterEach）
+                            val scanned = java.util.concurrent.CountDownLatch(1)
+                            AzuTakenKeep.scanFiles(app, listOf(p)) { scanned.countDown() }
+                            scanned.await(SCAN_WAIT_MS, java.util.concurrent.TimeUnit.MILLISECONDS)
+                        }
+                    },
+                    stored = { AzuTakenKeep.stored(app, p) },
+                    write = { AzuTakenKeep.write(app, p, it) },
+                    pause = { Thread.sleep(300L) },
+                ),
+            )
         } catch (e: Exception) {
-            true
+            taken == null
         }
     }
 }

@@ -998,7 +998,8 @@ object AzuSafeWrite {
     /**
      * 直接寫的第 2～5 步：[out] 是已經打開的目標（打開時已經清空；null = 打不開，照樣確認目標沒被動到）。
      * 1. 把 [stage]（[stageDirect] 確認過的新內容）整份抄進去，邊抄邊算雜湊
-     * 2. 用 [read] 重新讀目標算雜湊，跟抄進去的一樣才算成功；讀不回來也算失敗（不能確認就不算成功）
+     * 2. 用 [read] 重新讀目標算雜湊，跟抄進去的一樣才算成功；讀不回來也算失敗（不能確認就不算成功）。
+     *    azu27 第八輪（Claude 小 1）：這一次剛好讀失敗、第 3 步看目標的時候讀到的卻是整份新內容，一樣算成功（不放回舊的）
      * 3. 失敗：原本有目標的，用 [before] 寫回去（[reopen] 再打開一次目標）並讀回確認；原本沒有目標的，寫壞的半份用 [discard] 刪掉
      * 4. 放不回去：寫入前版本和 [stage] 都留在 [rescueDir]（回傳 RESCUED，呼叫的人提示）
      * 5. 成功、或放回去確認過：刪掉寫入前版本；[stage] 照 [keepStage] 決定（復原原圖時 stage 是原圖備份本身，不能刪）
@@ -1058,6 +1059,14 @@ object AzuSafeWrite {
         var size = -1L
         val sha = AzuHash.sha256(read) { size = it }
         val steady = sha != null && time() == seenTime
+        // azu27 第八輪（Claude 小 1）：整份其實寫進去了（抄的時候沒出錯、雜湊也對），只是上面讀回確認的那一次剛好讀失敗
+        // （網址、記憶卡的目標比較會遇到）。這一次讀到的就是整份新內容，讀的前後也沒有人在動它：寫成功了，照成功走。
+        // 原本會因為下面「是這次要寫的內容的開頭一段（或整份）」成立，拿寫入前的版本把剛寫好的蓋回去，回報沒存成
+        if (copied != null && (stageSha == null || copied.sha == stageSha) && steady && size == copied.size && sha == copied.sha) {
+            cleanStage()
+            (before as? Before.Kept)?.file?.delete()
+            return Direct.OK
+        }
         // 是這次寫到一半留下的：空的，或這次要寫的內容的開頭一段（或整份）
         val ours = steady && size <= stage.length() && AzuTransfer.samePrefix({ stage.inputStream() }, read, size)
         if (before !is Before.Kept) {
@@ -1446,6 +1455,7 @@ object AzuSafeWrite {
                     // 這次編輯的結果也存一份（Claude 小問題 3：原本匯出寫入前的版本之後就把它刪了）。
                     // 復原原圖時那一份是原圖備份本身：不匯出、不刪
                     var leftInCache: File? = null
+                    var editedWaiting = false
                     if (!keepStage) {
                         val after = File(rescueDir, "after-" + stage.name).takeIf { it.isFile } ?: stage.takeIf { it.isFile }
                         if (after != null) {
@@ -1460,14 +1470,20 @@ object AzuSafeWrite {
                                 edited = true
                                 editedTimeKept = second.timeKept
                                 editedTakenKept = second.takenKept
-                            } else if (after.parentFile?.absolutePath != rescueDir.absolutePath) {
-                                leftInCache = after
+                            } else {
+                                editedWaiting = true
+                                if (after.parentFile?.absolutePath != rescueDir.absolutePath) leftInCache = after
                             }
                         }
                     }
+                    // azu27 第八輪（Codex 第 19 項）：這次編輯的結果還沒匯出去：紀錄留著，改記成「只差這一份」（寫入前那份已經處理好），
+                    // 下次開 App 只補它——檔名、該有的修改時間、寫入前的拍攝時間都還在。原本直接拿掉紀錄，它就變成沒有紀錄的救援檔：
+                    // 匯出時檔名是時間、不帶拍攝時間；搬不進救援資料夾的 1 小時後還會被當成殘留清掉。記不下來才照舊拿掉紀錄。
+                    // 先改記、再收掉寫入前那一份（中間被砍掉，下次開 App 不會把「寫入前的版本不見了」說成遺失）
+                    val waits = editedWaiting && AzuDirectJournal.put(AzuDirectJournal.editedOnly(entry))
                     beforeFile?.delete()
-                    AzuDirectJournal.remove(op)
-                    // 匯不出去、還留在暫存區的：寫入前那份刪掉之後有位置了，搬進救援資料夾（下次開 App 當成救援檔再匯出）
+                    if (!waits) AzuDirectJournal.remove(op)
+                    // 還留在暫存區的：寫入前那份刪掉之後有位置了，搬進救援資料夾（暫存區會被系統清；紀錄兩個位置都認得）
                     leftInCache?.let { moveIntoRescue(it, rescueDir) }
                 }
                 // 兩份裡哪一份沒保住都要照實說，而且說得出是幾份
@@ -1581,16 +1597,15 @@ object AzuSafeWrite {
         val names = AzuDocSwap.Names.forTarget(target.name, java.lang.Long.toHexString(tmpCounter.incrementAndGet()))
         val journal = safJournalDir()?.let { File(it, Integer.toHexString((parentPath + names.tmp).hashCode()) + ".txt") }
         try {
-            journal?.parentFile?.mkdirs()
-            journal?.writeText(parentPath + "\n" + names.encode())
-        } catch (_: Exception) {
-        }
-        try {
             AzuDocSwap.replace(
                 docs, names,
                 verify = { d, n -> d.open(n)?.use { decodes(it) } == true },
                 prepare = { n -> prepare("$parentPath/$n") },
                 write = write,
+                // azu27 第八輪（Codex 第 17 項）：交換的紀錄確定寫到儲存裝置上才開始（建暫存檔、換上）；寫不進去（App 的空間滿了…）
+                // 就不做——目標沒動，回傳 NO_DIRECT_ACCESS，呼叫的人走原本的寫法。原本寫紀錄不看結果照樣交換：
+                // 換到一半又被砍掉，原檔就停在看不到的暫存檔名上，沒有紀錄可以救
+                record = { journal != null && writeSafRecord(journal, parentPath + "\n" + names.encode()) },
             ).also {
                 if (it == Result.OK) {
                     stampWritten(target, time, stamp, actual)
@@ -1603,12 +1618,48 @@ object AzuSafeWrite {
         }
     }
 
-    /** 開 App 時（背景）：記憶卡上換到一半被砍掉的照紀錄修好；回傳要重新掃描的路徑 */
-    fun recoverSaf(context: android.content.Context): List<String> {
+    /**
+     * 記憶卡交換的紀錄（[replaceViaSaf]）：確定寫到儲存裝置上才回傳 true（先寫 .part、fsync，再一步改成正式檔名）。
+     * 寫不進去回傳 false，寫到一半的那份收掉
+     */
+    internal fun writeSafRecord(file: File, text: String): Boolean {
+        val part = File(file.parentFile, file.name + PART_SUFFIX)
+        return try {
+            file.parentFile?.mkdirs()
+            FileOutputStream(part).use {
+                it.write(text.toByteArray(Charsets.UTF_8))
+                it.flush()
+                it.fd.sync()
+            }
+            java.nio.file.Files.move(
+                part.toPath(), file.toPath(),
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+            )
+            true
+        } catch (_: Exception) {
+            part.delete()
+            false
+        }
+    }
+
+    /**
+     * 開 App 時（背景）：記憶卡上換到一半被砍掉的照紀錄修好；回傳要重新掃描的路徑。
+     * [setAside]（azu27 第八輪，Codex 第 17 項）：原本的位置後來有了別的檔、原檔改成看得到的名字留著的時候叫
+     * （資料夾、原本的檔名、原檔現在的名字、那次編輯的結果現在的名字——沒改成是 null），拿來告訴使用者
+     */
+    fun recoverSaf(
+        context: android.content.Context,
+        setAside: (dir: String, target: String, original: String, edited: String?) -> Unit = { _, _, _, _ -> },
+    ): List<String> {
         val out = ArrayList<String>()
         safJournalDir()?.listFiles()?.forEach { entry ->
             // 剛寫的紀錄可能是現在正在存的那張，不碰（跟 cleanupLeftovers 一樣等 60 秒）
             if (System.currentTimeMillis() - entry.lastModified() < 60_000L) return@forEach
+            // 寫到一半的紀錄（.part）還沒生效（那時候還沒開始建暫存檔、交換），不是紀錄：收掉
+            if (entry.name.endsWith(PART_SUFFIX)) {
+                entry.delete()
+                return@forEach
+            }
             try {
                 val lines = entry.readText()
                 val parentPath = lines.substringBefore('\n')
@@ -1618,7 +1669,15 @@ object AzuSafeWrite {
                 if (names == null) {
                     entry.delete()
                 } else if (docs != null) {
-                    val did = AzuDocSwap.recover(docs, names)
+                    val did = AzuDocSwap.recover(docs, names) { original, edited ->
+                        // 改了名字的那兩份也要讓相簿看得到
+                        out.add("$parentPath/$original")
+                        if (edited != null) out.add("$parentPath/$edited")
+                        try {
+                            setAside(parentPath, names.target, original, edited)
+                        } catch (_: Exception) {
+                        }
+                    }
                     if (did.isNotEmpty()) {
                         android.util.Log.i("AzuSafeWrite", "記憶卡存檔修復：$did ${names.target}")
                         out.add("$parentPath/${names.target}")

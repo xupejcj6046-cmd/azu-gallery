@@ -22,6 +22,13 @@ import java.nio.file.StandardCopyOption
  * - 寫入前媒體庫的拍攝時間（[Entry.taken]）：救回之後拿來核對。
  *
  * 一筆一個小檔，放在不會被雲端備份帶走的資料夾（裡面有照片路徑）。
+ *
+ * azu27 第八輪加了三樣：
+ * - 讀不懂的紀錄（Claude 小 5）：原本直接略過（那張真的寫到一半也不會放回，寫入前的版本之後用時間當檔名匯出，使用者不知道是哪一張，
+ *   也沒人告訴他）。現在改名成 .bad 留著、記下筆數（[takeUnreadable]），開 App 時用重要通知說一次。
+ * - 列不出紀錄資料夾、或有紀錄檔讀不出來（Claude 小 5）：不知道還有哪些紀錄、它們指著哪些檔——這次開 App 期間
+ *   救援資料夾、暫存區裡的檔一律當成還有紀錄要用（[uses]），不匯出、不清。原本靜靜當成「沒有紀錄」，那些檔就被當成沒人要的處理掉。
+ * - 階段多一種（Codex 第 19 項）：[EDITED]＝寫入前的版本已經處理好，只差這次編輯的結果還沒匯出去。
  */
 object AzuDirectJournal {
     /** 正在把新內容寫進目標（已經打開、或馬上要打開） */
@@ -36,7 +43,14 @@ object AzuDirectJournal {
     /** 內容確認過是寫入前的（放回去了、或根本沒動到），只差修改時間還沒放回 [Entry.beforeTime] */
     const val TIME_BEFORE = "B"
 
-    private val PHASES = setOf(WRITING, RESTORING, TIME_NEW, TIME_BEFORE)
+    /**
+     * 寫入前的版本已經處理好（匯出了、或本來就沒有），只差這次編輯的結果還沒匯出到看得到的資料夾（azu27 第八輪，Codex 第 19 項）。
+     * 紀錄裡的檔名、該有的修改時間（[Entry.newTime]）、寫入前的拍攝時間（[Entry.taken]）、暫存檔（[Entry.stage]）都留著，
+     * 下次開 App 只補這一份
+     */
+    const val EDITED = "E"
+
+    private val PHASES = setOf(WRITING, RESTORING, TIME_NEW, TIME_BEFORE, EDITED)
 
     /** 沒記寫入前的拍攝時間（舊紀錄、網址目標） */
     const val NO_TAKEN = "-"
@@ -94,8 +108,8 @@ object AzuDirectJournal {
             fun decode(text: String): Entry? = try {
                 val l = text.split("\n").map { AzuTrashJournal.Entry.unescape(it) }
                 val phase = l.getOrNull(15) ?: WRITING
-                // 正在寫／正在放回的一定有暫存檔路徑；只差修改時間的可以沒有（一般存檔留下的沒有暫存檔）
-                val needsStage = phase == WRITING || phase == RESTORING
+                // 正在寫／正在放回／只差編輯結果的一定有暫存檔路徑；只差修改時間的可以沒有（一般存檔留下的沒有暫存檔）
+                val needsStage = phase == WRITING || phase == RESTORING || phase == EDITED
                 if (l.size < 15 || l[0].isEmpty() || l[1].isEmpty() || phase !in PHASES || (needsStage && l[8].isEmpty())) {
                     null
                 } else {
@@ -110,6 +124,15 @@ object AzuDirectJournal {
             }
         }
     }
+
+    /** [e] 改記成「只差這次編輯的結果還沒匯出去」（[EDITED]）：寫入前那一份已經不用了，其他照舊 */
+    fun editedOnly(e: Entry): Entry = e.copy(phase = EDITED, before = "", beforeSize = 0L, beforeSha = "")
+
+    /**
+     * 網址目標寫入前媒體庫的拍攝時間（azu27 第八輪，Codex 第 14 項）：網址對得回實際路徑（[path]）的才查得到那一筆（[probe]）；
+     * 對不回來的（別家提供者的網址）媒體庫裡沒有對得上的那一筆，沒有值可記
+     */
+    fun takenCodeFor(path: String?, probe: (String) -> AzuTakenKeep.Taken): String = if (path == null) NO_TAKEN else takenCode(probe(path))
 
     /** 媒體庫拍攝時間的狀態寫進紀錄用的字 */
     fun takenCode(t: AzuTakenKeep.Taken): String = when (t) {
@@ -132,32 +155,78 @@ object AzuDirectJournal {
 
     private const val SUFFIX = ".rec"
 
+    /** 讀不懂、改名留著的紀錄檔多加的結尾（azu27 第八輪，Claude 小 5） */
+    const val BAD_SUFFIX = ".bad"
+
     @Volatile
     private var dir: File? = null
 
     private val entries = LinkedHashMap<String, Entry>()
 
-    /** App 啟動時設定一次；讀進上次留下的紀錄。寫到一半的（.part）那一筆還沒生效（那時候還沒打開目標），刪掉 */
+    /** 列不出紀錄資料夾、或有紀錄檔讀不出來：不知道還有哪些紀錄（見 [uses]） */
+    @Volatile
+    private var unlisted = false
+
+    /** 這次讀紀錄時發現讀不懂、還沒告訴使用者的筆數（[takeUnreadable]） */
+    private var unreadable = 0
+
+    /**
+     * App 啟動時設定一次；讀進上次留下的紀錄。寫到一半的（.part）那一筆還沒生效（那時候還沒打開目標），刪掉。
+     * azu27 第八輪（Claude 小 5）：
+     * - 內容讀得出來、但解不開的紀錄：改名成 .bad 留著（之後不再讀）、記下筆數。原本直接略過，什麼都不留、也沒人說。
+     * - 列不出資料夾、檔在卻讀不出來、中途出錯：記成「不知道還有哪些紀錄」（[listed] 回傳 false），檔都不動，下次開 App 再讀。
+     */
     fun init(dir: File) {
         synchronized(entries) {
             if (this.dir?.absolutePath == dir.absolutePath) return
             this.dir = dir
             entries.clear()
-            dir.mkdirs()
-            dir.listFiles()?.forEach { f ->
-                if (f.name.endsWith(".part")) {
-                    f.delete()
-                } else if (f.name.endsWith(SUFFIX)) {
-                    val e = try {
-                        Entry.decode(f.readText(Charsets.UTF_8))
-                    } catch (ex: Exception) {
-                        null
-                    }
-                    if (e != null) entries[e.op] = e
+            unlisted = false
+            unreadable = 0
+            try {
+                dir.mkdirs()
+                val list = dir.listFiles()
+                if (list == null) {
+                    unlisted = true
+                    return
                 }
+                list.forEach { f ->
+                    if (f.name.endsWith(".part")) {
+                        f.delete()
+                    } else if (f.name.endsWith(SUFFIX)) {
+                        val text = try {
+                            f.readText(Charsets.UTF_8)
+                        } catch (ex: Exception) {
+                            null
+                        }
+                        if (text == null) {
+                            // 檔在、讀不出來（儲存裝置出錯？）：不是「讀不懂」，不改名；這次當成不知道它指著哪些檔
+                            unlisted = true
+                        } else {
+                            val e = Entry.decode(text)
+                            if (e != null) {
+                                entries[e.op] = e
+                            } else {
+                                unreadable++
+                                try {
+                                    f.renameTo(File(dir, f.name + BAD_SUFFIX))
+                                } catch (ex: Exception) {
+                                }
+                            }
+                        }
+                    }
+                }
+            } catch (ex: Exception) {
+                unlisted = true
             }
         }
     }
+
+    /** 紀錄有沒有整份讀進來（false = 列不出資料夾、或有紀錄檔讀不出來：不知道還有哪些紀錄） */
+    fun listed(): Boolean = !unlisted
+
+    /** 這次讀紀錄時發現讀不懂（已經改名留著）的筆數；拿走就歸零——開 App 時拿來告訴使用者一次 */
+    fun takeUnreadable(): Int = synchronized(entries) { unreadable.also { unreadable = 0 } }
 
     /** 設定過放紀錄的資料夾了嗎（還沒設定的話 [put] 一律失敗） */
     fun ready(): Boolean = synchronized(entries) { dir != null }
@@ -167,6 +236,8 @@ object AzuDirectJournal {
         synchronized(entries) {
             this.dir = null
             entries.clear()
+            unlisted = false
+            unreadable = 0
         }
         if (dir != null) init(dir)
     }
@@ -251,8 +322,12 @@ object AzuDirectJournal {
         }
     }
 
-    /** 這個檔（救援資料夾或暫存區裡的）還有紀錄要用（不能當成沒人要的清掉、匯出） */
+    /**
+     * 這個檔（救援資料夾或暫存區裡的）還有紀錄要用（不能當成沒人要的清掉、匯出）。
+     * 紀錄沒有整份讀進來（[listed] 是 false）的時候不知道誰還要用：一律回傳 true，這次開 App 期間都不動
+     */
     fun uses(file: File): Boolean = synchronized(entries) {
+        if (unlisted) return@synchronized true
         // 用 File 正規化再比（同一個路徑的寫法不同也認得出來）。只差修改時間的紀錄已經不用這些檔了
         val p = file.path
         entries.values.any {
