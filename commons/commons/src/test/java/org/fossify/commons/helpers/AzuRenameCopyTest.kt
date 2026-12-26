@@ -342,6 +342,140 @@ class AzuRenameCopyTest {
         assertEquals("照片停在暫存名、兩份都留著的：改名紀錄不能結案", setOf(Result.STUCK_ON_TEMP, Result.BOTH_KEPT), Result.values().filter { !AzuRenameCopy.journalDone(it) }.toSet())
     }
 
+    // ───────────────────────── azu27 第九輪（Codex 抽查第 7 項）：改名紀錄建不起來就不開始 ─────────────────────────
+
+    @get:org.junit.Rule
+    val tmp = org.junit.rules.TemporaryFolder()
+
+    private val newCase = "/storage/emulated/0/Download/AZU27G_OLD.jpg"
+
+    /**
+     * 讓真的改名紀錄（AzuRenameJournal）建不起來：紀錄資料夾的位置上是一個檔案。
+     * 實際會遇到的是手機儲存空間滿了、寫不進去——對呼叫的人來說一樣是 begin() 回 null
+     */
+    private fun blockedJournal() {
+        val files = tmp.newFolder()
+        File(files, "azu_rename_journal").writeText("不是資料夾")
+        AzuRenameJournal.init(files)
+    }
+
+    private fun workingJournal(): File {
+        val files = tmp.newFolder()
+        AzuRenameJournal.init(files, session = "run-9")
+        return File(files, "azu_rename_journal")
+    }
+
+    /**
+     * 照 azuRenameByCopy 只改大小寫那條路的接法（接線在最後一個測試釘住）：真的改名紀錄、真的空白暫存檔；
+     * 抄、核對、刪原檔、改名字接到假磁碟。[onStart]：開始抄之前看一眼
+     */
+    private fun caseOnly(
+        d: Disk,
+        placeholder: File,
+        copyWorks: Boolean = true,
+        finishName: () -> Boolean = { true },
+        onStart: () -> Unit = {},
+    ): Result? = AzuRenameCopy.viaTemp(
+        begin = { AzuRenameJournal.begin(old, placeholder.absolutePath, newCase) },
+        dropTemp = { AzuRenameJournal.dropPlaceholder(placeholder) },
+        work = {
+            onStart()
+            rename(d, temp, copyWorks = copyWorks, finishName = finishName)
+        },
+        end = { AzuRenameJournal.end(it) },
+    )
+
+    @Test
+    fun caseOnly_whenTheRecordCannotBeWritten_nothingIsCopiedOrDeleted() {
+        blockedJournal()
+        try {
+            val d = diskWithPhoto()
+            val placeholder = tmp.newFile("temp1766700000000")
+            var started = false
+            // 原本：紀錄沒建成照樣抄到暫存名、刪掉原檔、再改名字——刪掉原檔之後被砍掉，照片就停在沒有副檔名的暫存名上，沒有紀錄可以修
+            val result = caseOnly(d, placeholder, onStart = { started = true })
+            assertNull("沒有開始", result)
+            assertFalse(started)
+            assertTrue("沒抄、沒核對、沒刪", d.log.isEmpty())
+            assertArrayEquals("原檔沒動", photo(1), d.bytes(old))
+            assertEquals(setOf(old), d.files.keys)
+            assertFalse("剛建的空白暫存檔收掉了", placeholder.exists())
+        } finally {
+            workingJournal()   // AzuRenameJournal 是整個程序共用的：換回建得起來的，免得影響後面的測試
+        }
+    }
+
+    @Test
+    fun caseOnly_theRecordIsWrittenBeforeAnythingIsCopied_andStaysWhileThePhotoIsHalfway() {
+        val journal = workingJournal()
+        fun records() = journal.listFiles()?.toList().orEmpty()
+        // 改好了：開始抄之前紀錄已經在（原名、暫存名、新名字都記著），做完結案
+        run {
+            val d = diskWithPhoto()
+            val placeholder = tmp.newFile()
+            var seen: List<String>? = null
+            assertEquals(Result.DONE, caseOnly(d, placeholder, onStart = { seen = records().single().readLines() }))
+            assertEquals(listOf("run-9", old, placeholder.absolutePath, newCase), seen)
+            assertTrue(records().isEmpty())
+            assertFalse(d.files.containsKey(old))
+        }
+        // 原檔刪掉了、暫存名改不成新名字：照片停在暫存名，紀錄要留著（下次開 App 照它補完）
+        run {
+            val d = diskWithPhoto()
+            val placeholder = tmp.newFile()
+            assertEquals(Result.STUCK_ON_TEMP, caseOnly(d, placeholder, finishName = { false }))
+            assertEquals(listOf("run-9", old, placeholder.absolutePath, newCase), records().single().readLines())
+            records().forEach { it.delete() }
+        }
+        // 兩份都留著（原檔讀不回來）：紀錄留著
+        run {
+            val d = diskWithPhoto().apply { unreadable.add(old) }
+            assertEquals(Result.BOTH_KEPT, caseOnly(d, tmp.newFile()))
+            assertEquals(1, records().size)
+            records().forEach { it.delete() }
+        }
+        // 沒抄成：沒有東西停在半路，結案
+        run {
+            val d = diskWithPhoto()
+            assertEquals(Result.NOT_COPIED, caseOnly(d, tmp.newFile(), copyWorks = false))
+            assertTrue(records().isEmpty())
+            assertArrayEquals(photo(1), d.bytes(old))
+        }
+    }
+
+    @Test
+    fun caseOnly_recordThatThrows_countsAsNoRecord_andAPlaceholderWithContentIsNeverRemoved() {
+        var worked = false
+        var ended = false
+        val placeholder = tmp.newFile().apply { writeText("不是空的") }
+        val result = AzuRenameCopy.viaTemp<File>(
+            begin = { throw java.io.IOException("儲存空間滿了") },
+            dropTemp = { AzuRenameJournal.dropPlaceholder(placeholder) },
+            work = {
+                worked = true
+                Result.DONE
+            },
+            end = { ended = true },
+        )
+        assertNull(result)
+        assertFalse(worked)
+        assertFalse(ended)
+        assertEquals("有內容的不是自己剛建的空白暫存檔：不刪", "不是空的", placeholder.readText())
+        // 收暫存檔的時候出錯，也不會變成「開始做」
+        val again = AzuRenameCopy.viaTemp<File>(
+            begin = { null },
+            dropTemp = { throw IllegalStateException("收不掉") },
+            work = {
+                worked = true
+                Result.DONE
+            },
+            end = { ended = true },
+        )
+        assertNull(again)
+        assertFalse(worked)
+        assertFalse(ended)
+    }
+
     // ───────────────────────── 正式程式有照這個接 ─────────────────────────
 
     private fun code(rel: String): String =
@@ -373,11 +507,21 @@ class AzuRenameCopyTest {
         (tabs + byCopy).forEach { assertFalse("呼叫端不能自己刪原檔", it.contains("contentResolver.delete(")) }
         // 已經在那裡的空檔：只有只改大小寫那條路說是自己的暫存檔
         assertEquals(1, Regex("""ownTemp = true""").findAll(act).count())
-        assertTrue(byCopy.contains("azuRenameCopyThenDelete(sourceFile, tempDestination.toFileDirItem(this), sourceUri, ownTemp = true) {\n                tempDestination.renameTo(File(newPath))\n            }"))
+        // azu27 第九輪（Codex 抽查第 7 項）：下面兩處換成新的寫法。原本釘的是這兩行直接寫在 azuRenameByCopy 裡：
+        //   azuRenameCopyThenDelete(…, ownTemp = true) { tempDestination.renameTo(File(newPath)) }
+        //   if (…AzuRenameCopy.journalDone(result)) …AzuRenameJournal.end(azuJournal)
+        // ——改名紀錄建不起來（azuJournal 是 null）也照樣往下抄、往下刪，這兩行釘不出這個問題。現在整段交給 AzuRenameCopy.viaTemp：
+        // 「紀錄建好了才做」「照結果決定結不結案」改由上面的行為測試檢查（真的 AzuRenameJournal，caseOnly_ 開頭的三項）。
+        // 這裡照樣釘住接線：同一個呼叫（含 ownTemp、暫存名改成新名字）、結案只有一處，只是包在 viaTemp 裡；
+        // 另外多釘三件事：紀錄只在 viaTemp 的 begin 裡建、沒開始的時候收的是剛建的暫存檔、沒開始就說一聲並回報沒成功
+        assertTrue(byCopy.contains("val result = org.fossify.commons.helpers.AzuRenameCopy.viaTemp(\n                begin = { org.fossify.commons.helpers.AzuRenameJournal.begin(oldPath, tempDestination.absolutePath, newPath) },\n                dropTemp = { org.fossify.commons.helpers.AzuRenameJournal.dropPlaceholder(tempDestination) },\n                work = {\n"))
+        assertTrue(byCopy.contains("azuRenameCopyThenDelete(sourceFile, tempDestination.toFileDirItem(this), sourceUri, ownTemp = true) {\n                        tempDestination.renameTo(File(newPath))\n                    }\n                },\n                end = { org.fossify.commons.helpers.AzuRenameJournal.end(it) },\n            )\n            if (result == null) {\n                toast(R.string.azu_rename_no_record, Toast.LENGTH_LONG)\n                done(false)\n            } else {\n                finish(result)\n            }"))
         tabs.forEach { assertFalse(it.contains("ownTemp")) }
-        // 改名紀錄：照結果決定結不結案
-        assertTrue(byCopy.contains("if (org.fossify.commons.helpers.AzuRenameCopy.journalDone(result)) org.fossify.commons.helpers.AzuRenameJournal.end(azuJournal)"))
+        // 改名紀錄：只在 viaTemp 裡建、裡面結案，各一處；不能再有不經過 viaTemp 的紀錄
+        assertEquals(1, Regex("""AzuRenameJournal\.begin\(""").findAll(byCopy).count())
         assertEquals(1, Regex("""AzuRenameJournal\.end\(""").findAll(byCopy).count())
+        assertFalse(byCopy.contains("val azuJournal"))
+        listOf("values", "values-zh-rTW").forEach { assertTrue(it, res(it).contains("name=\"azu_rename_no_record\">")) }
         // 沒改成的說一句：三個呼叫點都有，字串中英文都有
         assertTrue(byCopy.contains("azuTellRenameCopy(listOf(result))"))
         tabs.forEach { assertEquals(2, Regex("""activity\.azuTellRenameCopy\(copyResults\)""").findAll(it).count()) }

@@ -123,6 +123,32 @@ object AzuRenameCopy {
     /** 改名紀錄（AzuRenameJournal）可以結案了嗎：照片停在暫存名、或兩份都留著的不行（下次開 App 還要照紀錄補完） */
     fun journalDone(result: Result): Boolean = result != Result.STUCK_ON_TEMP && result != Result.BOTH_KEPT
 
+    /**
+     * azu27 第九輪（Codex 抽查第 7 項）：只改大小寫的那條路。照片要先抄到暫存名、刪掉原檔、再把暫存名改成新名字；
+     * 刪掉原檔之後、改好名字之前被砍掉，照片就停在沒有副檔名的暫存名上（相簿看不到），只有改名紀錄能把它修好。
+     *
+     * 所以紀錄建好了才開始（[work]：抄、核對、刪原檔、改名字）。建不起來（[begin] 回 null 或丟例外，例如手機儲存空間滿了）就不做：
+     * 原檔不動，呼叫端剛建的空白暫存檔收掉（[dropTemp]），回 null。原本紀錄建不成照樣往下抄、往下刪。
+     * 做完照結果決定紀錄結不結案（[journalDone]）：照片停在暫存名、或兩份都留著的留著，下次開 App 照它補完。
+     */
+    fun <J : Any> viaTemp(begin: () -> J?, dropTemp: () -> Unit, work: () -> Result, end: (J) -> Unit): Result? {
+        val journal = try {
+            begin()
+        } catch (e: Exception) {
+            null
+        }
+        if (journal == null) {
+            try {
+                dropTemp()
+            } catch (ignored: Exception) {
+            }
+            return null
+        }
+        val result = work()
+        if (journalDone(result)) end(journal)
+        return result
+    }
+
     /** 沒改成的各有幾個（給使用者看的提示用） */
     class Tally(val notRenamed: Int, val bothKept: Int, val stuck: Int) {
         val nothingToSay: Boolean get() = notRenamed == 0 && bothKept == 0 && stuck == 0

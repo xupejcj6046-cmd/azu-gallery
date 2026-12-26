@@ -39,7 +39,11 @@ object AzuRenameJournal {
 
     fun logFile(): File? = dir?.parentFile?.let { File(it, "azu_rename_recovery.log") }
 
-    /** 改名前呼叫；回傳紀錄檔，改完（不管成功或已經改回去）交給 end() */
+    /**
+     * 改名前呼叫；回傳紀錄檔，改完（不管成功或已經改回去）交給 end()。
+     * azu27 第九輪（Codex 抽查第 7 項）：回傳 null = 紀錄建不起來（還沒 init、手機儲存空間滿了、寫不進去）。會讓照片先停在暫時名的改名，
+     * 看到 null 一律不能開始——原本四個呼叫的地方都照樣往下做，中間被砍掉就沒有紀錄可以修
+     */
     /**
      * [swap] = true：批次改名互換名字（1 → 暫時名、3 → 1、暫時名 → 3）。被砍掉時原名可能已經被另一張佔走，
      * 這是正常的；新名字空著就把暫時名搬過去完成。
@@ -107,6 +111,17 @@ object AzuRenameJournal {
     }
 
     private fun isEmptyPlaceholder(f: File) = (f.isFile && f.length() == 0L) || (f.isDirectory && f.list()?.isEmpty() == true)
+
+    /**
+     * azu27 第九輪（Codex 抽查第 7 項）：紀錄建不起來、所以不開始改名的時候，把呼叫端剛建的空白佔位檔（資料夾的話是空資料夾）收掉。
+     * 有內容的絕不刪。回傳那個名字現在是不是空著
+     */
+    internal fun dropPlaceholder(temp: File): Boolean = try {
+        if (isEmptyPlaceholder(temp)) temp.delete()
+        !temp.exists()
+    } catch (e: Exception) {
+        false
+    }
 
     private const val SWAP = "swap"
     private const val LOGGED = "logged"

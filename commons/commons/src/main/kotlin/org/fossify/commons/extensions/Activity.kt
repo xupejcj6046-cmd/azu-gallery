@@ -1345,6 +1345,12 @@ private fun BaseSimpleActivity.azuRenameCasually(
         callback?.invoke(false, Android30RenameFormat.NONE)
         return
     }
+    // azu27 第九輪（Codex 抽查第 7 項）：只改大小寫要先搬到暫時名，改名紀錄建不起來就沒有開始（照片原封不動）：說一聲就停，不再試別的做法
+    if (azuDirect == org.fossify.commons.helpers.AzuRenameMode.Result.NO_RECORD) {
+        toast(R.string.azu_rename_no_record, Toast.LENGTH_LONG)
+        callback?.invoke(false, Android30RenameFormat.NONE)
+        return
+    }
     if (azuDirect == org.fossify.commons.helpers.AzuRenameMode.Result.RENAMED) {
         if (!baseConfig.keepLastModified) {
             newFile.setLastModified(System.currentTimeMillis())
@@ -1401,6 +1407,14 @@ private fun BaseSimpleActivity.azuRenameCasually(
 
     // Azu 相簿：兩步中間被關掉時，下次開 App 照這筆紀錄修好（AzuRenameJournal）
     val azuJournal = org.fossify.commons.helpers.AzuRenameJournal.begin(oldPath, tempFile.absolutePath, newPath)
+    // azu27 第九輪（Codex 抽查第 7 項）：紀錄建不起來（例如手機儲存空間滿了）就不搬，原檔不動；剛建的空白暫存檔收掉。
+    // 原本照樣搬：搬到暫存名之後被砍掉，照片就停在沒有副檔名的暫存名上（相簿看不到），沒有紀錄可以修
+    if (azuJournal == null) {
+        org.fossify.commons.helpers.AzuRenameJournal.dropPlaceholder(tempFile)
+        toast(R.string.azu_rename_no_record, Toast.LENGTH_LONG)
+        callback?.invoke(false, Android30RenameFormat.NONE)
+        return
+    }
     val oldToTempSucceeds = oldFile.renameTo(tempFile)
     // Azu 相簿：原檔沒搬到暫存名時，不要把空的暫存檔搬到新名字上
     val tempToNewSucceeds = oldToTempSucceeds && tempFile.renameTo(newFile)
@@ -1514,15 +1528,26 @@ private fun BaseSimpleActivity.azuRenameByCopy(oldPath: String, newPath: String,
                 return
             }
 
-            // Azu 相簿：刪掉原檔後、改成新名字前被關掉，照片會停在暫時檔名；記一筆，下次開 App 修好
-            val azuJournal = org.fossify.commons.helpers.AzuRenameJournal.begin(oldPath, tempDestination.absolutePath, newPath)
-            // 只有這條路的目的檔是自己剛建的空白暫存檔（ownTemp）；原檔真的不在了才把暫存名改成新名字
-            val result = azuRenameCopyThenDelete(sourceFile, tempDestination.toFileDirItem(this), sourceUri, ownTemp = true) {
-                tempDestination.renameTo(File(newPath))
+            // Azu 相簿：刪掉原檔後、改成新名字前被關掉，照片會停在暫時檔名；記一筆，下次開 App 修好。
+            // azu27 第九輪（Codex 抽查第 7 項）：紀錄建好了才開始抄、才刪原檔（AzuRenameCopy.viaTemp，單元測試直接跑它）；
+            // 建不起來就不做，原檔不動、空白暫存檔收掉。照片停在暫存名、或兩份都留著的紀錄留著，下次開 App 照它補完
+            val result = org.fossify.commons.helpers.AzuRenameCopy.viaTemp(
+                begin = { org.fossify.commons.helpers.AzuRenameJournal.begin(oldPath, tempDestination.absolutePath, newPath) },
+                dropTemp = { org.fossify.commons.helpers.AzuRenameJournal.dropPlaceholder(tempDestination) },
+                work = {
+                    // 只有這條路的目的檔是自己剛建的空白暫存檔（ownTemp）；原檔真的不在了才把暫存名改成新名字
+                    azuRenameCopyThenDelete(sourceFile, tempDestination.toFileDirItem(this), sourceUri, ownTemp = true) {
+                        tempDestination.renameTo(File(newPath))
+                    }
+                },
+                end = { org.fossify.commons.helpers.AzuRenameJournal.end(it) },
+            )
+            if (result == null) {
+                toast(R.string.azu_rename_no_record, Toast.LENGTH_LONG)
+                done(false)
+            } else {
+                finish(result)
             }
-            // 照片停在暫存名、或兩份都留著的：紀錄留著，下次開 App 照它補完（AzuRenameJournal.recover）
-            if (org.fossify.commons.helpers.AzuRenameCopy.journalDone(result)) org.fossify.commons.helpers.AzuRenameJournal.end(azuJournal)
-            finish(result)
         } else {
             val destinationFile = FileDirItem(
                 newPath,

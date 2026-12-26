@@ -21,6 +21,11 @@ object AzuRenameMode {
         FAILED,
         /** 只改大小寫時搬到暫時名後卡住、也搬不回來：照片停在暫時名（紀錄留著，下次開 App 修好），不要再試別的做法 */
         STUCK,
+        /**
+         * azu27 第九輪（Codex 抽查第 7 項）：只改大小寫要先搬到暫時名，改名紀錄卻建不起來（例如手機儲存空間滿了）：
+         * 沒有開始，照片原封不動。不要再試別的做法，跟使用者說一聲就停
+         */
+        NO_RECORD,
     }
 
     /**
@@ -37,7 +42,9 @@ object AzuRenameMode {
         var temp = File(dir, "azu_case_${System.currentTimeMillis() % 1_000_000}$ext")
         var n = 0
         while (temp.exists()) temp = File(dir, "azu_case_${System.currentTimeMillis() % 1_000_000}_${++n}$ext")
-        val journal = AzuRenameJournal.begin(oldFile.path, temp.path, newFile.path)
+        // azu27 第九輪（Codex 抽查第 7 項）：紀錄建不起來就不搬。原本照樣搬：搬到暫時名之後被砍掉，照片就停在 azu_case_… 這個名字上，
+        // 沒有紀錄可以把它改成新名字或改回來
+        val journal = AzuRenameJournal.begin(oldFile.path, temp.path, newFile.path) ?: return Result.NO_RECORD
         if (!oldFile.renameTo(temp)) {
             AzuRenameJournal.end(journal)
             return Result.FAILED

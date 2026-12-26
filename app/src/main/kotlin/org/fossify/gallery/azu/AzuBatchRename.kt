@@ -167,7 +167,16 @@ object AzuBatchRename {
                 finish(index)
                 return
             }
-            if (to in tempNames) journals[to] = org.fossify.commons.helpers.AzuRenameJournal.begin(from, to, finalOfTemp[to] ?: from, swap = true)
+            if (to in tempNames) {
+                // azu27 第九輪（Codex 抽查第 7 項）：互換名字要先搬到暫時名。紀錄建不起來（例如手機儲存空間滿了）就不搬，停在這一步
+                // ——原本照樣搬，搬到暫時名之後被砍掉，照片就停在暫時名上，沒有紀錄可以把名字補完
+                val record = org.fossify.commons.helpers.AzuRenameJournal.begin(from, to, finalOfTemp[to] ?: from, swap = true)
+                if (record == null) {
+                    finish(index)
+                    return
+                }
+                journals[to] = record
+            }
             activity.renameFile(from, to, !isFolders) { success, _ ->
                 main.post {
                     if (!success) {

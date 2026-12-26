@@ -52,4 +52,5 @@
     <string name="azu_rename_copy_not_renamed">有 %1$d 個沒有改名，照片都還在原本的名字</string>
     <string name="azu_rename_copy_both_kept">有 %1$d 個改名沒完成：原檔沒有刪掉，複製出來的那一份也留著，兩份都在</string>
     <string name="azu_rename_copy_stuck">有 %1$d 個改名到一半，照片還在；下次打開相簿時會自動補完</string>
+    <string name="azu_rename_no_record">這次沒有改名：改名紀錄記不下來（手機儲存空間可能滿了）。原本的檔案沒有動到</string>
 </resources>

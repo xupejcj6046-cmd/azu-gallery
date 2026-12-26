@@ -59,4 +59,5 @@
     <string name="azu_rename_copy_not_renamed">%1$d item(s) could not be renamed. They are still there under their old names</string>
     <string name="azu_rename_copy_both_kept">%1$d item(s) were not fully renamed: the original could not be removed, so both the original and the new copy are kept</string>
     <string name="azu_rename_copy_stuck">%1$d item(s) are only half renamed. The photos are safe, and the rename will be finished the next time you open the app</string>
+    <string name="azu_rename_no_record">Not renamed: the rename record could not be saved (storage may be full). The original file was not touched</string>
 </resources>
