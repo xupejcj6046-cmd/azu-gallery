@@ -491,7 +491,11 @@ object AzuDirectRecover {
                 f.delete()
                 return@forEach
             }
-            if (AzuDirectJournal.uses(f)) return@forEach
+            // azu27 第十輪（Codex 抽查 A5）：這裡要分的是「有讀得懂的紀錄會照著處理它」（[AzuDirectJournal.named]）。
+            // 原本問 uses()：現在有讀不懂的紀錄時 uses() 一律回答還要用（各處清理暫停），但寫入前的版本正是這時候該另存出去的
+            // （另存成功才刪，不會丟）。紀錄沒讀全（列不出來）的時候照舊都不動
+            if (!AzuDirectJournal.listed()) return@forEach
+            if (AzuDirectJournal.named(f)) return@forEach
             // 檔名是亂碼（看不出原本叫什麼）：用它存下來的時間取名（Claude 小問題 4），修改時間也帶過去
             val r = try {
                 io.export(AzuRescueCopy.Request(f, AzuRescueCopy.orphanName(f.name, f.lastModified()), f.lastModified()))

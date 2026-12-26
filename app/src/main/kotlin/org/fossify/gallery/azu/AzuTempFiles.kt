@@ -123,6 +123,21 @@ object AzuTempFiles {
                 if (text.isNotEmpty()) AzuNotice.postImportant(text)
             } catch (ignored: Exception) {
             }
+            // azu27 第十輪（Codex 抽查 A5）：直接寫的紀錄有讀不懂的——它指著的「那次要寫的內容」是哪一個檔沒有人知道。
+            // 清暫存之前，把可能是的（App 暫存區、編輯器的編碼暫存、照片資料夾裡的暫存檔）另存到看得到的資料夾，存好才刪；
+            // 全部處理完才收掉那筆紀錄、恢復平常的清理。還沒處理完的期間 AzuDirectJournal.uses 一律回答還要用，下面的清理都不會刪
+            try {
+                val swept = AzuBadRecords.sweep(
+                    listOf(File(cache, AzuSafeWrite.DIRECT_STAGE_DIR), File(cache, ENCODE_DIR)),
+                    File(app.filesDir, AzuSafeWrite.RESCUE_DIR),
+                    AzuSafeWrite.leftoverTmps(),
+                    export = { request -> AzuRescueExport.export(app, request) },
+                )
+                if (swept.exported > 0) {
+                    AzuNotice.postImportant(app.getString(R.string.azu_direct_bad_exported, swept.exported, swept.to ?: AzuRescueExport.shownPath))
+                }
+            } catch (ignored: Exception) {
+            }
             try {
                 cleanupCache(cache)
             } catch (ignored: Exception) {

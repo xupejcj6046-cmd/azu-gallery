@@ -33,6 +33,11 @@ import java.nio.file.StandardCopyOption
  * azu27 第九輪（Codex 抽查第 5 項）：多記一欄「這次寫進去的內容該有的拍攝時間」（[Entry.editedTaken]）。原本只有 [Entry.taken]
  * （目標寫入前的），救回時另存出去的兩份都帶它：把甲另存、蓋到日期不同的乙上時，「-編輯後」那份的內容是甲的，卻帶乙的日期。
  * 加在最後面，舊紀錄沒有這一欄照舊讀得進來（兩份用同一個值）。
+ *
+ * azu27 第十輪（Codex 抽查 A5）：讀不懂的紀錄改名成 .bad 之後，它原本指著哪些檔已經沒有人知道——原本 [uses] 只看讀得懂的紀錄，
+ * 那次要寫的內容（暫存區、編碼暫存、照片資料夾裡的暫存檔）就被開 App 的清理當成沒人要的刪掉，下次啟動也一樣。
+ * 現在還有沒處理完的 .bad（這次改名的、之前啟動留下的、改不了名的都算，[pendingBad]）時 [uses] 一律回答「還要用」；
+ * 要分出「有讀得懂的紀錄會處理它」的地方用 [named]。可能是它指著的檔都另存出去之後才收掉 .bad（[clearBad]，見 [AzuBadRecords]）。
  */
 object AzuDirectJournal {
     /** 正在把新內容寫進目標（已經打開、或馬上要打開） */
@@ -196,6 +201,12 @@ object AzuDirectJournal {
     private var unreadable = 0
 
     /**
+     * 讀不懂、還沒處理完的紀錄檔（azu27 第十輪，Codex 抽查 A5）：這次改名成 .bad 的、之前啟動留下的 .bad、
+     * 改不了名還叫原本名字的。還有的時候，它們原本指著哪些檔沒有人知道（[uses]、[pendingBad]）
+     */
+    private val badFiles = LinkedHashSet<File>()
+
+    /**
      * App 啟動時設定一次；讀進上次留下的紀錄。寫到一半的（.part）那一筆還沒生效（那時候還沒打開目標），刪掉。
      * azu27 第八輪（Claude 小 5）：
      * - 內容讀得出來、但解不開的紀錄：改名成 .bad 留著（之後不再讀）、記下筆數。原本直接略過，什麼都不留、也沒人說。
@@ -208,6 +219,7 @@ object AzuDirectJournal {
             entries.clear()
             unlisted = false
             unreadable = 0
+            badFiles.clear()
             try {
                 dir.mkdirs()
                 val list = dir.listFiles()
@@ -218,6 +230,9 @@ object AzuDirectJournal {
                 list.forEach { f ->
                     if (f.name.endsWith(".part")) {
                         f.delete()
+                    } else if (f.name.endsWith(BAD_SUFFIX)) {
+                        // azu27 第十輪（Codex 抽查 A5）：之前啟動留下、還沒處理完的讀不懂的紀錄——下次啟動也算
+                        badFiles.add(f)
                     } else if (f.name.endsWith(SUFFIX)) {
                         val text = try {
                             f.readText(Charsets.UTF_8)
@@ -233,10 +248,14 @@ object AzuDirectJournal {
                                 entries[e.op] = e
                             } else {
                                 unreadable++
-                                try {
-                                    f.renameTo(File(dir, f.name + BAD_SUFFIX))
+                                val aside = File(dir, f.name + BAD_SUFFIX)
+                                val renamed = try {
+                                    f.renameTo(aside)
                                 } catch (ex: Exception) {
+                                    false
                                 }
+                                // azu27 第十輪（Codex 抽查 A5）：記下來，還沒處理完之前各處清理都暫停。改不了名的也算（還叫原本的名字）
+                                badFiles.add(if (renamed) aside else f)
                             }
                         }
                     }
@@ -249,6 +268,24 @@ object AzuDirectJournal {
 
     /** 紀錄有沒有整份讀進來（false = 列不出資料夾、或有紀錄檔讀不出來：不知道還有哪些紀錄） */
     fun listed(): Boolean = !unlisted
+
+    /** 還有讀不懂、沒處理完的紀錄嗎（azu27 第十輪，Codex 抽查 A5）。有的話 [uses] 一律回答「還要用」 */
+    fun pendingBad(): Boolean = synchronized(entries) { badFiles.isNotEmpty() }
+
+    /**
+     * 讀不懂的紀錄可以收掉了（它可能指著的檔都另存出去、或確定沒有了，[AzuBadRecords.sweep] 確認過才叫）：刪掉那些紀錄檔。
+     * 刪不掉的留著繼續算；回傳是不是都收掉了
+     */
+    fun clearBad(): Boolean = synchronized(entries) {
+        badFiles.removeAll { f ->
+            try {
+                f.delete() || !f.exists()
+            } catch (ex: Exception) {
+                false
+            }
+        }
+        badFiles.isEmpty()
+    }
 
     /** 這次讀紀錄時發現讀不懂（已經改名留著）的筆數；拿走就歸零——開 App 時拿來告訴使用者一次 */
     fun takeUnreadable(): Int = synchronized(entries) { unreadable.also { unreadable = 0 } }
@@ -263,6 +300,7 @@ object AzuDirectJournal {
             entries.clear()
             unlisted = false
             unreadable = 0
+            badFiles.clear()
         }
         if (dir != null) init(dir)
     }
@@ -349,10 +387,21 @@ object AzuDirectJournal {
 
     /**
      * 這個檔（救援資料夾或暫存區裡的）還有紀錄要用（不能當成沒人要的清掉、匯出）。
-     * 紀錄沒有整份讀進來（[listed] 是 false）的時候不知道誰還要用：一律回傳 true，這次開 App 期間都不動
+     * 紀錄沒有整份讀進來（[listed] 是 false）的時候不知道誰還要用：一律回傳 true，這次開 App 期間都不動。
+     * azu27 第十輪（Codex 抽查 A5）：還有讀不懂、沒處理完的紀錄（[pendingBad]）也一樣——它指著哪些檔沒有人知道，
+     * 下次啟動它還在就還是 true，到 [clearBad] 為止
      */
     fun uses(file: File): Boolean = synchronized(entries) {
         if (unlisted) return@synchronized true
+        if (badFiles.isNotEmpty()) return@synchronized true
+        named(file)
+    }
+
+    /**
+     * 讀得懂的紀錄裡有沒有哪一筆指著這個檔（只看讀進來的那些，不管 [listed]、[pendingBad]）。
+     * 要分出「有紀錄會照著處理它」的地方用這個（azu27 第十輪，Codex 抽查 A5）
+     */
+    fun named(file: File): Boolean = synchronized(entries) {
         // 用 File 正規化再比（同一個路徑的寫法不同也認得出來）。只差修改時間的紀錄已經不用這些檔了
         val p = file.path
         entries.values.any {

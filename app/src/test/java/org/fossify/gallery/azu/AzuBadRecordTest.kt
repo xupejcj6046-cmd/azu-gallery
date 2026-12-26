@@ -1,0 +1,886 @@
+package org.fossify.gallery.azu
+
+import org.fossify.commons.helpers.AzuTakenKeep
+import org.junit.After
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+import java.io.FileOutputStream
+import java.io.OutputStream
+
+/**
+ * azu27 第十輪（Codex 抽查 A5）：直接寫的處理中紀錄讀不懂（改名成 .bad）之後，那次編輯唯一的一份不能被開 App 的清理刪掉。
+ *
+ * 照情境跑：真的 AzuSafeWrite.direct 寫到一半丟 [Killed]（行程被砍掉）、把紀錄檔改成讀不懂的內容、真的 AzuDirectJournal 從資料夾重新讀、
+ * 真的 AzuDirectRecover.recover、真的三處清理（AzuSafeWrite.cleanupDirectStage、AzuTempFiles.cleanupCache、AzuSafeWrite.cleanupLeftovers）、
+ * 真的 AzuBadRecords.sweep；只有另存出去那一步換成假的（抄到一個資料夾）。
+ * 一項測試只看一件事（故意改壞時才看得出是哪一個判斷沒有測試顧著）。
+ */
+class AzuBadRecordTest {
+    @get:Rule
+    val tmp = TemporaryFolder()
+
+    private val t0 = 1684030830000L
+    private val minute = 60_000L
+    private val hour = 60 * minute
+    private val day = 24 * hour
+
+    private lateinit var appFiles: File
+    private lateinit var journalDir: File
+
+    /** 行程被砍掉（不是一般的錯誤：AzuSafeWrite 不會接住它、不會放回） */
+    private class Killed : Error()
+
+    private val original = ByteArray(64) { (it * 3).toByte() }
+    private val edited = ByteArray(80) { (it * 7 + 1).toByte() }
+    private val other = ByteArray(30) { 42 }
+
+    @Before
+    fun setUp() {
+        AzuSafeWrite.resetDirectForTest()
+        AzuTakenKeep.clearForTest()
+        appFiles = tmp.newFolder("files")
+        AzuSafeWrite.init(appFiles)
+        journalDir = tmp.newFolder("direct_pending")
+        AzuDirectJournal.resetForTest(journalDir)
+    }
+
+    @After
+    fun tearDown() {
+        AzuDirectJournal.resetForTest(null)
+        AzuSafeWrite.resetDirectForTest()
+        AzuTakenKeep.clearForTest()
+    }
+
+    private fun cache() = File(tmp.root, "cache")
+
+    private fun stage() = File(cache(), AzuSafeWrite.DIRECT_STAGE_DIR)
+
+    private fun encodeDir() = File(cache(), AzuTempFiles.ENCODE_DIR)
+
+    private fun rescue() = File(appFiles, AzuSafeWrite.RESCUE_DIR)
+
+    /** 記「照片資料夾裡有哪個暫存檔」的那些小紀錄放的地方（AzuSafeWrite.init 設的） */
+    private fun tmpRecords() = File(appFiles, "azu_safe_write")
+
+    private val exported by lazy { File(tmp.root, "Pictures/阿梓相簿救回") }
+
+    private fun photo(name: String = "IMG_K.jpg", bytes: ByteArray = original): File = File(tmp.root, name).apply {
+        writeBytes(bytes)
+        setLastModified(t0)
+    }
+
+    /** 寫進 [limit] 個位元組之後行程就被砍掉 */
+    private fun killedAfter(f: File, limit: Long): OutputStream = object : OutputStream() {
+        val o = FileOutputStream(f)
+        var n = 0L
+
+        override fun write(b: Int) = write(byteArrayOf(b.toByte()), 0, 1)
+
+        override fun write(b: ByteArray, off: Int, len: Int) {
+            val room = (limit - n).coerceAtLeast(0L).coerceAtMost(len.toLong()).toInt()
+            o.write(b, off, room)
+            n += room
+            if (room < len) {
+                o.flush()
+                throw Killed()
+            }
+        }
+
+        override fun close() = o.close()
+    }
+
+    private fun target(f: File, open: () -> OutputStream? = { FileOutputStream(f) }) = AzuSafeWrite.DirectTarget(
+        file = f, uri = null, name = f.name,
+        presence = { if (f.exists()) AzuSafeWrite.Presence.HAS else AzuSafeWrite.Presence.NONE },
+        open = open, read = { if (f.isFile) f.inputStream() else null },
+        timeOf = { f.lastModified() }, setTime = { AzuSafeWrite.setTimeChecked(f, it) }, discard = { f.delete() },
+    )
+
+    private fun writeAndDie(f: File, staged: File? = null) {
+        val t = target(f, open = { killedAfter(f, 20) })
+        try {
+            if (staged != null) {
+                AzuSafeWrite.direct(t, stage(), rescue(), staged = staged)
+            } else {
+                AzuSafeWrite.direct(t, stage(), rescue(), verify = { true }) { it.write(edited); true }
+            }
+        } catch (e: Killed) {
+            return
+        }
+        throw AssertionError("應該在寫的中途被砍掉")
+    }
+
+    /** 這個行程留下的那一筆處理中紀錄檔 */
+    private fun recordFile(): File = journalDir.listFiles()!!.single { it.name.endsWith(".rec") }
+
+    /** 那筆紀錄之後變成讀不懂的內容（讀得出來、解不開） */
+    private fun goesBad(rec: File = recordFile()): File = rec.apply { writeText("這不是紀錄") }
+
+    /** 之前啟動已經改名留下的 .bad */
+    private fun badLeftEarlier(name: String = "更早的那一筆.rec.bad"): File = File(journalDir, name).apply { writeText("這不是紀錄") }
+
+    private val requests = ArrayList<AzuRescueCopy.Request>()
+
+    /** 假的匯出：抄到「看得到的資料夾」，撞名就在前面加編號；空的檔存不出去（跟正式的 AzuRescueCopy.run 一樣） */
+    private fun exportTo(request: AzuRescueCopy.Request): AzuRescueCopy.Result? {
+        requests.add(request)
+        if (!request.file.isFile || request.file.length() <= 0L) return null
+        exported.mkdirs()
+        var dst = File(exported, request.name)
+        var i = 1
+        while (dst.exists()) dst = File(exported, "${i++}-${request.name}")
+        request.file.copyTo(dst)
+        if (request.time > 0L) dst.setLastModified(request.time)
+        return AzuRescueCopy.Result("Pictures/阿梓相簿救回", dst.name)
+    }
+
+    private fun exportedFiles(): List<File> = (exported.listFiles() ?: emptyArray()).sortedBy { it.name }
+
+    /** 重開 App：紀錄從資料夾重新讀進來（讀不懂的在這時候改名成 .bad），用新的行程代號救回 */
+    private fun relaunch(
+        now: Long = System.currentTimeMillis(),
+        journal: File = journalDir,
+        exportWorks: (AzuRescueCopy.Request) -> Boolean = { true },
+    ): AzuDirectRecover.Done {
+        AzuDirectJournal.resetForTest(journal)
+        val io = AzuDirectRecover.Io(
+            read = { e -> File(e.target).takeIf { it.isFile }?.inputStream() },
+            open = { null },
+            discard = { e -> File(e.target).delete() },
+            timeOf = { e -> File(e.target).lastModified() },
+            setTime = { e, t -> AzuSafeWrite.setTimeChecked(File(e.target), t) },
+            export = { request -> if (exportWorks(request)) exportTo(request) else null },
+        )
+        return AzuDirectRecover.recover(AzuDirectJournal.all(), "next-launch", rescue(), io, now)
+    }
+
+    /** 開 App、救回做完之後的那一步（跟 AzuTempFiles 傳的東西一樣） */
+    private fun sweep(
+        now: Long,
+        dirs: List<File> = listOf(stage(), encodeDir()),
+        rescueDir: File = rescue(),
+        tmps: List<Pair<File, File>>? = AzuSafeWrite.leftoverTmps(),
+        exportWorks: (AzuRescueCopy.Request) -> Boolean = { true },
+    ) = AzuBadRecords.sweep(dirs, rescueDir, tmps, export = { request -> if (exportWorks(request)) exportTo(request) else null }, now = now)
+
+    /** 這個資料夾列不出檔案 */
+    private fun unlistable(dir: File): File = object : File(dir.path) {
+        override fun listFiles(): Array<File>? = null
+    }
+
+    /** 這個紀錄資料夾列得出來，但裡面的檔每一個都經過 [each]（拿來模擬改不了名、刪不掉） */
+    private fun listing(dir: File, each: (File) -> File): File = object : File(dir.path) {
+        override fun listFiles(): Array<File>? = super.listFiles()?.map(each)?.toTypedArray()
+    }
+
+    /** 編輯器的編碼暫存裡放一份（那次要寫的內容） */
+    private fun encoded(bytes: ByteArray = edited): File {
+        encodeDir().mkdirs()
+        return File.createTempFile("enc", ".img", encodeDir()).apply { writeBytes(bytes) }
+    }
+
+    /** 照片資料夾裡留一個暫存檔，連記著它的那筆小紀錄（都是 [age] 之前的）。回傳（暫存檔, 紀錄） */
+    private fun photoFolderTmp(
+        name: String = ".IMG_K.jpg.1.azusave.tmp",
+        bytes: ByteArray = edited,
+        age: Long = 2 * day,
+        entryName: String = "t1.txt",
+    ): Pair<File, File> {
+        val at = System.currentTimeMillis() - age
+        val left = File(tmp.root, name).apply {
+            writeBytes(bytes)
+            setLastModified(at)
+        }
+        val entry = File(tmpRecords(), entryName).apply {
+            parentFile!!.mkdirs()
+            writeText(left.absolutePath)
+            setLastModified(at)
+        }
+        return left to entry
+    }
+
+    private val root = listOf(File("src/main"), File("app/src/main")).first { it.isDirectory }
+
+    private fun code(rel: String) = File(root, "kotlin/org/fossify/gallery/$rel").readText().replace("\r\n", "\n")
+
+    // ================================================================ 讀不懂的紀錄算不算「還沒處理完」
+
+    @Test
+    fun unreadableRecord_isPending_fromTheLaunchThatFoundIt() {
+        val f = photo()
+        writeAndDie(f)
+        goesBad()
+        AzuDirectJournal.resetForTest(journalDir)
+        assertTrue("這次開 App 才發現讀不懂的：算還沒處理完", AzuDirectJournal.pendingBad())
+    }
+
+    @Test
+    fun unreadableRecord_leftByAnEarlierLaunch_isStillPending() {
+        // Codex：「下次啟動也算」。上次啟動已經改名成 .bad、這次沒有新的讀不懂的紀錄
+        badLeftEarlier()
+        AzuDirectJournal.resetForTest(journalDir)
+        assertEquals("不會再跟使用者說一次", 0, AzuDirectJournal.takeUnreadable())
+        assertTrue("留著的 .bad 還在：還是算沒處理完", AzuDirectJournal.pendingBad())
+    }
+
+    @Test
+    fun unreadableRecord_thatCannotBeRenamed_isPendingToo() {
+        val f = photo()
+        writeAndDie(f)
+        val rec = goesBad()
+        // 改不了名（儲存裝置出錯、唯讀…）：還叫原本的名字
+        AzuDirectJournal.resetForTest(listing(journalDir) { object : File(it.path) { override fun renameTo(dest: File) = false } })
+        assertTrue(rec.isFile)
+        assertFalse(File(journalDir, rec.name + AzuDirectJournal.BAD_SUFFIX).exists())
+        assertTrue("改不了名的也算還沒處理完", AzuDirectJournal.pendingBad())
+    }
+
+    @Test
+    fun withOnlyReadableRecords_nothingIsPending() {
+        val f = photo()
+        writeAndDie(f)
+        AzuDirectJournal.resetForTest(journalDir)
+        assertEquals(1, AzuDirectJournal.all().size)
+        assertFalse(AzuDirectJournal.pendingBad())
+    }
+
+    @Test
+    fun whilePending_anyFileCountsAsStillInUse() {
+        // Codex 說的原樣：紀錄改名成 .bad，卻沒有設 unlisted，uses() 保護不到
+        badLeftEarlier()
+        AzuDirectJournal.resetForTest(journalDir)
+        assertTrue("資料夾列得出來", AzuDirectJournal.listed())
+        assertTrue("那筆紀錄指著哪些檔沒有人知道：一律當成還要用", AzuDirectJournal.uses(File(stage(), "direct-隨便.jpg")))
+    }
+
+    @Test
+    fun named_onlyAnswersForRecordsThatCouldBeRead_evenWhilePending() {
+        val f = photo()
+        writeAndDie(f)
+        val staged = stage().listFiles()!!.single()
+        badLeftEarlier()
+        AzuDirectJournal.resetForTest(journalDir)
+        assertTrue(AzuDirectJournal.pendingBad())
+        assertTrue("讀得懂的那筆指著的", AzuDirectJournal.named(staged))
+        assertFalse("沒有讀得懂的紀錄指著的", AzuDirectJournal.named(File(stage(), "direct-沒人指著.jpg")))
+    }
+
+    // ================================================================ 收掉讀不懂的紀錄（clearBad）
+
+    @Test
+    fun clearBad_removesTheFiles_soTheNextLaunchIsNotPausedAgain() {
+        val bad = badLeftEarlier()
+        AzuDirectJournal.resetForTest(journalDir)
+        assertTrue(AzuDirectJournal.clearBad())
+        assertFalse("紀錄檔真的刪掉了", bad.exists())
+        AzuDirectJournal.resetForTest(journalDir)
+        assertFalse("下次啟動不會再暫停", AzuDirectJournal.pendingBad())
+    }
+
+    @Test
+    fun clearBad_endsThePause_inThisLaunch() {
+        badLeftEarlier()
+        AzuDirectJournal.resetForTest(journalDir)
+        AzuDirectJournal.clearBad()
+        assertFalse(AzuDirectJournal.pendingBad())
+        assertFalse("收掉之後照常判斷", AzuDirectJournal.uses(File(stage(), "direct-隨便.jpg")))
+    }
+
+    @Test
+    fun clearBad_aRecordThatCannotBeRemoved_staysPending() {
+        badLeftEarlier()
+        AzuDirectJournal.resetForTest(listing(journalDir) { object : File(it.path) { override fun delete() = false } })
+        assertFalse("刪不掉：不能說收掉了", AzuDirectJournal.clearBad())
+        assertTrue(AzuDirectJournal.pendingBad())
+    }
+
+    @Test
+    fun clearBad_aRecordThatIsAlreadyGone_countsAsCleared() {
+        val bad = badLeftEarlier()
+        AzuDirectJournal.resetForTest(journalDir)
+        assertTrue(bad.delete())
+        assertTrue("已經不在的不用再刪", AzuDirectJournal.clearBad())
+        assertFalse(AzuDirectJournal.pendingBad())
+    }
+
+    @Test
+    fun clearBad_alsoRemovesTheOneThatCouldNotBeRenamed() {
+        val f = photo()
+        writeAndDie(f)
+        val rec = goesBad()
+        var stubborn = true
+        AzuDirectJournal.resetForTest(listing(journalDir) { object : File(it.path) { override fun renameTo(dest: File) = if (stubborn) false else super.renameTo(dest) } })
+        stubborn = false
+        assertTrue(AzuDirectJournal.clearBad())
+        assertFalse("還叫原本名字的那一筆也收掉（不然下次啟動又讀到它）", rec.exists())
+    }
+
+    // ================================================================ 三處清理：還沒處理完的時候都不刪
+
+    @Test
+    fun editorSave_killedHalfway_recordUnreadable_theEncodedEditSurvivesTheStartupCleanup_evenDaysLater() {
+        // Codex A5 的情境：救回紀錄檔讀得出來、解不開，編輯檔還留在 azu_encode
+        val f = photo()
+        val enc = encoded()
+        writeAndDie(f, staged = enc)
+        goesBad()
+        val later = System.currentTimeMillis() + 2 * day
+        relaunch(now = later, exportWorks = { false })
+        AzuTempFiles.cleanupCache(cache(), later)
+        assertTrue("那次編輯唯一的一份不能清（原本：放超過一天就刪）", enc.isFile)
+        assertArrayEquals(edited, enc.readBytes())
+    }
+
+    @Test
+    fun directWrite_killedHalfway_recordUnreadable_theStagedEditSurvivesTheStartupCleanup() {
+        val f = photo()
+        writeAndDie(f)
+        val staged = stage().listFiles()!!.single()
+        goesBad()
+        val later = System.currentTimeMillis() + 3 * hour
+        relaunch(now = later, exportWorks = { false })
+        AzuSafeWrite.cleanupDirectStage(stage(), later)
+        assertTrue("暫存區那一份不能清（原本：放超過 1 小時就刪）", staged.isFile)
+        assertArrayEquals(edited, staged.readBytes())
+    }
+
+    @Test
+    fun photoFolderTmp_survivesTheFirstLaunch_whileTheUnreadableRecordIsPending() {
+        // Codex 沒提到、最快的一處：照片資料夾裡的暫存檔，原本第一次開 App 就刪
+        val (left, _) = photoFolderTmp()
+        badLeftEarlier()
+        AzuDirectJournal.resetForTest(journalDir)
+        AzuSafeWrite.cleanupLeftovers()
+        assertTrue("可能就是那筆紀錄指著的那一份：不能刪", left.isFile)
+        assertArrayEquals(edited, left.readBytes())
+    }
+
+    @Test
+    fun photoFolderTmp_itsRecordIsKeptToo_whileTheUnreadableRecordIsPending() {
+        val (_, entry) = photoFolderTmp()
+        badLeftEarlier()
+        AzuDirectJournal.resetForTest(journalDir)
+        AzuSafeWrite.cleanupLeftovers()
+        assertTrue("除了這筆沒有人記得照片資料夾裡有那個暫存檔（原本照樣刪掉這筆）", entry.isFile)
+    }
+
+    @Test
+    fun theNextLaunch_isStillPaused_whenNothingWasHandledYet() {
+        // Codex：「包含下次啟動」。第一次啟動存不出去；第二次啟動（沒有新的壞紀錄）清理照樣不能刪
+        val f = photo()
+        val enc = encoded()
+        writeAndDie(f, staged = enc)
+        goesBad()
+        val later = System.currentTimeMillis() + 2 * day
+        relaunch(now = later, exportWorks = { false })
+        sweep(later, exportWorks = { false })
+        AzuTempFiles.cleanupCache(cache(), later)
+        // 再下一次啟動
+        relaunch(now = later + day, exportWorks = { false })
+        AzuTempFiles.cleanupCache(cache(), later + day)
+        assertTrue(enc.isFile)
+    }
+
+    @Test
+    fun withoutAnUnreadableRecord_theCleanupWorksAsBefore() {
+        // 對照組：沒有讀不懂的紀錄時，沒有紀錄指著的照常清（上面那幾項不是靠「什麼都不清」過的）
+        val enc = encoded(other)
+        stage().mkdirs()
+        val staged = File(stage(), "direct-舊的.jpg").apply { writeBytes(other) }
+        val (left, entry) = photoFolderTmp()
+        AzuDirectJournal.resetForTest(journalDir)
+        val later = System.currentTimeMillis() + 2 * day
+        AzuSafeWrite.cleanupDirectStage(stage(), later)
+        AzuTempFiles.cleanupCache(cache(), later)
+        AzuSafeWrite.cleanupLeftovers()
+        assertEquals("四個都清掉", emptyList<String>(), listOf(enc, staged, left, entry).filter { it.exists() }.map { it.name })
+    }
+
+    // ================================================================ 照片資料夾暫存檔的那筆小紀錄：什麼時候留
+
+    @Test
+    fun tmpRecord_pointingAtSomethingThatIsNotOurTmp_isDroppedAsBefore() {
+        val f = photo()
+        val entry = File(tmpRecords(), "t9.txt").apply {
+            parentFile!!.mkdirs()
+            writeText(f.absolutePath)
+            setLastModified(System.currentTimeMillis() - 2 * day)
+        }
+        badLeftEarlier()
+        AzuDirectJournal.resetForTest(journalDir)
+        AzuSafeWrite.cleanupLeftovers()
+        assertFalse("指著的不是暫存檔：這筆照舊收掉", entry.exists())
+        assertArrayEquals("照片當然不能動", original, f.readBytes())
+    }
+
+    @Test
+    fun tmpRecord_whoseTmpIsGone_isDroppedAsBefore() {
+        val (left, entry) = photoFolderTmp()
+        assertTrue(left.delete())
+        badLeftEarlier()
+        AzuDirectJournal.resetForTest(journalDir)
+        AzuSafeWrite.cleanupLeftovers()
+        assertFalse("暫存檔已經不在：沒有東西要記", entry.exists())
+    }
+
+    @Test
+    fun tmpRecord_ofATmpThatIsWaitingToBeCopied_isDroppedAsBefore() {
+        // 等著抄進原檔的暫存檔有自己的紀錄（這個行程自己留的那種不會在開 App 時處理，所以紀錄和暫存檔都還在）
+        val f = photo()
+        val (left, entry) = photoFolderTmp()
+        val copy = File(appFiles, "azu_safe_write_copy/" + Integer.toHexString(left.absolutePath.hashCode()) + ".txt").apply {
+            parentFile!!.mkdirs()
+            writeText(AzuSafeWrite.CopyRecord(left, f, AzuSafeWrite.processToken, left.length(), "0".repeat(64), t0).encode())
+        }
+        AzuDirectJournal.resetForTest(journalDir)
+        AzuSafeWrite.cleanupLeftovers()
+        assertTrue("抄的那筆紀錄還在、暫存檔還在", copy.isFile && left.isFile)
+        assertFalse("有別的紀錄記得它：這筆照舊收掉", entry.exists())
+    }
+
+    @Test
+    fun tmpRecord_ofATmpThatAReadableRecordPointsAt_isDroppedAsBefore() {
+        // 讀得懂的直接寫紀錄指著的暫存檔：救回時會照紀錄處理，這筆小紀錄照舊收掉
+        val f = photo()
+        val (left, entry) = photoFolderTmp()
+        writeAndDie(f, staged = left)
+        left.setLastModified(System.currentTimeMillis() - 2 * day)
+        AzuDirectJournal.resetForTest(journalDir)
+        assertTrue(AzuDirectJournal.named(left))
+        AzuSafeWrite.cleanupLeftovers()
+        assertTrue(left.isFile)
+        assertFalse(entry.exists())
+    }
+
+    // ================================================================ leftoverTmps：哪些暫存檔交給收拾的那一步
+
+    @Test
+    fun leftoverTmps_listsTheTmpWithItsRecord() {
+        val (left, entry) = photoFolderTmp()
+        assertEquals(listOf(left.absolutePath to entry.absolutePath), AzuSafeWrite.leftoverTmps()!!.map { it.first.absolutePath to it.second.absolutePath })
+    }
+
+    @Test
+    fun leftoverTmps_neverReturnsAFileThatIsNotOurTmp() {
+        // 最要緊的一條：回傳的檔之後會被「另存出去再刪掉」——紀錄裡寫的如果是照片本身，絕對不能回傳
+        val f = photo()
+        File(tmpRecords(), "t9.txt").apply {
+            parentFile!!.mkdirs()
+            writeText(f.absolutePath)
+        }
+        assertEquals(emptyList<String>(), AzuSafeWrite.leftoverTmps()!!.map { it.first.name })
+    }
+
+    @Test
+    fun leftoverTmps_leavesOutTmpsThatAreGone() {
+        val (left, _) = photoFolderTmp()
+        assertTrue(left.delete())
+        assertEquals(emptyList<String>(), AzuSafeWrite.leftoverTmps()!!.map { it.first.name })
+    }
+
+    @Test
+    fun leftoverTmps_leavesOutTheOnesWaitingToBeCopied() {
+        val f = photo()
+        val (left, _) = photoFolderTmp()
+        File(appFiles, "azu_safe_write_copy/" + Integer.toHexString(left.absolutePath.hashCode()) + ".txt").apply {
+            parentFile!!.mkdirs()
+            writeText(AzuSafeWrite.CopyRecord(left, f, "previous-run", left.length(), "0".repeat(64), t0).encode())
+        }
+        assertEquals("有自己的紀錄、自己的救回", emptyList<String>(), AzuSafeWrite.leftoverTmps()!!.map { it.first.name })
+    }
+
+    @Test
+    fun leftoverTmps_recordFolderThatCannotBeListed_isNull_notEmpty() {
+        // 紀錄資料夾的位置上是一個檔（listFiles 回傳 null）：不知道有哪些，不能回答「沒有」
+        File(appFiles, "azu_safe_write").writeText("不是資料夾")
+        assertNull(AzuSafeWrite.leftoverTmps())
+    }
+
+    @Test
+    fun leftoverTmps_noRecordFolderYet_isEmpty() {
+        assertFalse(tmpRecords().exists())
+        assertEquals(0, AzuSafeWrite.leftoverTmps()!!.size)
+    }
+
+    // ================================================================ 救援資料夾：寫入前的版本照樣另存出去
+
+    @Test
+    fun unreadableRecord_theVersionFromBeforeWriting_isStillSavedOut() {
+        val f = photo()
+        writeAndDie(f)
+        goesBad()
+        val done = relaunch(now = System.currentTimeMillis() + 2 * day)
+        assertTrue(AzuDirectJournal.pendingBad())
+        assertEquals("各處清理暫停，但寫入前的版本正是這時候該另存出去的", 1, done.exported)
+        assertArrayEquals(original, exportedFiles().single().readBytes())
+    }
+
+    // ================================================================ 收拾（sweep）：一個一個另存，存好才刪
+
+    /** 編輯器存檔寫到一半被砍掉、紀錄壞了，隔了兩天重開 App（寫入前的版本這時候另存出去了）。回傳（編碼暫存那一份, 現在的時間） */
+    private fun editKilledHalfway_recordBad_relaunchedDaysLater(): Pair<File, Long> {
+        val f = photo()
+        val enc = encoded()
+        writeAndDie(f, staged = enc)
+        goesBad()
+        val later = System.currentTimeMillis() + 2 * day
+        relaunch(now = later)
+        requests.clear()
+        return enc to later
+    }
+
+    @Test
+    fun sweep_savesTheEditOut_withItsContentIntact() {
+        val (_, later) = editKilledHalfway_recordBad_relaunchedDaysLater()
+        val before = exportedFiles().map { it.name }
+        sweep(later)
+        val saved = exportedFiles().single { it.name !in before }
+        assertArrayEquals("那次編輯的結果交到使用者手上", edited, saved.readBytes())
+    }
+
+    @Test
+    fun sweep_reportsHowManyWereSavedOut() {
+        val (_, later) = editKilledHalfway_recordBad_relaunchedDaysLater()
+        assertEquals(1, sweep(later).exported)
+    }
+
+    @Test
+    fun sweep_reportsWhereTheyWent() {
+        val (_, later) = editKilledHalfway_recordBad_relaunchedDaysLater()
+        assertEquals("Pictures/阿梓相簿救回", sweep(later).to)
+    }
+
+    @Test
+    fun sweep_namesTheCopyAfterItsTime_andKeepsItsTime() {
+        val (enc, later) = editKilledHalfway_recordBad_relaunchedDaysLater()
+        val at = enc.lastModified()
+        sweep(later)
+        val request = requests.single()
+        assertEquals(AzuRescueCopy.orphanName(enc.name, at) to at, request.name to request.time)
+    }
+
+    @Test
+    fun sweep_removesTheAppCopy_onlyAfterItWasSavedOut() {
+        val (enc, later) = editKilledHalfway_recordBad_relaunchedDaysLater()
+        sweep(later)
+        assertFalse("另存好了：App 裡那一份收掉", enc.exists())
+    }
+
+    @Test
+    fun sweep_whatCannotBeSavedOut_staysInTheApp() {
+        val (enc, later) = editKilledHalfway_recordBad_relaunchedDaysLater()
+        sweep(later, exportWorks = { false })
+        assertArrayEquals("存不出去：App 裡那一份原封不動", edited, enc.readBytes())
+    }
+
+    @Test
+    fun sweep_whatCannotBeSavedOut_keepsTheRecordPending() {
+        val (_, later) = editKilledHalfway_recordBad_relaunchedDaysLater()
+        val r = sweep(later, exportWorks = { false })
+        assertEquals("還有 1 個沒處理、紀錄沒收", 1 to false, r.left to r.cleared)
+        assertTrue(AzuDirectJournal.pendingBad())
+    }
+
+    @Test
+    fun sweep_exportThatThrows_countsAsNotSaved_andTheRestIsStillHandled() {
+        val (enc, later) = editKilledHalfway_recordBad_relaunchedDaysLater()
+        val second = encoded(other)
+        val r = AzuBadRecords.sweep(
+            listOf(stage(), encodeDir()), rescue(), AzuSafeWrite.leftoverTmps(),
+            export = { request -> if (request.file.name == enc.name) throw IllegalStateException("儲存裝置出錯") else exportTo(request) },
+            now = later,
+        )
+        assertEquals("丟例外的那一個留著，另一個照樣另存", listOf(true, false, 1, 1), listOf(enc.isFile, second.exists(), r.exported, r.left))
+    }
+
+    @Test
+    fun sweep_whenEverythingIsHandled_closesTheUnreadableRecord() {
+        val (_, later) = editKilledHalfway_recordBad_relaunchedDaysLater()
+        val r = sweep(later)
+        assertTrue("全部處理完：收掉", r.cleared)
+        assertFalse(AzuDirectJournal.pendingBad())
+        assertTrue("紀錄檔也刪了", journalDir.listFiles()!!.none { it.name.endsWith(AzuDirectJournal.BAD_SUFFIX) })
+    }
+
+    @Test
+    fun sweep_afterClosing_theCleanupGoesBackToNormal() {
+        val (_, later) = editKilledHalfway_recordBad_relaunchedDaysLater()
+        sweep(later)
+        val leftover = encoded(other)
+        AzuTempFiles.cleanupCache(cache(), later + 2 * day)
+        assertFalse("收掉之後，沒有紀錄指著的舊暫存檔照常清", leftover.exists())
+    }
+
+    @Test
+    fun sweep_aFileThatIsTooNew_isNotTouched() {
+        // 剛建的：可能是現在正在存的那一張（寫好了、紀錄還沒寫進去的那一下）
+        val enc = encoded()
+        badLeftEarlier()
+        AzuDirectJournal.resetForTest(journalDir)
+        sweep(System.currentTimeMillis() + AzuDirectRecover.ORPHAN_AGE_MS - minute)
+        assertTrue(enc.isFile)
+        assertTrue("也沒有另存", requests.isEmpty())
+    }
+
+    @Test
+    fun sweep_aFileThatIsTooNew_keepsTheRecordPending() {
+        encoded()
+        badLeftEarlier()
+        AzuDirectJournal.resetForTest(journalDir)
+        val r = sweep(System.currentTimeMillis() + AzuDirectRecover.ORPHAN_AGE_MS - minute)
+        assertEquals(1 to false, r.left to r.cleared)
+        assertTrue("它可能就是那筆紀錄指著的：還不能收", AzuDirectJournal.pendingBad())
+    }
+
+    @Test
+    fun sweep_aFileThatAReadableRecordStillPointsAt_isLeftToTheRecovery() {
+        // 另一張照片的紀錄讀得懂：它指著的那一份由救回照紀錄處理，這裡不碰、也不擋收尾
+        val f = photo()
+        val enc = encoded()
+        writeAndDie(f, staged = enc)
+        badLeftEarlier()
+        val later = System.currentTimeMillis() + 2 * day
+        relaunch(now = later, exportWorks = { false })
+        requests.clear()
+        val r = sweep(later, rescueDir = File(tmp.root, "沒有救援資料夾"))
+        assertTrue(enc.isFile)
+        assertEquals("沒有另存、不算沒處理完", listOf(0, 0, 0), listOf(requests.size, r.exported, r.left))
+    }
+
+    @Test
+    fun sweep_anEmptyLeftover_isJustRemoved_andDoesNotBlock() {
+        val empty = encoded(ByteArray(0))
+        badLeftEarlier()
+        AzuDirectJournal.resetForTest(journalDir)
+        val r = sweep(System.currentTimeMillis() + 2 * day)
+        assertFalse("空的：沒有東西可以救", empty.exists())
+        assertEquals("沒有拿去另存、不擋", listOf(0, 0, true), listOf(requests.size, r.left, r.cleared))
+    }
+
+    @Test
+    fun sweep_anEmptyLeftoverThatCannotBeRemoved_keepsTheRecordPending() {
+        val (left, entry) = photoFolderTmp(bytes = ByteArray(0))
+        val stuck = object : File(left.path) {
+            override fun delete() = false
+        }
+        badLeftEarlier()
+        AzuDirectJournal.resetForTest(journalDir)
+        val r = sweep(System.currentTimeMillis() + 2 * day, tmps = listOf(stuck to entry))
+        assertEquals(1 to false, r.left to r.cleared)
+        assertTrue("暫存檔還在，記著它的那筆也要留著", entry.isFile)
+    }
+
+    @Test
+    fun sweep_anEmptyPhotoFolderTmp_goesTogetherWithItsRecord() {
+        val (left, entry) = photoFolderTmp(bytes = ByteArray(0))
+        badLeftEarlier()
+        AzuDirectJournal.resetForTest(journalDir)
+        sweep(System.currentTimeMillis() + 2 * day)
+        assertEquals(emptyList<String>(), listOf(left, entry).filter { it.exists() }.map { it.name })
+    }
+
+    @Test
+    fun sweep_aPhotoFolderTmp_isSavedOut_withItsContentIntact() {
+        val (left, _) = photoFolderTmp()
+        badLeftEarlier()
+        AzuDirectJournal.resetForTest(journalDir)
+        sweep(System.currentTimeMillis() + 2 * day)
+        assertArrayEquals(edited, exportedFiles().single().readBytes())
+        assertFalse(left.exists())
+    }
+
+    @Test
+    fun sweep_aPhotoFolderTmp_itsRecordGoesWithIt() {
+        val (_, entry) = photoFolderTmp()
+        badLeftEarlier()
+        AzuDirectJournal.resetForTest(journalDir)
+        sweep(System.currentTimeMillis() + 2 * day)
+        assertFalse("暫存檔另存好、刪掉了：記著它的那筆也收掉", entry.exists())
+    }
+
+    @Test
+    fun sweep_aPhotoFolderTmpThatCannotBeSavedOut_keepsItsRecord() {
+        val (left, entry) = photoFolderTmp()
+        badLeftEarlier()
+        AzuDirectJournal.resetForTest(journalDir)
+        sweep(System.currentTimeMillis() + 2 * day, exportWorks = { false })
+        assertTrue(left.isFile && entry.isFile)
+    }
+
+    @Test
+    fun sweep_aSubfolderInTheStageFolder_isLeftAlone() {
+        val sub = File(stage(), "不是檔").apply { mkdirs() }
+        sub.setLastModified(System.currentTimeMillis() - 2 * day)
+        badLeftEarlier()
+        AzuDirectJournal.resetForTest(journalDir)
+        val r = sweep(System.currentTimeMillis() + 2 * day)
+        assertTrue(sub.isDirectory)
+        assertEquals("不拿去另存、不擋", listOf(0, 0), listOf(requests.size, r.left))
+    }
+
+    @Test
+    fun sweep_aStageFolderThatCannotBeListed_keepsTheRecordPending() {
+        stage().mkdirs()
+        badLeftEarlier()
+        AzuDirectJournal.resetForTest(journalDir)
+        val r = sweep(System.currentTimeMillis() + 2 * day, dirs = listOf(unlistable(stage()), encodeDir()))
+        assertEquals("不知道裡面有什麼：還不能收", 1 to false, r.left to r.cleared)
+    }
+
+    @Test
+    fun sweep_aStageFolderThatDoesNotExist_doesNotBlock() {
+        assertFalse(stage().exists() || encodeDir().exists())
+        badLeftEarlier()
+        AzuDirectJournal.resetForTest(journalDir)
+        val r = sweep(System.currentTimeMillis() + 2 * day)
+        assertEquals("沒有那個資料夾＝裡面沒有東西", 0 to true, r.left to r.cleared)
+    }
+
+    @Test
+    fun sweep_tmpRecordsThatCannotBeListed_keepTheRecordPending() {
+        badLeftEarlier()
+        AzuDirectJournal.resetForTest(journalDir)
+        val r = sweep(System.currentTimeMillis() + 2 * day, tmps = null)
+        assertEquals(1 to false, r.left to r.cleared)
+    }
+
+    @Test
+    fun sweep_aVersionFromBeforeWritingStillWaitingInTheRescueFolder_keepsTheRecordPending() {
+        // 寫入前的版本這次存不出去、還留在救援資料夾：那筆紀錄還不能收
+        val f = photo()
+        writeAndDie(f)
+        stage().listFiles()!!.single().delete()
+        goesBad()
+        val later = System.currentTimeMillis() + 2 * day
+        relaunch(now = later, exportWorks = { false })
+        val r = sweep(later)
+        assertEquals(1 to false, r.left to r.cleared)
+    }
+
+    @Test
+    fun sweep_aHalfWrittenRescueFile_doesNotBlock() {
+        // 存到一半就被砍掉的（還沒改成正式檔名＝目標還沒被打開）：不是救援檔
+        rescue().mkdirs()
+        File(rescue(), "before-x.jpg" + AzuSafeWrite.PART_SUFFIX).writeBytes(other)
+        badLeftEarlier()
+        AzuDirectJournal.resetForTest(journalDir)
+        val r = sweep(System.currentTimeMillis() + 2 * day)
+        assertEquals(0 to true, r.left to r.cleared)
+    }
+
+    @Test
+    fun sweep_aRescueFileThatAReadableRecordPointsAt_doesNotBlock() {
+        val f = photo()
+        writeAndDie(f)
+        badLeftEarlier()
+        val later = System.currentTimeMillis() + 2 * day
+        // 那一張的紀錄讀得懂，這次救不回來也存不出去：寫入前的版本留在救援資料夾，有紀錄顧著
+        relaunch(now = later, exportWorks = { false })
+        assertTrue(rescue().listFiles()!!.any { it.name.startsWith("before-") })
+        val r = sweep(later)
+        assertEquals(0 to true, r.left to r.cleared)
+    }
+
+    @Test
+    fun sweep_aRescueFolderThatCannotBeListed_keepsTheRecordPending() {
+        rescue().mkdirs()
+        badLeftEarlier()
+        AzuDirectJournal.resetForTest(journalDir)
+        val r = sweep(System.currentTimeMillis() + 2 * day, rescueDir = unlistable(rescue()))
+        assertEquals(1 to false, r.left to r.cleared)
+    }
+
+    @Test
+    fun sweep_withoutAnUnreadableRecord_touchesNothing() {
+        // 平常（沒有讀不懂的紀錄）：這一步什麼都不做——沒有紀錄指著的舊暫存檔不會被另存出去，照常由清理刪掉
+        val enc = encoded(other)
+        val (left, entry) = photoFolderTmp()
+        AzuDirectJournal.resetForTest(journalDir)
+        val r = sweep(System.currentTimeMillis() + 2 * day)
+        assertEquals(listOf(0, 0, false), listOf(r.exported, r.left, r.cleared))
+        assertTrue("都沒動", requests.isEmpty() && enc.isFile && left.isFile && entry.isFile)
+    }
+
+    @Test
+    fun sweep_whenTheRecordsCouldNotAllBeRead_touchesNothing_andDoesNotClose() {
+        // 有 .bad，同時還有一筆紀錄檔讀不出來（不知道它指著哪些檔）：哪些檔有紀錄會處理分不出來，這次都不動
+        val enc = encoded()
+        val bad = badLeftEarlier()
+        File(journalDir, "讀不出來.rec").mkdirs()
+        AzuDirectJournal.resetForTest(journalDir)
+        assertFalse(AzuDirectJournal.listed())
+        val r = sweep(System.currentTimeMillis() + 2 * day)
+        assertFalse(r.cleared)
+        assertTrue("沒有另存、沒有刪、紀錄還在", requests.isEmpty() && enc.isFile && bad.isFile)
+    }
+
+    // ================================================================ 接到 App 的那幾行
+
+    @Test
+    fun app_runsTheSweep_afterTheRecovery_andBeforeAnyCleanup() {
+        val startup = code("azu/AzuTempFiles.kt").substringAfter("fun cleanupInBackground(context: Context) {")
+        val run = startup.indexOf("AzuDirectRecover.run(app)")
+        val at = startup.indexOf("AzuBadRecords.sweep(")
+        val wrong = ArrayList<String>()
+        if (!(run in 0 until at)) wrong.add("救回做完才收拾（寫入前的版本先另存）")
+        if (!(at in 0 until startup.indexOf("cleanupCache(cache)"))) wrong.add("收拾完才清暫存區")
+        if (!(at in 0 until startup.indexOf("AzuSafeWrite.cleanupLeftovers("))) wrong.add("收拾完才清照片資料夾的暫存檔")
+        val call = startup.substringAfter("AzuBadRecords.sweep(").substringBefore("} catch")
+        if (!call.contains("listOf(File(cache, AzuSafeWrite.DIRECT_STAGE_DIR), File(cache, ENCODE_DIR)),\n")) wrong.add("暫存區、編碼暫存兩個資料夾都要看")
+        if (!call.contains("File(app.filesDir, AzuSafeWrite.RESCUE_DIR),\n")) wrong.add("救援資料夾")
+        if (!call.contains("AzuSafeWrite.leftoverTmps(),\n")) wrong.add("照片資料夾裡的暫存檔")
+        if (!call.contains("export = { request -> AzuRescueExport.export(app, request) },\n")) wrong.add("另存走正式的匯出")
+        if (!call.contains(
+                "if (swept.exported > 0) {\n" +
+                    "                    AzuNotice.postImportant(app.getString(R.string.azu_direct_bad_exported, swept.exported, swept.to ?: AzuRescueExport.shownPath))\n",
+            )
+        ) {
+            wrong.add("另存了要告訴使用者")
+        }
+        assertEquals("開 App 的接線", emptyList<String>(), wrong)
+    }
+
+    @Test
+    fun app_theThreeCleanups_askWhetherAFileIsStillInUse() {
+        // 三處清理問的都是 uses()（讀不懂的紀錄還沒處理完時一律回答還要用），不是只看讀得懂的紀錄
+        val safe = code("azu/AzuSafeWrite.kt")
+        val temp = code("azu/AzuTempFiles.kt")
+        val wrong = ArrayList<String>()
+        if (!safe.contains("stageDir.listFiles()?.forEach { if (now - it.lastModified() > 60 * 60 * 1000L && !AzuDirectJournal.uses(it)) it.delete() }")) wrong.add("暫存區")
+        if (!temp.contains("        return !AzuDirectJournal.uses(f) && f.delete()\n")) wrong.add("放超過一天的暫存資料夾")
+        val leftovers = safe.substringAfter("    fun cleanupLeftovers(").substringBefore("    private fun keepsTmpEntry(")
+        if (!leftovers.contains(
+                "                val copying = copyJournalFor(tmp)?.exists() == true\n" +
+                    "                val waiting = copying || AzuDirectJournal.uses(tmp)\n" +
+                    "                if (isOurTmp(tmp) && !waiting) tmp.delete()\n" +
+                    "                if (keepsTmpEntry(tmp, copying)) return@forEach\n",
+            )
+        ) {
+            wrong.add("照片資料夾的暫存檔")
+        }
+        assertEquals("清理的接線", emptyList<String>(), wrong)
+    }
+
+    @Test
+    fun theNotice_existsInBothLanguages() {
+        val wrong = ArrayList<String>()
+        for (lang in listOf("values", "values-zh-rTW")) {
+            val xml = File(root, "res/$lang/azu_strings.xml").readText()
+            val line = xml.lineSequence().firstOrNull { it.contains("<string name=\"azu_direct_bad_exported\">") }
+            if (line == null) {
+                wrong.add("$lang 沒有這一句")
+            } else {
+                for (arg in listOf("%1\$d", "%2\$s")) if (!line.contains(arg)) wrong.add("$lang 少了 $arg")
+            }
+        }
+        assertEquals(emptyList<String>(), wrong)
+    }
+}

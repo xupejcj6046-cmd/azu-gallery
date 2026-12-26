@@ -379,13 +379,46 @@ object AzuSafeWrite {
             try {
                 val tmp = File(entry.readText().trim())
                 // 還在等著抄進原檔的暫存檔不能刪（上面那段會處理）；直接寫的處理中紀錄還指著的也不能刪（[AzuDirectRecover] 要拿它比對、匯出）
-                val waiting = copyJournalFor(tmp)?.exists() == true || AzuDirectJournal.uses(tmp)
+                val copying = copyJournalFor(tmp)?.exists() == true
+                val waiting = copying || AzuDirectJournal.uses(tmp)
                 if (isOurTmp(tmp) && !waiting) tmp.delete()
+                if (keepsTmpEntry(tmp, copying)) return@forEach
             } catch (_: Exception) {
             }
             entry.delete()
         }
         return recovered
+    }
+
+    /**
+     * 開 App 清殘留時，這筆暫存檔紀錄要不要留著（azu27 第十輪，Codex 抽查 A5）：暫存檔還在（直接寫的紀錄讀不懂、沒讀全所以不敢刪，
+     * 或剛才沒刪成），而且沒有別的紀錄記得它（等著抄進原檔的有自己的紀錄；讀得懂的直接寫紀錄指著的，救回時會照紀錄處理）。
+     * 原本一律刪掉這筆：照片資料夾裡那個隱藏的暫存檔就再也沒有人記得——它可能是那次編輯唯一的一份，也沒有人會把它另存出去
+     */
+    private fun keepsTmpEntry(tmp: File, copying: Boolean): Boolean {
+        if (!isOurTmp(tmp)) return false
+        if (!tmp.exists()) return false
+        if (copying) return false
+        return !AzuDirectJournal.named(tmp)
+    }
+
+    /**
+     * 暫存檔紀錄還記著、而且還在的照片資料夾暫存檔，連記著它的那筆紀錄：（暫存檔, 紀錄）。等著抄進原檔的不算（有自己的紀錄、自己的救回）。
+     * 紀錄資料夾在、卻列不出來回傳 null（不知道有哪些）。
+     * azu27 第十輪（Codex 抽查 A5）：直接寫的紀錄有讀不懂的時候，[AzuBadRecords.sweep] 把這些另存出去才刪
+     */
+    internal fun leftoverTmps(): List<Pair<File, File>>? {
+        val dir = journalDir ?: return emptyList()
+        val list = dir.listFiles() ?: return if (dir.exists()) null else emptyList()
+        val out = ArrayList<Pair<File, File>>()
+        list.forEach { entry ->
+            try {
+                val tmp = File(entry.readText().trim())
+                if (isOurTmp(tmp) && tmp.isFile && copyJournalFor(tmp)?.exists() != true) out.add(tmp to entry)
+            } catch (_: Exception) {
+            }
+        }
+        return out
     }
 
     /** 舊紀錄補抄：原檔的修改時間可以比紀錄寫好的時間早多少（兩邊時鐘、時間精度的誤差） */
