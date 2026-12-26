@@ -94,6 +94,13 @@ object AzuDirectRecover {
     /** 「只差修改時間」的紀錄最多留多久（目標一直讀不到、一直改不上去） */
     const val TIME_ONLY_KEEP_MS = 30L * 24 * 60 * 60 * 1000
 
+    /**
+     * 「只差修改時間」的紀錄，開 App 時最多試幾次（azu27 第八輪）：每試一次要把那張照片整份讀一次核對內容（Codex 第 15 項），
+     * 試了這麼多次都改不上去的多半是這個位置不讓改（記憶卡），再試也一樣——不再每次開 App 都整份讀。
+     * 紀錄照樣留到過期：下次寫這一張之前還會再試一次（[AzuSafeWrite] 的 settlePendingTime）
+     */
+    const val TIME_ONLY_START_TRIES = 5
+
     /** 讀寫目標用的（單元測試換成假的） */
     class Io(
         val read: (AzuDirectJournal.Entry) -> InputStream?,
@@ -250,8 +257,10 @@ object AzuDirectRecover {
             inLock = { e, block -> AzuSafeWrite.withDirectLock(AzuSafeWrite.directKey(pathOf(e), e.target), block) },
             // 操作鎖的鍵跟編輯、縮小、復原原圖用的一樣：對得回實際路徑就用路徑，對不回來用網址（見 EditActivity.saveBitmapToContentUri）
             opKeyOf = { e -> pathOf(e) ?: e.target },
+            // azu27 第八輪（Codex 第 16 項）：媒體庫的收尾也在操作鎖裡做（原本整批救回完、鎖都放掉了才做：
+            // 這時候前面救回的那幾張可能已經被使用者重新編輯、改名，舊的拍攝時間、修改時間就會寫到新的那一份上）
+            settle = { touched, times -> settleMediaStore(app, touched, times, ::pathOf) },
         )
-        settleMediaStore(app, done, ::pathOf)
         return done
     }
 
@@ -262,12 +271,13 @@ object AzuDirectRecover {
      * - Android 8～10：不重新掃描（直接寫檔不會觸發系統掃描，媒體庫還是寫入前的；重掃反而可能蓋掉使用者手動修過的拍攝日期）。
      *   但不再只是假設：拿寫入前記下的拍攝時間對一次，不一樣就放回原值（只寫「保住原值」）。
      */
-    private fun settleMediaStore(app: Context, done: Done, pathOf: (AzuDirectJournal.Entry) -> String?) {
-        class Item(val path: String, val time: Long, val taken: AzuTakenKeep.Taken?)
+    private fun settleMediaStore(app: Context, touched: List<AzuDirectJournal.Entry>, times: Map<String, Long>, pathOf: (AzuDirectJournal.Entry) -> String?) {
+        // [seen]：救回剛做完、操作鎖還拿著的這一刻，檔案的樣子（Android 11 以上掃描是之後才回來的，那時候要對一下還是不是這一份）
+        class Item(val path: String, val time: Long, val taken: AzuTakenKeep.Taken?, val seen: Seen)
 
         fun known(t: AzuTakenKeep.Taken?) = t is AzuTakenKeep.Taken.Value || t is AzuTakenKeep.Taken.Null
-        val items = done.touched.mapNotNull { e ->
-            pathOf(e)?.let { Item(it, done.times[e.op] ?: 0L, AzuDirectJournal.takenOf(e.taken)) }
+        val items = touched.mapNotNull { e ->
+            pathOf(e)?.let { Item(it, times[e.op] ?: 0L, AzuDirectJournal.takenOf(e.taken), seenOf(File(it))) }
         }.distinctBy { it.path }
         if (items.isEmpty()) return
         fun tell(count: Int) {
@@ -281,7 +291,9 @@ object AzuDirectRecover {
                 val left = java.util.concurrent.atomic.AtomicInteger(items.size)
                 AzuTakenKeep.scanFiles(app, items.map { it.path }) { path ->
                     try {
-                        val item = byPath[path]
+                        // 掃描完才回來（這時候操作鎖已經放掉了）：檔案已經不是救回當下那一份（使用者又編輯過、換過）就不碰它的媒體庫紀錄，
+                        // 也不拿舊的拍攝時間去比（azu27 第八輪，Codex 第 16 項：原本會把救回那一份該有的修改時間寫到新的那一份上）
+                        val item = byPath[path]?.takeIf { unchanged(it.seen, File(path)) }
                         if (item != null) {
                             // 檔案時間改不回去的（掃描會拿現在的時間登記），把媒體庫的修改時間改回該有的
                             AzuKeepDates.afterRescan(app, path, item.time)
@@ -317,15 +329,22 @@ object AzuDirectRecover {
         now: Long = System.currentTimeMillis(),
         inLock: (AzuDirectJournal.Entry, () -> Unit) -> Unit = { _, block -> block() },
         opKeyOf: (AzuDirectJournal.Entry) -> String = { it.target },
+        /** 每一筆都處理完、操作鎖還拿著的時候叫：真的動過的目標（和它們現在該有的修改時間），拿去對媒體庫（azu27 第八輪，Codex 第 16 項） */
+        settle: (touched: List<AzuDirectJournal.Entry>, times: Map<String, Long>) -> Unit = { _, _ -> },
     ): Done {
         val tally = Tally()
         val touched = LinkedHashMap<String, AzuDirectJournal.Entry>()
         val tracked = Io(
             read = io.read,
-            open = { e -> touched[e.op] = e; io.open(e) },
-            discard = { e -> touched[e.op] = e; io.discard(e) },
+            // azu27 第八輪（Codex 第 16 項）：真的動到目標的才記——打開成功（內容已經被清掉）、刪掉了、修改時間改成了。
+            // 原本一試就記：打不開、改不上去的那幾張也會進到媒體庫的收尾，被當成「救回動過的」
+            open = { e -> io.open(e)?.also { touched[e.op] = e } },
+            discard = { e ->
+                io.discard(e)
+                touched[e.op] = e
+            },
             timeOf = io.timeOf,
-            setTime = { e, t -> touched[e.op] = e; io.setTime(e, t) },
+            setTime = { e, t -> io.setTime(e, t).also { if (it) touched[e.op] = e } },
             export = io.export,
             exists = io.exists,
             sizeOf = io.sizeOf,
@@ -357,6 +376,10 @@ object AzuDirectRecover {
                     tally.waiting++
                 }
             }
+            try {
+                settle(touched.values.toList(), HashMap(tally.times))
+            } catch (ignored: Exception) {
+            }
         }
         // 上一版留下、沒有紀錄指著的救援檔：匯出後才刪（匯不出去就留著）。
         // 剛建的不碰（這個行程正在直接寫的那張，寫入前版本存好了、紀錄還沒寫進去的那一下）
@@ -387,6 +410,21 @@ object AzuDirectRecover {
             tally.restoredNoTime, tally.timePending, tally.timeToTell, tally.timeFixed, tally.damaged, tally.lost, tally.edited,
             tally.exportTimeLost, tally.exportTakenDiffers, tally.editedWaiting,
         )
+    }
+
+    /** 檔案某一刻的樣子（修改時間、大小；不在是 -1） */
+    internal class Seen(val time: Long, val size: Long)
+
+    internal fun seenOf(f: File): Seen = try {
+        Seen(f.lastModified(), if (f.isFile) f.length() else -1L)
+    } catch (ignored: Exception) {
+        Seen(0L, -1L)
+    }
+
+    /** [f] 還是 [seen] 那時候的那一份（修改時間、大小都沒變，而且還在） */
+    internal fun unchanged(seen: Seen, f: File): Boolean {
+        val now = seenOf(f)
+        return seen.size >= 0L && now.size == seen.size && now.time == seen.time
     }
 
     /**
@@ -507,6 +545,17 @@ object AzuDirectRecover {
             return n < 0L || n == size
         }
 
+        /**
+         * azu27 第八輪（Codex 第 10 項）：打開（會清空）、刪掉目標之前的最後一步——整份再讀一次，內容雜湊也要跟剛剛判斷的時候一樣。
+         * 只看修改時間、大小的話，別的 App 在這幾秒內把它換成「大小、時間都一樣」的另一份內容看不出來（網址目標連大小都拿不到）。
+         * 這時候目標是寫到一半的那一份（不會比整張大），多讀這一次不貴
+         */
+        fun sameContentAsSeen(): Boolean {
+            if (sha == null) return false
+            var n = -1L
+            return AzuHash.sha256({ io.read(e) }) { n = it } == sha && n == size && timeOrZero(io, e) == seenTime
+        }
+
         fun export(file: File, name: String, time: Long, taken: String = AzuDirectJournal.NO_TAKEN): AzuRescueCopy.Result? = try {
             io.export(AzuRescueCopy.Request(file, name, time, taken))
         } catch (ignored: Exception) {
@@ -549,7 +598,7 @@ object AzuDirectRecover {
 
         if (before == null) {
             // 原本沒有這個檔：寫到一半的半份證明得了是那次寫的才刪，不然不動。這次要存的內容還在的話存一份到看得到的資料夾
-            if (ours && stillAsSeen()) {
+            if (ours && stillAsSeen() && sameContentAsSeen()) {
                 try {
                     io.discard(e)
                 } catch (ignored: Exception) {
@@ -566,6 +615,7 @@ object AzuDirectRecover {
                 stillAsSeen() &&
                     (e.phase == AzuDirectJournal.RESTORING || AzuDirectJournal.put(e.copy(phase = AzuDirectJournal.RESTORING))) &&
                     stillAsSeen() &&
+                    sameContentAsSeen() &&
                     try {
                         io.open(e)?.use { o ->
                             before.inputStream().use { AzuHash.copy(it, o) }
@@ -661,7 +711,10 @@ object AzuDirectRecover {
 
     /**
      * 「只差修改時間」的紀錄：再試一次。目標還是內容確認當下的那一份（修改時間、大小跟記下的一樣）才補；
-     * 對不上 = 之後被別人動過，紀錄作廢、不碰。還是改不上去就留著（最多留 [TIME_ONLY_KEEP_MS]）
+     * 對不上 = 之後被別人動過，紀錄作廢、不碰。還是改不上去就留著（最多留 [TIME_ONLY_KEEP_MS]）。
+     * azu27 第八輪（Codex 第 15 項）：內容雜湊也要跟記下的一樣才補（修改時間本來就容許差 3 秒，別的 App 剛好在那幾秒內
+     * 改成一樣大的另一份內容，只看時間、大小會把舊的修改時間補到新的那一份上）；紀錄裡沒有雜湊的證明不了，作廢。
+     * 核對要整份讀一次，所以同一筆在開 App 時最多試 [TIME_ONLY_START_TRIES] 次
      */
     private fun timeOnly(e: AzuDirectJournal.Entry, io: Io, now: Long, tally: Tally) {
         val want = e.wantTime
@@ -696,6 +749,28 @@ object AzuDirectRecover {
             -1L
         }
         if (!sameAsWritten(cur, e.wroteTime) || (size >= 0L && size != e.wantSize)) {
+            drop()
+            return
+        }
+        if (e.wantSha.isEmpty()) {
+            // 沒記內容雜湊：證明不了還是那一份，不補
+            drop()
+            return
+        }
+        if (e.tries >= TIME_ONLY_START_TRIES) {
+            // 試過很多次都改不上去：開 App 時不再整份讀、不再試；紀錄留到過期（下次寫這一張之前還會再試）
+            if (expired) drop() else tally.timePending++
+            return
+        }
+        var readSize = -1L
+        val shaNow = AzuHash.sha256({ io.read(e) }) { readSize = it }
+        if (shaNow == null) {
+            // 現在讀不到內容：留著下次再看
+            if (expired) drop() else tally.timePending++
+            return
+        }
+        if (shaNow != e.wantSha || readSize != e.wantSize || timeOrZero(io, e) != cur) {
+            // 內容不是那一份、或讀的時候有人正在動它
             drop()
             return
         }

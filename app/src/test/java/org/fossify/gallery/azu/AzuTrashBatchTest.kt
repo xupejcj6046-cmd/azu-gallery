@@ -779,14 +779,23 @@ class AzuTrashBatchTest {
             },
         )
         // 同 azuDeleteSDK30Paths 的送出前計畫
+        // azu27 第八輪（Codex 第 2 項）：核對完會再查一次媒體庫編號（只查剩下要送的），所以假的媒體庫要像真的一樣——
+        // 同一個檔每次查到的編號都一樣。原本照「這次查的清單裡排第幾個」給編號，第二次只查一張就變成 1，真的媒體庫不會這樣。
+        // 原本的斷言一個都沒改，另外多釘一條：第二次只查剩下要送的那一張
+        val idOf = copied.map { it.source }.withIndex().associate { it.value to (it.index + 1L) }
+        val asked = ArrayList<List<String>>()
         val plan = AzuDeletePlan.plan(
             copied.map { it.source },
             pathOf = { it },
-            ids = { paths -> paths.withIndex().associate { it.value to (it.index + 1L) } },
+            ids = { paths ->
+                asked.add(paths)
+                paths.associateWith { idOf.getValue(it) }
+            },
             verify = { watch.passes(it) },
             glance = { watch.glances(it) },
         )
         assertEquals("核對時五張都還對；送出前變了的四張不送", listOf(copied[4].source to 5L), plan)
+        assertEquals("編號查兩次：一開始整批，核對完只查剩下要送的那一張", listOf(copied.map { it.source }, listOf(copied[4].source)), asked)
         assertEquals(copied.take(4).map { it.source }.toSet(), watch.skipped.toSet())
         // 沒送的原檔都還在（第 1 張是改過的新內容）；回收桶那份還在的也沒有被動到
         assertArrayEquals(edited, files[0].readBytes())

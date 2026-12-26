@@ -84,6 +84,10 @@ object AzuSystemAsk {
         @Volatile
         internal var asking = false
 
+        /** 這一輪開始之後、送出之前，送出它的畫面離開過前面（見 [checkStillGood]）；每一輪開始時歸零 */
+        @Volatile
+        internal var left = false
+
         val isFinished: Boolean get() = finished
         val wasSent: Boolean get() = sent
     }
@@ -371,9 +375,36 @@ object AzuSystemAsk {
     fun ownerPaused(owner: Any) {
         synchronized(lock) {
             away.add(owner)
-            running.forEach { if (it.owner === owner && it.sent) it.pausedSinceSent = true }
+            running.forEach {
+                if (it.owner === owner) {
+                    // 還沒送出的：記下這一輪離開過（它正在背景做的核對之後不能直接拿來送，見 checkStillGood）
+                    if (it.sent) it.pausedSinceSent = true else it.left = true
+                }
+            }
         }
         pump()
+    }
+
+    /**
+     * azu27 第八輪（Codex 第 1 項）：送出前在背景做的核對做完了（主執行緒叫）——核對的結果還能不能拿來送。
+     * 這一輪開始之後，送出它的畫面離開過前面（使用者切到別的 App 又切回來）就不能：切走的那段時間，前面已經核對過的照片
+     * 可能被別的 App 改過，而核對完的這一刻畫面「現在」在前面，只看現在在不在前面（[giveWay]）看不出來。
+     * 不能用的話整個要求排回最前面、從頭再來（[Ask.start] 再叫一次：核對整個重做），回傳 false；呼叫的地方這一輪什麼都不要送。
+     * 已經送出、已經結束的照舊回傳 true（之後的 [sending] 自己會擋）。
+     */
+    fun checkStillGood(ask: Ask): Boolean {
+        val redo = synchronized(lock) {
+            if (!ask.left || ask.finished || ask.sent || !running.remove(ask)) {
+                false
+            } else {
+                ask.started = false
+                ask.asking = false
+                queue.add(0, ask)
+                true
+            }
+        }
+        if (redo) pump()
+        return !redo
     }
 
     /**
@@ -524,6 +555,8 @@ object AzuSystemAsk {
                 running.add(it)
                 it.since = clock()
                 lastProgress = it.since
+                // 新的一輪：之前離開過不算
+                it.left = false
             }
         }
         post {

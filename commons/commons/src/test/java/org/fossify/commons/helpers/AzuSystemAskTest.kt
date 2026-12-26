@@ -1063,4 +1063,62 @@ class AzuSystemAskTest {
             assertTrue(rel, hook.contains("if (shown == null) block() else shown.setOnDismissListener { block() }"))
         }
     }
+
+    // ───────────────────────── azu27 第八輪（Codex 第 1 項）：核對期間離開過前面 ─────────────────────────
+
+    @Test
+    fun leftAndCameBackWhileChecking_theCheckIsNotUsed_andTheWholeRequestStartsOver() {
+        var starts = 0
+        val answers = ArrayList<Answer>()
+        val ask = AzuSystemAsk.submit(activityA, Kind.DELETE, { starts++ }) { answers.add(it) }
+        assertEquals(1, starts)
+        assertTrue("沒離開過：核對的結果可以用", AzuSystemAsk.checkStillGood(ask))
+        assertEquals(1, starts)
+        // 核對到一半使用者切到別的 App 又切回來：核對完的時候畫面在前面，只看「現在在不在前面」看不出來
+        AzuSystemAsk.ownerPaused(activityA)
+        AzuSystemAsk.ownerResumed(activityA)
+        assertEquals("還在核對：先不動", 1, starts)
+        assertFalse("離開過：這一輪核對的結果不能拿來送", AzuSystemAsk.checkStillGood(ask))
+        assertEquals("整個要求從頭再來（start 再叫一次）", 2, starts)
+        assertTrue("不算結束", answers.isEmpty())
+        assertTrue("新的一輪沒有離開過：可以送", AzuSystemAsk.checkStillGood(ask))
+        assertEquals(2, starts)
+        assertTrue(AzuSystemAsk.sending(ask))
+        // 送出之後被蓋住（系統確認框開著）不算「核對期間離開過」
+        AzuSystemAsk.ownerPaused(activityA)
+        assertTrue(AzuSystemAsk.checkStillGood(ask))
+        assertEquals(2, starts)
+        assertTrue(AzuSystemAsk.result(activityA, ask.id, Answer.YES))
+        assertEquals(listOf(Answer.YES), answers)
+    }
+
+    @Test
+    fun leftWhileChecking_andStillAwayWhenTheCheckEnds_startsOverOnlyAfterComingBack() {
+        var starts = 0
+        val ask = AzuSystemAsk.submit(activityA, Kind.DELETE, { starts++ }) { }
+        AzuSystemAsk.ownerPaused(activityA)
+        assertFalse(AzuSystemAsk.checkStillGood(ask))
+        assertEquals("畫面還沒回來：先不重來", 1, starts)
+        // 這段時間別的畫面的要求可以先走
+        var other = 0
+        AzuSystemAsk.submit(activityB, Kind.DELETE, { other++; AzuSystemAsk.finish(it, Answer.NO) }) { }
+        assertEquals(1, other)
+        AzuSystemAsk.ownerResumed(activityA)
+        assertEquals("回到前面才從頭再來", 2, starts)
+        assertTrue(AzuSystemAsk.checkStillGood(ask))
+    }
+
+    @Test
+    fun finishedRequest_isNotStartedOver() {
+        var starts = 0
+        val answers = ArrayList<Answer>()
+        val ask = AzuSystemAsk.submit(activityA, Kind.DELETE, { starts++ }) { answers.add(it) }
+        AzuSystemAsk.ownerPaused(activityA)
+        AzuSystemAsk.ownerResumed(activityA)
+        AzuSystemAsk.finish(ask, Answer.NO)
+        assertTrue("已經結束的不重來（之後的 sending 自己會擋）", AzuSystemAsk.checkStillGood(ask))
+        assertFalse(AzuSystemAsk.sending(ask))
+        assertEquals(1, starts)
+        assertEquals(listOf(Answer.NO), answers)
+    }
 }

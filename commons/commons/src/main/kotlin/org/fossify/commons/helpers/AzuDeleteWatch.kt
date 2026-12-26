@@ -195,6 +195,9 @@ class AzuDeleteWatch(
  * 1. [ids]：媒體庫裡的編號——只接受路徑完全一樣、而且只有一筆的（見 queryExactMediaStoreIds）。查不到的不核對也不送。
  * 2. [verify]：每一張重新核對（原檔、另一份的內容雜湊都等於抄的時候記下的）。
  * 3. [glance]：全部核對完、送出前每一張再很快看一眼（大小、修改時間）。
+ * 4. [ids] 再查一次（azu27 第八輪，Codex 第 2 項）：編號是核對之前查的，一批很多大檔時核對可能花好幾分鐘——這段時間照片被別的 App
+ *    搬走、原本的位置又放了一份內容一樣的，路徑和雜湊都對得上，可是一開始查到的編號已經是搬走的那一張的。
+ *    送出前整批再查一次（一次查完，不是一張查一次），還是唯一的一筆、而且跟第一次同一個編號才送。
  * 回傳要送的（項目 → 媒體庫編號），順序照 [items]。任何一步出錯的那一張不送（原檔留著）。
  */
 object AzuDeletePlan {
@@ -217,9 +220,16 @@ object AzuDeletePlan {
             false
         }
         val verified = items.filter { item -> found[pathOf(item)] != null && safely { verify(item) } }
-        return verified.mapNotNull { item ->
+        val glanced = verified.filter { item -> safely { glance(item) } }
+        if (glanced.isEmpty()) return emptyList()
+        val again = try {
+            ids(glanced.map(pathOf))
+        } catch (e: Exception) {
+            emptyMap()
+        }
+        return glanced.mapNotNull { item ->
             val id = found[pathOf(item)]
-            if (id != null && safely { glance(item) }) item to id else null
+            if (id != null && again[pathOf(item)] == id) item to id else null
         }
     }
 }

@@ -413,6 +413,206 @@ class AzuWriteTimeTest {
         assertTrue(AzuDirectJournal.all().isEmpty())
     }
 
+    // azu27 第八輪（Codex 第 15 項）：下次寫這一張之前補上一次的修改時間——內容也要是那一份才補
+
+    @Test
+    fun pendingTime_isNotAppliedToOtherContentOfTheSameSizeAndTime() {
+        val now = t0 + 86_400_000L
+        val asked = ArrayList<Long>()
+        // 直接寫那條：第一次改不上去，留了紀錄
+        val g = photo("IMG_T3.jpg")
+        assertTrue(direct(fileTarget(g, now = now, setTime = { false }), byteArrayOf(5), AzuSafeWrite.Stamp()).ok)
+        assertTrue("紀錄記著內容雜湊", AzuDirectJournal.all().single().wantSha.isNotEmpty())
+        // 別的 App 換成一樣大的另一份內容，修改時間也剛好一樣
+        g.writeBytes(byteArrayOf(6))
+        g.setLastModified(now)
+        assertTrue(direct(fileTarget(g, now = now + 900_000L, setTime = { asked.add(it); AzuSafeWrite.setTimeChecked(g, it) }), byteArrayOf(7), null).ok)
+        assertEquals("沒有先拿舊的時間（t0 + 1 秒）去改別人寫的內容；這次照實際讀到的時間 + 1 秒", listOf(now + 1000L), asked)
+        assertTrue(AzuDirectJournal.all().isEmpty())
+        // 一般存檔（寫進既有檔）那條也一樣
+        val f = photo("IMG_T4.jpg")
+        val stuck = object : File(f.path) {
+            override fun setLastModified(time: Long): Boolean = false
+        }
+        assertEquals(AzuSafeWrite.Result.OK, save(stuck, byteArrayOf(9), AzuSafeWrite.Stamp()))
+        val left = AzuDirectJournal.all().single()
+        val wrote = f.lastModified()
+        assertEquals(wrote, left.wroteTime)
+        f.writeBytes(byteArrayOf(4))
+        f.setLastModified(wrote)
+        val s2 = AzuSafeWrite.Stamp()
+        assertEquals(AzuSafeWrite.Result.OK, save(f, byteArrayOf(8), s2))
+        assertEquals("照實際讀到的時間算，不是 t0 + 2 秒", wrote + 1000L, s2.time)
+        assertEquals(wrote + 1000L, f.lastModified())
+        assertTrue(AzuDirectJournal.all().isEmpty())
+    }
+
+    @Test
+    fun pendingTime_ofASaveByRename_remembersTheContent_andIsStillSettledWhenNothingChanged() {
+        // 改名換上那條（存成新檔）：修改時間改不上去留的紀錄，原本不記內容雜湊。現在記；內容沒變的，下次寫之前照樣先補
+        val n = object : File(tmp.root, "NEW_T.jpg") {
+            override fun setLastModified(time: Long): Boolean = false
+        }
+        assertEquals(AzuSafeWrite.Result.OK, save(n, byteArrayOf(9), AzuSafeWrite.Stamp(), newFileTime = t0))
+        val rec = AzuDirectJournal.all().single()
+        assertEquals(AzuDirectJournal.TIME_NEW, rec.phase)
+        assertEquals(t0, rec.wantTime)
+        assertEquals("記著寫好的那份內容的雜湊", org.fossify.commons.helpers.AzuHash.sha256(byteArrayOf(9)), rec.wantSha)
+        val plain = File(n.path)
+        val s = AzuSafeWrite.Stamp()
+        assertEquals(AzuSafeWrite.Result.OK, save(plain, byteArrayOf(8), s))
+        assertEquals("內容沒變：先補上次的（t0），這次是 t0 + 1 秒", t0 + 1000L, s.time)
+        assertEquals(t0 + 1000L, plain.lastModified())
+        assertTrue(AzuDirectJournal.all().isEmpty())
+    }
+
+    @Test
+    fun pendingTime_whenTheContentCannotBeReadNow_isKeptForLater() {
+        val now = t0 + 86_400_000L
+        val h = photo("IMG_T5.jpg")
+        assertTrue(direct(fileTarget(h, now = now, setTime = { false }), byteArrayOf(5), AzuSafeWrite.Stamp()).ok)
+        val asked = ArrayList<Long>()
+        val unreadable = AzuSafeWrite.DirectTarget(
+            file = h, uri = null, name = h.name,
+            presence = { AzuSafeWrite.Presence.HAS },
+            open = { throw AssertionError("讀不到寫入前的內容就不該打開") },
+            read = { null },
+            timeOf = { h.lastModified() },
+            setTime = { asked.add(it); true },
+        )
+        assertFalse(direct(unreadable, byteArrayOf(7), null).ok)
+        assertTrue("讀不到內容：不補", asked.isEmpty())
+        assertEquals("紀錄留著，讀得到的時候再補", 1, AzuDirectJournal.all().size)
+        assertEquals(now, h.lastModified())
+    }
+
+    @Test
+    fun pendingTime_whenTheFileIsBeingWrittenWhileItIsChecked_isDropped() {
+        val now = t0 + 86_400_000L
+        val h = photo("IMG_T6.jpg")
+        assertTrue(direct(fileTarget(h, now = now, setTime = { false }), byteArrayOf(5), AzuSafeWrite.Stamp()).ok)
+        val asked = ArrayList<Long>()
+        var reads = 0
+        val busy = AzuSafeWrite.DirectTarget(
+            file = h, uri = null, name = h.name,
+            presence = { AzuSafeWrite.Presence.HAS },
+            open = { FileOutputStream(h) },
+            read = {
+                // 第一次讀（核對上次留的紀錄）的當下，別的 App 正在動它：內容還一樣，修改時間變了
+                if (++reads == 1) h.setLastModified(now + 2000L)
+                h.inputStream()
+            },
+            timeOf = { h.lastModified() },
+            setTime = { asked.add(it); AzuSafeWrite.setTimeChecked(h, it) },
+        )
+        assertTrue(direct(busy, byteArrayOf(7), null).ok)
+        assertEquals("沒有先補上次的（t0 + 1 秒）；這次照實際讀到的時間 + 1 秒", listOf(now + 3000L), asked)
+        assertTrue(AzuDirectJournal.all().isEmpty())
+    }
+
+    // azu27 第八輪（Codex 第 12 項）：原本沒有檔的位置，準備好要換上的時候卻有了
+
+    @Test
+    fun nameThatWasFreeAtTheStart_butTakenByTheTimeTheNewContentIsReady_isNotOverwritten() {
+        // 另存成新檔名：一開始那個位置沒有檔。寫暫存檔、抄 EXIF 的這段時間，別的 App 剛好存了一個同名的檔進來。
+        // 原本：改名直接蓋掉它，或把它當成要蓋掉的原檔寫進去
+        for (copy in listOf(true, false)) {
+            val f = File(tmp.root, "NEW_$copy.jpg")
+            val listed = tmp.root.list()!!.toSet()
+            val s = AzuSafeWrite.Stamp()
+            val r = AzuSafeWrite.replace(f, verify = { true }, allowCopyFallback = copy, newFileTime = t0, stamp = s) { out ->
+                // 別的 App 在這個時候存了同名的檔
+                f.writeBytes(byteArrayOf(4, 4, 4, 4))
+                f.setLastModified(t0 + 5000L)
+                out.write(byteArrayOf(9))
+                true
+            }
+            assertEquals("copy=$copy", AzuSafeWrite.Result.FAILED, r)
+            assertEquals("原因照實說：準備的期間有變動", AzuSafeWrite.Why.CHANGED, s.direct?.why)
+            assertTrue("別人的檔原封不動", byteArrayOf(4, 4, 4, 4).contentEquals(f.readBytes()))
+            assertEquals(t0 + 5000L, f.lastModified())
+            assertEquals("資料夾裡只多了別人的那個檔：暫存檔收掉了", listed + f.name, tmp.root.list()!!.toSet())
+            assertTrue(AzuDirectJournal.all().isEmpty())
+        }
+        // 對照：位置一直是空的，照常存成新檔
+        val free = File(tmp.root, "NEW_free.jpg")
+        assertEquals(AzuSafeWrite.Result.OK, save(free, byteArrayOf(9), AzuSafeWrite.Stamp(), newFileTime = t0))
+        assertTrue(byteArrayOf(9).contentEquals(free.readBytes()))
+        // 對照：一開始就有的檔照常蓋掉
+        val there = photo("THERE.jpg")
+        assertEquals(AzuSafeWrite.Result.OK, save(there, byteArrayOf(8), AzuSafeWrite.Stamp()))
+        assertTrue(byteArrayOf(8).contentEquals(there.readBytes()))
+    }
+
+    @Test
+    fun directWrite_toANameThatWasFree_isNotOpenedWhenAFileAppearsMeanwhile() {
+        // 直接寫（打開就清空）：一開始沒有檔，所以沒有寫入前的版本可以留。準備新內容的這段時間別的 App 存了同名的檔——
+        // 原本照樣打開（清空它）寫進去，那個檔就沒了，而且沒有任何備份
+        val f = File(tmp.root, "NEW_D.jpg")
+        var opened = 0
+        val t = AzuSafeWrite.DirectTarget(
+            file = f, uri = null, name = f.name,
+            presence = { if (f.exists()) AzuSafeWrite.Presence.HAS else AzuSafeWrite.Presence.NONE },
+            open = {
+                opened++
+                FileOutputStream(f)
+            },
+            read = { if (f.isFile) f.inputStream() else null },
+            timeOf = { f.lastModified() },
+            setTime = { AzuSafeWrite.setTimeChecked(f, it) },
+            discard = { f.delete() },
+        )
+        val r = AzuSafeWrite.direct(t, File(tmp.root, "stage"), File(tmp.root, "rescue"), newFileTime = t0, verify = { true }) { out ->
+            f.writeBytes(byteArrayOf(4, 4, 4, 4))
+            f.setLastModified(t0 + 5000L)
+            out.write(byteArrayOf(9))
+            true
+        }
+        assertFalse(r.ok)
+        assertEquals(AzuSafeWrite.Direct.FAILED, r.direct)
+        assertEquals(AzuSafeWrite.Why.CHANGED, r.why)
+        assertEquals("絕不打開", 0, opened)
+        assertTrue(byteArrayOf(4, 4, 4, 4).contentEquals(f.readBytes()))
+        assertEquals(t0 + 5000L, f.lastModified())
+        assertTrue("處理中紀錄、暫存檔都收掉", AzuDirectJournal.all().isEmpty() && File(tmp.root, "stage").listFiles().isNullOrEmpty())
+        assertTrue(File(tmp.root, "rescue").listFiles().isNullOrEmpty())
+        // 第二次看的時候看不出來在不在：也不打開
+        val g = File(tmp.root, "NEW_E.jpg")
+        var looks = 0
+        val unsure = AzuSafeWrite.DirectTarget(
+            file = g, uri = null, name = g.name,
+            presence = { if (++looks == 1) AzuSafeWrite.Presence.NONE else AzuSafeWrite.Presence.UNKNOWN },
+            open = {
+                opened++
+                FileOutputStream(g)
+            },
+            read = { null }, timeOf = { 0L }, setTime = { false },
+        )
+        val r2 = direct(unsure, byteArrayOf(9), null, newFileTime = t0)
+        assertFalse(r2.ok)
+        assertEquals(AzuSafeWrite.Why.CHANGED, r2.why)
+        assertEquals(0, opened)
+        assertFalse(g.exists())
+        assertEquals(2, looks)
+        // 對照：一直沒有檔的照常寫（前後各看一次）
+        val h = File(tmp.root, "NEW_F.jpg")
+        looks = 0
+        val fine = AzuSafeWrite.DirectTarget(
+            file = h, uri = null, name = h.name,
+            presence = {
+                looks++
+                if (h.exists()) AzuSafeWrite.Presence.HAS else AzuSafeWrite.Presence.NONE
+            },
+            open = { FileOutputStream(h) },
+            read = { if (h.isFile) h.inputStream() else null },
+            timeOf = { h.lastModified() },
+            setTime = { AzuSafeWrite.setTimeChecked(h, it) },
+        )
+        assertTrue(direct(fine, byteArrayOf(9), null, newFileTime = t0).ok)
+        assertEquals(2, looks)
+        assertTrue(byteArrayOf(9).contentEquals(h.readBytes()))
+    }
+
     @Test
     fun writeDirectWithTarget_stampsInsideTheLock() {
         val f = photo()

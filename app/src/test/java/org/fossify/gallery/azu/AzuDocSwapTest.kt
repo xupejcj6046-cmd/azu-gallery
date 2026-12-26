@@ -271,4 +271,75 @@ class AzuDocSwapTest {
         assertEquals(setOf("a.jpg"), docs.files.keys)
         assertArrayEquals("new".toByteArray(), docs.files["a.jpg"])
     }
+
+    // ---------------------------------------------------------------- azu27 第八輪（Codex 第 12 項）：準備期間冒出來的同名檔
+
+    @Test
+    fun targetThatAppearsWhileTheNewContentIsBeingPrepared_isNotReplaced() {
+        // 另存成新檔名：一開始沒有這個檔。寫暫存檔、抄 EXIF 的這段時間別的 App 存了同名的檔——
+        // 原本：把它改成舊檔名、換上新內容，再把它刪掉
+        val docs = FakeDocs()
+        var told = 0
+        val r = AzuDocSwap.replace(
+            docs, names, verify = good,
+            prepare = {
+                docs.files["a.jpg"] = "someone else's".toByteArray()
+                true
+            },
+            write = write("new".toByteArray()), appeared = { told++ },
+        )
+        assertEquals(AzuSafeWrite.Result.FAILED, r)
+        assertEquals("別人的檔原封不動，暫存檔收掉了，沒有留下舊檔名", setOf("a.jpg"), docs.files.keys)
+        assertArrayEquals("someone else's".toByteArray(), docs.files["a.jpg"])
+        assertEquals("讓呼叫的人知道原因", 1, told)
+        assertEquals("沒有改過任何檔名", 0, docs.renames)
+        // 正式程式把原因記下來，提示才會照「準備的期間有變動」說
+        val safe = java.io.File(listOf(java.io.File("src/main"), java.io.File("app/src/main")).first { it.isDirectory }, "kotlin/org/fossify/gallery/azu/AzuSafeWrite.kt")
+            .readText().replace("\r\n", "\n")
+        val viaSaf = safe.substringAfter("fun replaceViaSaf(").substringBefore("internal fun writeSafRecord(")
+        assertTrue(viaSaf.contains("appeared = { stamp?.direct = DirectResult(Direct.FAILED, Why.CHANGED) },"))
+    }
+
+    @Test
+    fun appearedCheck_doesNotGetInTheWayOfOrdinarySaves() {
+        // 一開始就有的檔：照常換上，不叫 appeared
+        val there = FakeDocs().apply { files["a.jpg"] = "old".toByteArray() }
+        assertEquals(
+            AzuSafeWrite.Result.OK,
+            AzuDocSwap.replace(there, names, verify = good, prepare = { true }, write = write("new".toByteArray()), appeared = { throw AssertionError("不該叫") }),
+        )
+        assertArrayEquals("new".toByteArray(), there.files["a.jpg"])
+        // 一直沒有的檔：照常存成新檔
+        val free = FakeDocs()
+        assertEquals(
+            AzuSafeWrite.Result.OK,
+            AzuDocSwap.replace(free, names, verify = good, prepare = { true }, write = write("new".toByteArray()), appeared = { throw AssertionError("不該叫") }),
+        )
+        assertEquals(setOf("a.jpg"), free.files.keys)
+        // 一開始看不出來在不在（查詢出錯）：照原本的做法走，不會因此不能存
+        var first = true
+        val flaky = object : AzuDocSwap.Docs by there {
+            override fun exists(name: String): Boolean {
+                if (first && name == "a.jpg") {
+                    first = false
+                    throw IllegalStateException("查不到")
+                }
+                return there.exists(name)
+            }
+        }
+        assertEquals(AzuSafeWrite.Result.OK, AzuDocSwap.replace(flaky, names, verify = good, prepare = { true }, write = write("newer".toByteArray())))
+        assertArrayEquals("newer".toByteArray(), there.files["a.jpg"])
+        // appeared 自己出錯也不影響結果
+        val docs = FakeDocs()
+        val r = AzuDocSwap.replace(
+            docs, names, verify = good,
+            prepare = {
+                docs.files["a.jpg"] = "x".toByteArray()
+                true
+            },
+            write = write("new".toByteArray()), appeared = { throw IllegalStateException() },
+        )
+        assertEquals(AzuSafeWrite.Result.FAILED, r)
+        assertEquals(setOf("a.jpg"), docs.files.keys)
+    }
 }

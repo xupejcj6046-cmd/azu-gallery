@@ -73,8 +73,11 @@ object AzuSafeWrite {
      * 現在改不上去就留一筆「只差修改時間」的紀錄（[AzuDirectJournal]，重開 App 也在）：
      * 下一次寫同一張之前（這裡）、下次開 App（[AzuDirectRecover]）先把上一次的時間補上——補得上，這次讀到的就是補好的時間；
      * 補不上就照實際讀到的算。目標在那之後又被動過（修改時間、大小跟記下的對不上）就作廢，不補。
+     * azu27 第八輪（Codex 第 15 項）：內容雜湊（[shaOf]，整份讀一次）也要跟記下的一樣才補——修改時間本來就容許差 3 秒，
+     * 別的 App 剛好在那幾秒內改成一樣大的另一份內容，只看時間、大小會把舊的修改時間補到新的那一份上，
+     * 接下來這次寫入又照那個錯的時間 + 1 秒算。紀錄裡沒有雜湊的證明不了，作廢；現在讀不到內容的留著下次再看。
      */
-    private fun settlePendingTime(target: String, timeOf: () -> Long, sizeOf: () -> Long, setTime: (Long) -> Boolean) {
+    private fun settlePendingTime(target: String, timeOf: () -> Long, sizeOf: () -> Long, shaOf: () -> String?, setTime: (Long) -> Boolean) {
         for (e in AzuDirectJournal.timeOnly(target)) {
             try {
                 val cur = timeOf()
@@ -83,7 +86,17 @@ object AzuSafeWrite {
                 when {
                     AzuMediaDates.sameTime(cur, e.wantTime) -> AzuDirectJournal.remove(e.op)
                     !AzuDirectRecover.sameAsWritten(cur, e.wroteTime) || (size >= 0L && size != e.wantSize) -> AzuDirectJournal.remove(e.op)
-                    e.wantTime > 0L && setTime(e.wantTime) -> AzuDirectJournal.remove(e.op)
+                    e.wantSha.isEmpty() -> AzuDirectJournal.remove(e.op)
+                    else -> {
+                        val sha = shaOf()
+                        when {
+                            // 現在讀不到內容：留著下次再看（這次照實際讀到的時間算）
+                            sha == null -> Unit
+                            // 內容不是那一份、或讀的時候有人正在動它：作廢，不碰
+                            sha != e.wantSha || timeOf() != cur -> AzuDirectJournal.remove(e.op)
+                            e.wantTime > 0L && setTime(e.wantTime) -> AzuDirectJournal.remove(e.op)
+                        }
+                    }
                 }
             } catch (_: Exception) {
             }
@@ -107,7 +120,8 @@ object AzuSafeWrite {
             AzuDirectJournal.put(
                 AzuDirectJournal.Entry(
                     java.util.UUID.randomUUID().toString(), id, false, target.name, "", 0L, "", beforeTime,
-                    "", false, target.length(), "", time, processToken, System.currentTimeMillis(),
+                    // azu27 第八輪（Codex 第 15 項）：連內容雜湊一起記（原本是空的）：之後要補時間的時候才對得出還是不是這一份
+                    "", false, target.length(), hashOf(target)?.sha ?: "", time, processToken, System.currentTimeMillis(),
                     phase = AzuDirectJournal.TIME_NEW, wroteTime = target.lastModified(),
                 )
             )
@@ -635,13 +649,13 @@ object AzuSafeWrite {
     ): Result = synchronized(lockFor(target.absolutePath)) {
         val existed = target.exists()
         // azu27 第七輪（Codex 第 10 項）：上一次寫這一張、修改時間沒改成的先補上；然後一律照這次實際讀到的時間算
-        if (existed) settlePendingTime(target.absolutePath, { target.lastModified() }, { target.length() }) { setTimeChecked(target, it) }
+        if (existed) settlePendingTime(target.absolutePath, { target.lastModified() }, { target.length() }, { hashOf(target)?.sha }) { setTimeChecked(target, it) }
         val actual = if (existed) target.lastModified() else 0L
         // azu27 第六輪（Codex 第 9 項）：已經存在的檔讀不到修改時間，算不出「原本 + 1 秒」：不寫
         if (existed && actual <= 0L) return@synchronized Result.FAILED
         val time = AzuMediaDates.afterSave(existed, actual, newFileTime)
         stamp?.direct = null
-        val swap = replaceLocked(target, verify, prepare, allowCopyFallback, newFileTime, stamp, expect, write)
+        val swap = replaceLocked(target, verify, prepare, allowCopyFallback, newFileTime, stamp, expect, existed, write)
         // 打開目標寫的那條（[writeInto]）修改時間、縮圖鍵、通知都在交易裡做好了；改名換上的在這裡做
         if (swap.result == Result.OK && !swap.viaDirect) {
             stampWritten(target, time, stamp, actual)
@@ -662,6 +676,7 @@ object AzuSafeWrite {
         newFileTime: Long,
         stamp: Stamp?,
         expect: AzuHash.Copied?,
+        existed: Boolean,
         write: (OutputStream) -> Boolean,
     ): Swap {
         val dir = target.parentFile ?: return Swap(Result.NO_DIRECT_ACCESS)
@@ -690,6 +705,14 @@ object AzuSafeWrite {
             }
             if (!ok || tmp.length() <= 0L || !prepare(tmp) || !verify(tmp)) {
                 tmp.delete()
+                return Swap(Result.FAILED)
+            }
+            // azu27 第八輪（Codex 第 12 項）：一開始這個位置沒有檔（[existed] 是 false）。寫暫存檔、抄 EXIF 花了一點時間，
+            // 換上之前再看一次：這段時間冒出同名的檔（別的 App 剛存的）就不換上、也不打開它——原本改名會直接蓋掉它，
+            // 或把它當成「要蓋掉的原檔」寫進去。目標完全沒動，原因記在 [stamp]（[Why.CHANGED]）
+            if (!existed && target.exists()) {
+                tmp.delete()
+                stamp?.direct = DirectResult(Direct.FAILED, Why.CHANGED)
                 return Swap(Result.FAILED)
             }
             if (allowCopyFallback && target.isFile) return writeInto(tmp, target, newFileTime, stamp, expect)
@@ -1301,7 +1324,7 @@ object AzuSafeWrite {
             -1L
         }
         // azu27 第七輪（Codex 第 10 項）：這一張上一次沒改成的修改時間先補上；補不上就照這次實際讀到的時間算
-        if (existed) settlePendingTime(targetId, ::timeNow, ::sizeNow) { time -> t.setTime(time) }
+        if (existed) settlePendingTime(targetId, ::timeNow, ::sizeNow, { AzuHash.sha256(t.read) }) { time -> t.setTime(time) }
         val beforeTime = if (existed) timeNow() else 0L
         if (existed && (t.file != null || t.mustKnowTime) && beforeTime <= 0L) {
             drop(staged)
@@ -1352,6 +1375,21 @@ object AzuSafeWrite {
             kept?.file?.delete()
             drop(stage)
             return DirectResult(Direct.FAILED, Why.NO_JOURNAL)
+        }
+        // azu27 第八輪（Codex 第 12 項）：一開始這個位置沒有檔（所以沒有寫入前的版本可以留）。準備新內容、記紀錄花了一點時間，
+        // 打開（會清空）之前再看一次：這段時間冒出同名的檔（別的 App 剛存的）、或看不出來在不在，就不打開——目標完全沒動
+        if (!existed) {
+            val still = try {
+                t.presence()
+            } catch (_: Exception) {
+                Presence.UNKNOWN
+            }
+            if (still != Presence.NONE) {
+                AzuDirectJournal.remove(op)
+                kept?.file?.delete()
+                drop(stage)
+                return DirectResult(Direct.FAILED, Why.CHANGED)
+            }
         }
         // 5. 打開（清空）、寫、讀回確認；失敗放回。期間每隔一小段碰一下紀錄檔（心跳）：
         //    被砍掉之後，下次開 App 才知道目標檔最晚該停在什麼時候（之後又被別人動過的就不自動放回）
@@ -1586,7 +1624,7 @@ object AzuSafeWrite {
         // 上層用 [restamp] 改媒體庫的
         val existed = target.exists()
         // azu27 第七輪（Codex 第 10 項）：同 [replace]，先補上一次沒改成的時間，再照這次實際讀到的算
-        if (existed) settlePendingTime(target.absolutePath, { target.lastModified() }, { target.length() }) { setTimeChecked(target, it) }
+        if (existed) settlePendingTime(target.absolutePath, { target.lastModified() }, { target.length() }, { hashOf(target)?.sha }) { setTimeChecked(target, it) }
         val actual = if (existed) target.lastModified() else 0L
         if (existed && actual <= 0L) return@synchronized Result.FAILED
         val time = AzuMediaDates.afterSave(existed, actual, newFileTime)
@@ -1606,6 +1644,9 @@ object AzuSafeWrite {
                 // 就不做——目標沒動，回傳 NO_DIRECT_ACCESS，呼叫的人走原本的寫法。原本寫紀錄不看結果照樣交換：
                 // 換到一半又被砍掉，原檔就停在看不到的暫存檔名上，沒有紀錄可以救
                 record = { journal != null && writeSafRecord(journal, parentPath + "\n" + names.encode()) },
+                // azu27 第八輪（Codex 第 12 項）：一開始這個位置沒有檔、準備好要換上的時候卻有了（別的 App 剛存的）：
+                // AzuDocSwap 不換掉它、回傳 FAILED；原因記在 [stamp]，呼叫的人照「準備期間有變動」說
+                appeared = { stamp?.direct = DirectResult(Direct.FAILED, Why.CHANGED) },
             ).also {
                 if (it == Result.OK) {
                     stampWritten(target, time, stamp, actual)

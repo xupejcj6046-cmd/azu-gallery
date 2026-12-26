@@ -928,6 +928,8 @@ abstract class BaseSimpleActivity : EdgeToEdgeActivity() {
      *
      * 核對（[beforeSend]）在背景做；核對完如果這個畫面已經不在前面，不留著舊的核對結果等回來：整個要求讓位，
      * 回到前面時從頭再來（[beforeSend] 重新核對一次才送；Codex 第 4 項、Claude 建議 4）。
+     * azu27 第八輪（Codex 第 1 項）：核對的期間這個畫面離開過前面、核對完又已經回來的也一樣（只看「現在在不在前面」看不出來）：
+     * 這一輪的核對結果不送，整個要求從頭再來（[org.fossify.commons.helpers.AzuSystemAsk.checkStillGood]）。
      * 核對完到使用者按下允許之間，原檔被別的程式換掉的話 App 沒辦法知道（系統畫面開著，App 碰不到）。
      */
     @SuppressLint("NewApi")
@@ -957,9 +959,10 @@ abstract class BaseSimpleActivity : EdgeToEdgeActivity() {
                 runOnUiThread {
                     if (send.isEmpty()) {
                         azuEnd(ask, false)
-                    } else {
+                    } else if (org.fossify.commons.helpers.AzuSystemAsk.checkStillGood(ask)) {
                         azuSendIntentSender(ask, delete) { MediaStore.createDeleteRequest(contentResolver, send).intentSender }
                     }
+                    // 核對期間離開過前面：這一輪的清單不送，已經排回去從頭再來（beforeSend 會再叫一次）
                 }
             }
         }

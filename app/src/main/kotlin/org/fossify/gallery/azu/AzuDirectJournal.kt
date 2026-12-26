@@ -98,6 +98,9 @@ object AzuDirectJournal {
         val wantTime: Long get() = if (phase == TIME_NEW) newTime else beforeTime
         val wantSize: Long get() = if (phase == TIME_NEW) newSize else beforeSize
 
+        /** 「只差修改時間」的紀錄：目標這時候該有的內容雜湊（azu27 第八輪，Codex 第 15 項）。空的 = 沒記，證明不了是哪一份，不補 */
+        val wantSha: String get() = if (phase == TIME_NEW) newSha else beforeSha
+
         fun encode(): String = listOf(
             op, target, isUri.toString(), name, before, beforeSize.toString(), beforeSha, beforeTime.toString(),
             stage, keepStage.toString(), newSize.toString(), newSha, newTime.toString(), token, at.toString(),

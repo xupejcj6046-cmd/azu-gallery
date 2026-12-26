@@ -47,8 +47,19 @@ object AzuDocSwap {
         write: (OutputStream) -> Boolean,
         /** 把這次交換記下來（寫到儲存裝置上才回傳 true）。一開始就叫：記不下來（回傳 false、丟例外）就什麼都不做，目標沒動 */
         record: () -> Boolean = { true },
+        /**
+         * 一開始這個位置沒有檔、新內容準備好要換上的時候卻有了（準備期間別人放進來的）：不換掉它，回傳 FAILED 之前叫這個
+         * （azu27 第八輪，Codex 第 12 項；原本會把它改成舊檔名、換上新內容之後刪掉）
+         */
+        appeared: () -> Unit = {},
     ): AzuSafeWrite.Result {
         if (!safe { record() }) return AzuSafeWrite.Result.NO_DIRECT_ACCESS
+        // 一開始目標在不在（同一個來源看兩次才比得出來）。看不出來的當成在：照原本的做法走
+        val wasThere = try {
+            docs.exists(names.target)
+        } catch (e: Exception) {
+            true
+        }
         val out = try {
             docs.create(names.tmp)
         } catch (e: Exception) {
@@ -68,6 +79,15 @@ object AzuDocSwap {
             if (safe { docs.rename(names.tmp, names.target) }) return AzuSafeWrite.Result.OK
             safe { docs.delete(names.tmp) }
             return AzuSafeWrite.Result.NO_DIRECT_ACCESS
+        }
+        if (!wasThere) {
+            // 一開始沒有、現在有了：準備期間別人放進來的，不換掉它。暫存檔收掉，什麼都沒變
+            safe { docs.delete(names.tmp) }
+            try {
+                appeared()
+            } catch (e: Exception) {
+            }
+            return AzuSafeWrite.Result.FAILED
         }
         if (!safe { docs.rename(names.target, names.old) }) {
             safe { docs.delete(names.tmp) }

@@ -150,13 +150,19 @@ class AzuDirectProofTest {
         sizeOf: (File) -> Long = { -1L },
         exists: (File) -> Boolean? = { null },
         beatOf: ((AzuDirectJournal.Entry) -> Long)? = null,
+        onRead: (File) -> Unit = {},
+        settle: (List<AzuDirectJournal.Entry>, Map<String, Long>) -> Unit = { _, _ -> },
     ): AzuDirectRecover.Done {
         AzuDirectJournal.resetForTest(journalDir)
         opens = 0
         asked.clear()
         requests.clear()
         val io = AzuDirectRecover.Io(
-            read = { e -> File(e.target).takeIf { it.isFile }?.inputStream() },
+            read = { e ->
+                val f = File(e.target)
+                onRead(f)
+                f.takeIf { it.isFile }?.inputStream()
+            },
             open = { e ->
                 opens++
                 open(File(e.target))
@@ -185,7 +191,7 @@ class AzuDirectProofTest {
             sizeOf = { e -> sizeOf(File(e.target)) },
             beatOf = beatOf ?: { e: AzuDirectJournal.Entry -> AzuDirectJournal.beatOf(e.op) },
         )
-        return AzuDirectRecover.recover(AzuDirectJournal.all(), "next-launch", rescue(), io, now)
+        return AzuDirectRecover.recover(AzuDirectJournal.all(), "next-launch", rescue(), io, now, settle = settle)
     }
 
     /** 照片沒被放回（沒打開過）、寫入前的版本匯出了 */
@@ -286,6 +292,79 @@ class AzuDirectProofTest {
         val f = photo()
         writeAndDie(target(f, open = { killedAfter(f, 20) }))
         assertLeftAloneAndExported(relaunch(sizeOf = { 999L }), f, edited.copyOf(20))
+    }
+
+    // ---------------------------------------------------------------- azu27 第八輪（Codex 第 10 項）：打開、刪掉之前內容也要一樣
+
+    @Test
+    fun swappedForALookalikeJustBeforeTheOpen_isNotOverwritten() {
+        // 打開之前最後一眼（修改時間、大小）都跟剛剛一樣，可是內容已經被別的 App 換成另一份——大小一樣、修改時間也設回一樣。
+        // 原本只看時間和大小：照樣打開（清空）、放回舊內容，別的 App 剛寫的那一份就沒了
+        val f = photo()
+        writeAndDie(target(f, open = { killedAfter(f, 20) }))
+        val lookalike = ByteArray(20) { 99 }
+        var calls = 0
+        val done = relaunch(
+            sizeOf = { it.length() },
+            timeOf = { file ->
+                val seen = file.lastModified()
+                // 第 4 次問時間：「正在放回」記好之後、打開之前的那一眼。看完才被換掉（修改時間設回原樣）
+                if (++calls == 4) {
+                    file.writeBytes(lookalike)
+                    file.setLastModified(seen)
+                }
+                seen
+            },
+        )
+        assertTrue("真的走到打開之前的那一眼", calls >= 4)
+        assertLeftAloneAndExported(done, f, lookalike)
+    }
+
+    @Test
+    fun stillBeingWrittenDuringTheLastReadBeforeTheOpen_isNotOverwritten() {
+        // 打開之前整份再讀一次的那一下，別的 App 正在寫它：讀到的內容還一樣，讀完修改時間卻不一樣了——不打開
+        val f = photo()
+        writeAndDie(target(f, open = { killedAfter(f, 20) }))
+        val half = f.readBytes()
+        var calls = 0
+        val done = relaunch(
+            sizeOf = { it.length() },
+            timeOf = { file ->
+                val seen = file.lastModified()
+                // 第 5 次問時間：整份重讀之後的那一眼
+                if (++calls == 5) seen + 5000L else seen
+            },
+        )
+        assertTrue("真的走到重讀之後的那一眼", calls >= 5)
+        assertLeftAloneAndExported(done, f, half)
+    }
+
+    @Test
+    fun newFileSwappedForALookalikeJustBeforeTheDiscard_isNotDeleted() {
+        // 原本沒有的檔，寫到一半被砍掉：證明得了是那次留下的半份才刪。要刪的前一刻被別的 App 換成大小、時間都一樣的另一份：不刪
+        val f = File(tmp.root, "NEW_L.jpg")
+        writeAndDie(target(f, open = { killedAfter(f, 20) }))
+        val lookalike = ByteArray(20) { 99 }
+        var calls = 0
+        val done = relaunch(
+            sizeOf = { it.length() },
+            timeOf = { file ->
+                val seen = file.lastModified()
+                // 第 3 次問時間：要刪之前的那一眼。看完才被換掉
+                if (++calls == 3) {
+                    file.writeBytes(lookalike)
+                    file.setLastModified(seen)
+                }
+                seen
+            },
+        )
+        assertTrue("真的走到要刪之前的那一眼", calls >= 3)
+        assertArrayEquals("別的 App 的那一份還在", lookalike, f.readBytes())
+        assertTrue("沒刪 = 沒動到", done.touched.isEmpty())
+        // 這次要存的內容照樣存一份到看得到的資料夾
+        assertEquals(1, done.edited)
+        assertArrayEquals(edited, File(exported, "NEW_L-編輯後.jpg").readBytes())
+        assertTrue(AzuDirectJournal.all().isEmpty())
     }
 
     @Test
@@ -562,11 +641,15 @@ class AzuDirectProofTest {
         size: Long,
         phase: String = AzuDirectJournal.TIME_NEW,
         at: Long = System.currentTimeMillis(),
+        // azu27 第八輪（Codex 第 15 項）：這種紀錄現在都記著內容雜湊。預設 = 檔案現在的內容（內容確認之後沒人動過）；
+        // 原本這個輔助函式不記（空字串）——現在空的會被當成證明不了而作廢，所以既有案例要照正式程式的樣子帶著雜湊
+        sha: String = if (f.isFile) AzuSafeWrite.sha256(f) else "",
+        tries: Int = 0,
     ) {
         val e = if (phase == AzuDirectJournal.TIME_NEW) {
-            AzuDirectJournal.Entry(op, f.absolutePath, false, f.name, "", 0L, "", 0L, "", false, size, "", want, "old-process", at, phase = phase, wroteTime = wrote)
+            AzuDirectJournal.Entry(op, f.absolutePath, false, f.name, "", 0L, "", 0L, "", false, size, sha, want, "old-process", at, phase = phase, wroteTime = wrote, tries = tries)
         } else {
-            AzuDirectJournal.Entry(op, f.absolutePath, false, f.name, "", size, "", want, "", false, 0L, "", 0L, "old-process", at, phase = phase, wroteTime = wrote)
+            AzuDirectJournal.Entry(op, f.absolutePath, false, f.name, "", size, sha, want, "", false, 0L, "", 0L, "old-process", at, phase = phase, wroteTime = wrote, tries = tries)
         }
         assertTrue(AzuDirectJournal.put(e))
     }
@@ -626,6 +709,85 @@ class AzuDirectProofTest {
         assertEquals(0, done.timePending)
         assertTrue(AzuDirectJournal.all().isEmpty())
         assertEquals("從頭到尾沒亂改", wrote, f.lastModified())
+    }
+
+    // ---------------------------------------------------------------- azu27 第八輪（Codex 第 15 項）：補修改時間之前內容也要是那一份
+
+    @Test
+    fun timeOnlyRecord_sameSizeAndTimeButOtherContent_isNotApplied() {
+        // 修改時間、大小都跟記下的對得上，可是內容已經是別的 App 寫的另一份（修改時間本來就容許差 3 秒，同樣大小不難撞上）。
+        // 原本只看時間和大小：把舊的修改時間補到這一份新的內容上
+        val wrote = t0 + 86_400_000L
+        val f = photo("X.jpg").apply { setLastModified(wrote) }
+        timeRecord("op-x", f, t0 + 1000L, wrote, f.length())
+        f.writeBytes(ByteArray(original.size) { 7 })
+        f.setLastModified(wrote + 2000L)
+        val done = relaunch(sizeOf = { it.length() }, exists = { it.isFile })
+        assertEquals(0, done.timeFixed)
+        assertTrue("不能拿舊的時間去改別人寫的內容", asked.isEmpty())
+        assertEquals(wrote + 2000L, f.lastModified())
+        assertTrue("作廢：以後也不會再補", AzuDirectJournal.all().isEmpty())
+        assertTrue(done.touched.isEmpty())
+    }
+
+    @Test
+    fun timeOnlyRecord_withoutAContentHash_isDroppedUntouched() {
+        // 沒記內容雜湊的紀錄（上一版留下的）：證明不了檔案還是那一份，作廢、不碰
+        val wrote = t0 + 86_400_000L
+        val f = photo("OLD.jpg").apply { setLastModified(wrote) }
+        timeRecord("op-old", f, t0 + 1000L, wrote, f.length(), sha = "")
+        val done = relaunch(sizeOf = { it.length() }, exists = { it.isFile })
+        assertEquals(0, done.timeFixed + done.timePending)
+        assertTrue(asked.isEmpty())
+        assertEquals(wrote, f.lastModified())
+        assertTrue(AzuDirectJournal.all().isEmpty())
+    }
+
+    @Test
+    fun timeOnlyRecord_contentCannotBeReadNow_waits_andChangedWhileReading_isDropped() {
+        val wrote = t0 + 86_400_000L
+        val now = System.currentTimeMillis()
+        val f = photo("R.jpg").apply { setLastModified(wrote) }
+        timeRecord("op-r", f, t0 + 1000L, wrote, f.length(), at = now)
+        // 時間讀得到、內容現在讀不到：留著下次再看，什麼都不碰
+        var done = relaunch(now = now + 1000L, onRead = { throw IOException("現在讀不到") })
+        assertEquals(1, done.timePending)
+        assertTrue(asked.isEmpty())
+        assertEquals(1, AzuDirectJournal.all().size)
+        // 讀的時候有人正在動它（讀完修改時間不一樣了）：作廢
+        done = relaunch(now = now + 2000L, onRead = { it.setLastModified(wrote + 1000L) })
+        assertEquals(0, done.timeFixed + done.timePending)
+        assertTrue(asked.isEmpty())
+        assertTrue(AzuDirectJournal.all().isEmpty())
+    }
+
+    @Test
+    fun timeOnlyRecord_isReadOnlyAFewTimesAtStartup() {
+        // 核對內容要整份讀一次；改不上去的位置（記憶卡）每次開 App 都整份讀會拖慢啟動：試滿次數就不再讀、不再試，紀錄留到過期
+        val wrote = t0 + 86_400_000L
+        val now = System.currentTimeMillis()
+        val f = photo("SD2.jpg").apply { setLastModified(wrote) }
+        timeRecord("op-sd2", f, t0 + 1000L, wrote, f.length(), at = now, tries = AzuDirectRecover.TIME_ONLY_START_TRIES - 1)
+        var reads = 0
+        // 還沒滿：讀一次、試一次（改不上去，次數加一）
+        var done = relaunch(now = now + 1000L, setTime = { _, _ -> false }, onRead = { reads++ })
+        assertEquals(1, reads)
+        assertEquals(1, asked.size)
+        assertEquals(1, done.timePending)
+        assertEquals(AzuDirectRecover.TIME_ONLY_START_TRIES, AzuDirectJournal.all().single().tries)
+        // 滿了：開 App 時不讀、不試，紀錄還在（下次寫這一張之前還會再試，見 AzuWriteTimeTest）
+        reads = 0
+        done = relaunch(now = now + 2000L, onRead = { reads++ })
+        assertEquals(0, reads)
+        assertTrue(asked.isEmpty())
+        assertEquals(1, done.timePending)
+        assertEquals(wrote, f.lastModified())
+        assertEquals(1, AzuDirectJournal.all().size)
+        // 過期就收掉
+        relaunch(now = now + AzuDirectRecover.TIME_ONLY_KEEP_MS + 5000L, onRead = { reads++ })
+        assertEquals(0, reads)
+        assertTrue(AzuDirectJournal.all().isEmpty())
+        assertTrue("試的次數有上限，而且不會一次都不試", AzuDirectRecover.TIME_ONLY_START_TRIES in 2..10)
     }
 
     // ---------------------------------------------------------------- Claude 小問題 3：這次編輯的結果
@@ -1138,6 +1300,65 @@ class AzuDirectProofTest {
         assertTrue("一塊一塊寫（整張進記憶體再寫會是一次好幾 MB）：最大一塊 $maxWrite", maxWrite in 1..(1024 * 1024))
     }
 
+    // ---------------------------------------------------------------- azu27 第八輪（Codex 第 16 項）：救回之後對媒體庫的收尾
+
+    @Test
+    fun settle_runsWhileTheOperationLocksAreStillHeld_withOnlyWhatWasReallyChanged() {
+        // 兩張都寫到一半被砍掉：A 放回去了；B 打不開（放不回去，改成匯出）。
+        // 媒體庫的收尾要在操作鎖還拿著的時候做，而且只收到真的動過的那一張
+        // （原本救回全部做完、鎖放掉之後才做——那時候使用者可能已經又編輯過；打不開的那一張也算進去）
+        val a = photo("IMG_A.jpg")
+        val b = photo("IMG_B.jpg")
+        writeAndDie(target(a, open = { killedAfter(a, 20) }))
+        writeAndDie(target(b, open = { killedAfter(b, 20) }))
+        var settled = 0
+        var held: Boolean? = null
+        var got: List<String> = emptyList()
+        var times: Map<String, Long> = emptyMap()
+        val done = relaunch(
+            open = { if (it.name == b.name) null else FileOutputStream(it) },
+            settle = { touched, wanted ->
+                settled++
+                held = AzuPhotoOp.holds(listOf(a.absolutePath, b.absolutePath))
+                got = touched.map { it.target }
+                times = touched.associate { it.target to (wanted[it.op] ?: -1L) }
+            },
+        )
+        assertEquals("整批只叫一次", 1, settled)
+        assertEquals("這時候兩張的操作鎖都還拿著", true, held)
+        assertFalse("做完就放掉", AzuPhotoOp.holds(listOf(a.absolutePath)))
+        assertEquals("只有真的放回去的那一張", listOf(a.absolutePath), got)
+        assertEquals("帶著它現在該有的修改時間", mapOf(a.absolutePath to t0), times)
+        assertEquals(got, done.touched.map { it.target })
+        assertEquals(1, done.restored)
+        assertEquals(1, done.exported)
+        // 收尾自己出錯不能讓救回的結果不見
+        val c = photo("IMG_C.jpg")
+        writeAndDie(target(c, open = { killedAfter(c, 20) }))
+        val again = relaunch(settle = { _, _ -> throw IllegalStateException("媒體庫出錯") })
+        assertEquals(1, again.restored)
+        assertArrayEquals(original, c.readBytes())
+    }
+
+    @Test
+    fun triedButNothingChanged_isNotReportedAsTouched() {
+        // 試了、沒動到的不算（原本一試就算：打不開、時間改不上去的那幾張也會被拿去對媒體庫）
+        val f = photo()
+        writeAndDie(target(f, open = { killedAfter(f, 20) }))
+        val unopened = relaunch(open = { null })
+        assertEquals("真的試過打開", 1, opens)
+        assertTrue(unopened.touched.isEmpty())
+        // 「只差修改時間」的紀錄：改不上去的不算，改上去了才算
+        val wrote = t0 + 86_400_000L
+        val g = photo("G2.jpg").apply { setLastModified(wrote) }
+        timeRecord("op-g2", g, t0 + 1000L, wrote, g.length())
+        val stuck = relaunch(setTime = { _, _ -> false })
+        assertEquals(1, asked.size)
+        assertTrue(stuck.touched.isEmpty())
+        val fixed = relaunch()
+        assertEquals(listOf(g.absolutePath), fixed.touched.map { it.target })
+    }
+
     private val root = listOf(File("src/main/kotlin/org/fossify/gallery"), File("app/src/main/kotlin/org/fossify/gallery")).first { it.isDirectory }
 
     private fun code(rel: String) = File(root, rel).readText().replace("\r\n", "\n").replace(Regex("""//.*"""), "")
@@ -1155,5 +1376,38 @@ class AzuDirectProofTest {
             assertFalse(name, c.contains("isPrefixOf("))
             assertFalse(name, c.contains("AzuSameBytes.same("))
         }
+    }
+
+    @Test
+    fun scanCallback_onlyActsOnTheFileThatWasRecovered() {
+        // azu27 第八輪（Codex 第 16 項）：Android 11 以上，系統掃描完才回來，那時候操作鎖已經放掉了。
+        // 檔案不是救回當下那一份（又被編輯、換過、刪掉）就不能再拿救回的值去改媒體庫
+        val f = photo()
+        val seen = AzuDirectRecover.seenOf(f)
+        assertTrue(AzuDirectRecover.unchanged(seen, f))
+        f.setLastModified(t0 + 1000L)
+        assertFalse("修改時間變了（使用者又存了一次）", AzuDirectRecover.unchanged(seen, f))
+        f.setLastModified(t0)
+        assertTrue(AzuDirectRecover.unchanged(seen, f))
+        f.writeBytes(other)
+        f.setLastModified(t0)
+        assertFalse("大小變了", AzuDirectRecover.unchanged(seen, f))
+        f.delete()
+        assertFalse("不在了", AzuDirectRecover.unchanged(seen, f))
+        assertFalse("救回當下就不在的：沒有東西可以對", AzuDirectRecover.unchanged(AzuDirectRecover.seenOf(f), f))
+        // 正式程式的接線（單元測試跑不到媒體庫）
+        val recover = code("azu/AzuDirectRecover.kt")
+        val run = recover.substringAfter("fun run(context: Context): Done {").substringBefore("private fun settleMediaStore(")
+        assertTrue(run.contains("settle = { touched, times -> settleMediaStore(app, touched, times, ::pathOf) },"))
+        assertFalse("不能再在鎖外面收尾", run.contains("settleMediaStore(app, done"))
+        val settle = recover.substringAfter("private fun settleMediaStore(").substringBefore("fun recover(")
+        assertTrue(settle.contains("pathOf(e)?.let { Item(it, times[e.op] ?: 0L, AzuDirectJournal.takenOf(e.taken), seenOf(File(it))) }"))
+        assertTrue(settle.contains("val item = byPath[path]?.takeIf { unchanged(it.seen, File(path)) }"))
+        // 在操作鎖裡、每一筆都處理完之後叫
+        val body = recover.substringAfter("fun recover(").substringBefore("rescueDir.listFiles()?.forEach")
+        val lock = body.indexOf("AzuPhotoOp.run(opKeys) {")
+        val loop = body.indexOf("for (e in theirs) {")
+        val call = body.indexOf("settle(touched.values.toList(), HashMap(tally.times))")
+        assertTrue(lock in 0 until loop && loop < call)
     }
 }
