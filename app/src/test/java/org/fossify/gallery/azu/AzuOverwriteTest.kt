@@ -36,7 +36,17 @@ class AzuOverwriteTest {
     /** 跟 App 一樣先指定紀錄資料夾（App 開啟時 AzuTempFiles 會呼叫）：沒有紀錄資料夾就不會寫進原檔，改用改名換上 */
     @org.junit.Before
     fun initJournal() {
+        // azu27 第七輪（Codex 第 17 項）：寫進既有檔現在走直接寫的交易，處理中紀錄是整個程式共用的——別的測試留下的
+        // （指著已經刪掉的暫存資料夾）要先清掉，不然這裡的寫入會被拒絕
+        AzuSafeWrite.resetDirectForTest()
+        AzuDirectJournal.resetForTest(null)
         AzuSafeWrite.init(tmp.newFolder("app_files"))
+    }
+
+    @org.junit.After
+    fun dropJournal() {
+        AzuDirectJournal.resetForTest(null)
+        AzuSafeWrite.resetDirectForTest()
     }
 
     private val takenAt = "2019:05:01 10:00:00"

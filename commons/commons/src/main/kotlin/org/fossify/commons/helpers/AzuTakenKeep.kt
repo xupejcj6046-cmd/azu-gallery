@@ -168,7 +168,7 @@ object AzuTakenKeep {
         commit(path, op, id, now)
     }
 
-    /** 不要再放回這些路徑記的值（使用者手動修正拍攝日期、動作失敗） */
+    /** 不要再放回這些路徑記的值（使用者手動修正拍攝日期）。動作失敗要拿掉自己登記的用 [forget]（帶操作編號的那個） */
     fun forget(paths: Collection<String>) {
         synchronized(lock) {
             paths.forEach {
@@ -176,6 +176,43 @@ object AzuTakenKeep {
                 bump(it)
             }
         }
+    }
+
+    /**
+     * 動作失敗：只拿掉 [op] 這次操作自己登記的那一筆，回傳有沒有拿掉（azu27 第七輪，Codex 第 16 項）。
+     * 原本失敗一律用上面那個（不看是誰登記的）：同一張照片有兩個操作時，先登記、後失敗的那個會把另一個剛登記的也清掉，
+     * 另一個寫完之後掃描就放不回原本的拍攝時間
+     */
+    fun forget(path: String, op: Long): Boolean = synchronized(lock) {
+        val e = entries[path] ?: return@synchronized false
+        if (e.op != op) return@synchronized false
+        entries.remove(path)
+        bump(path)
+        true
+    }
+
+    /**
+     * 等使用者授權等了很久才回來、正要寫之前叫（azu27 第七輪，Codex 第 16 項）：[op] 登記、還沒 commit 的那一筆還在的話，
+     * 登記時間改成現在（[usable] 從登記那一刻起算 10 分鐘：不重新起算的話，等超過 10 分鐘才寫完的，commit 了掃描也不會放回）。
+     * 那一筆已經不在（過期被清掉、被別的動作換掉）回傳 false：呼叫的地方不能照舊寫（寫了放不回原本的值），請使用者再做一次
+     */
+    fun renew(path: String, op: Long, now: Long = System.currentTimeMillis()): Boolean = synchronized(lock) {
+        val e = entries[path] ?: return@synchronized false
+        if (e.op != op || e.committedAt != null) return@synchronized false
+        entries.remove(path) // 排到最後面（清過期的從最前面清起）
+        entries[path] = Entry(e.op, e.taken, e.source, now)
+        true
+    }
+
+    /**
+     * [path] 上一個動作登記、已經寫完（commit）的「原本的拍攝時間」：還在保留時間內、檔案還是 commit 時那一個、
+     * 而且是知道的值（有值或 NULL）才回傳，不然 null。只看不動（不算用掉）。見 [before]
+     */
+    fun pendingOriginal(path: String, now: Long = System.currentTimeMillis(), currentId: FileId? = fileId(path)): Taken? = synchronized(lock) {
+        val e = entries[path] ?: return@synchronized null
+        if (e.committedAt == null || e.id == null || e.id != currentId) return@synchronized null
+        if (now < e.at || now - e.at > KEEP_MS) return@synchronized null
+        if (e.taken is Taken.Value || e.taken is Taken.Null) e.taken else null
     }
 
     /** 複製、搬移出來的檔的來源（App 自己的日期表要跟著抄）；檔案換過就查不到 */
@@ -285,8 +322,18 @@ object AzuTakenKeep {
         return Rows(rows, failed)
     }
 
-    /** 查一個路徑現在的值（要在背景執行緒） */
-    fun before(context: Context, path: String): Taken = queryRows(context, listOf(path)).taken(path)
+    /** 查一個路徑現在媒體庫裡的值（要在背景執行緒）。要「這張原本的值」（動作前記下來、之後放回）用 [before] */
+    fun stored(context: Context, path: String): Taken = queryRows(context, listOf(path)).taken(path)
+
+    /**
+     * 動作前「這張原本的拍攝時間」（背景執行緒）。平常就是媒體庫現在的值（[stored]）。
+     * azu27 第七輪：Android 8～10 上一個動作剛寫完、掃描完還沒把記的值放回去的那一小段時間，媒體庫裡是系統重算的值
+     * （EXIF 沒寫時區的可能差 8 小時）。連著對同一張做兩次（連按兩次旋轉、旋轉完馬上複製、縮小時順便備份原圖），
+     * 第二次剛好在這時候查，重算的值就被當成「原本的」記下來，之後放回、帶到複本、記進原圖備份的都是它。
+     * 所以上一個動作登記、已經 commit、檔案還是那一個的值還在（[pendingOriginal]）就用它，不查媒體庫。
+     * Android 11 以上不放回（[mayWriteTaken]），媒體庫的值就是準的，照舊只查媒體庫。
+     */
+    fun before(context: Context, path: String): Taken = (if (mayWriteTaken()) pendingOriginal(path) else null) ?: stored(context, path)
 
     /** 動作前呼叫（背景執行緒）：記 [path] 原本的值，從 [from] 查（另存、縮小成別的檔時是原圖），回傳操作編號，寫完要 [commit] */
     fun start(context: Context, path: String, from: String = path): Long {
@@ -371,7 +418,7 @@ object AzuTakenKeep {
 
     /** 讀回確認現在的值已經是 [expected]（或不用動）：回收桶還原後要確認了才刪記錄 */
     fun settled(context: Context, path: String, expected: Taken): Boolean {
-        val now = before(context, path)
+        val now = stored(context, path)
         return now !is Taken.Failed && now !is Taken.Absent && decide(expected, now) is Action.None
     }
 
@@ -440,7 +487,7 @@ object AzuTakenKeep {
                 ensureBackgroundThread {
                     if (generation(path) != gen) return@ensureBackgroundThread // 之後又記了新的、或使用者手動修正過
                     if (!sameFile(id, fileId(path))) return@ensureBackgroundThread // 檔案換過了（外部檔案管理員換檔也算）
-                    val action = decide(wanted, before(app, path))
+                    val action = decide(wanted, stored(app, path))
                     if (action is Action.None) return@ensureBackgroundThread
                     Log.i(TAG, "延遲檢查：$path 又被改掉，補寫（$action）")
                     write(app, path, action, expectId = id, expectRowId = rowId)
@@ -489,5 +536,13 @@ object AzuTakenKeep {
     fun peekForTest(path: String, now: Long, currentId: FileId?): Pair<Boolean, Taken?> {
         val e = take(path, consume = false, now = now, currentId = currentId)
         return (e != null) to e?.taken
+    }
+
+    /**
+     * 單元測試用：這個路徑現在登記的那一筆，不管提交了沒、過期了沒——（操作編號, 記的值, 提交了沒）；沒有登記是 null。
+     * [peekForTest] 只看得到提交過、還能用的；要證明「完全沒登記」（還沒提交的也沒有）用這個
+     */
+    fun entryForTest(path: String): Triple<Long, Taken, Boolean>? = synchronized(lock) {
+        entries[path]?.let { Triple(it.op, it.taken, it.committedAt != null) }
     }
 }

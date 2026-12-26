@@ -159,6 +159,9 @@ object AzuDirectJournal {
         }
     }
 
+    /** 設定過放紀錄的資料夾了嗎（還沒設定的話 [put] 一律失敗） */
+    fun ready(): Boolean = synchronized(entries) { dir != null }
+
     /** 單元測試用：換一個資料夾重新讀（null = 沒有地方記，記不進去） */
     fun resetForTest(dir: File?) {
         synchronized(entries) {

@@ -56,6 +56,15 @@ class ConfirmationAdvancedDialog(
         dialog?.dismiss()
         callback(false)
     }
+
+    /**
+     * Azu 相簿（azu27 第七輪，Claude 小問題 8）：對話框關掉時叫一次 [block]（按鈕、返回鍵、點外面都算）；
+     * 對話框根本沒開成（畫面正在關）就馬上叫
+     */
+    fun onDismiss(block: () -> Unit) {
+        val shown = dialog
+        if (shown == null) block() else shown.setOnDismissListener { block() }
+    }
 }
 
 @Composable

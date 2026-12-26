@@ -90,6 +90,7 @@ import org.fossify.gallery.dialogs.ResizeDialog
 import org.fossify.gallery.dialogs.SaveAsDialog
 import org.fossify.gallery.extensions.azuDirectFailMessage
 import org.fossify.gallery.extensions.azuDirectWrite
+import org.fossify.gallery.extensions.azuReplaceFailMessage
 import org.fossify.gallery.extensions.azuSavedMessage
 import org.fossify.gallery.extensions.config
 import org.fossify.gallery.extensions.ensureWritablePath
@@ -185,6 +186,10 @@ class EditActivity : BaseCropActivity() {
 
     // Azu 相簿：換模式時把改動接下去（暫存圖），最後一次存檔
     private var azuSourceUri: Uri? = null   // 真正的原圖，讀 EXIF 用
+
+    // azu27 第七輪（Codex 第 16 項）：打開編輯器時原圖的版本（見 AzuPhotoOp.versionOf）。「儲存」要蓋掉原圖之前在操作鎖裡再看一次，
+    // 變了（別的操作、別的 App 寫過）就不蓋——手上這份是照舊的內容編輯的，蓋下去那次修改就不見了
+    private var azuSourceVersion: org.fossify.gallery.azu.AzuPhotoOp.Version? = null
     private val azuHistory = ArrayList<Uri>()   // 編輯步驟：第 0 個是原圖，後面是接力做出來的暫存圖
     private var azuHistoryPos = 0               // 目前停在哪一步（上一步／下一步會移動它）
     private var azuFirstLoadDone = false
@@ -362,6 +367,7 @@ class EditActivity : BaseCropActivity() {
         // Azu 相簿：記下原檔的修改時間，存檔後（覆蓋或另存）改回這個時間，相簿才不會把它排到「今天」
         // （別的 App 丟進來的 content:// 網址也查得到：文件提供者或媒體庫記的時間）
         azuSourceLastModified = AzuKeepDates.sourceTime(this, uri)
+        azuSourceVersion = azuSourceFile()?.let { org.fossify.gallery.azu.AzuPhotoOp.versionOf(it.absolutePath) }
         azuClearChainFiles()
         azuHistory.clear()
         azuHistory.add(uri!!)
@@ -1370,11 +1376,24 @@ class EditActivity : BaseCropActivity() {
     /** [markCopy]：存成副本，存好之後在相簿縮圖上標成「編輯過」（被擋下、沒存成的不標） */
     private fun saveBitmapToPath(bitmap: Bitmap, path: String, showSavingToast: Boolean, markCopy: Boolean = false) {
         ensureBackgroundThread {
+            // azu27 第七輪（Codex 第 16 項）：整次存檔（記拍攝時間、備份原圖、寫、提交、收尾）在要寫的那張和原圖的操作鎖裡做，
+            // 同一張照片的編輯、旋轉、縮小、復原一個接一個；還沒拿鎖就拿了再進來一次（見 AzuPhotoOp）
+            val photos = listOfNotNull(path, azuSourceFile()?.absolutePath)
+            if (!org.fossify.gallery.azu.AzuPhotoOp.holds(photos)) {
+                org.fossify.gallery.azu.AzuPhotoOp.run(photos) { saveBitmapToPath(bitmap, path, showSavingToast, markCopy) }
+                return@ensureBackgroundThread
+            }
             try {
                 val file = File(path)
+                val seen = org.fossify.gallery.azu.AzuPhotoOp.versionOf(file.absolutePath)
                 // Codex 審查 12/25 第 5 項：原圖 EXIF 讀不到（出錯，不是本來就沒有）就不寫。
                 // azu27 審查（Codex 第 6 項）：另存新檔也一樣（副本的拍攝日期也不能不見），只有裁切給別的 App 不管
                 val overwritingSource = azuIsSourcePath(file.absolutePath)
+                // azu27 第七輪（Codex 第 16 項）：要蓋掉的就是正在編輯的這張，可是它從打開編輯器到現在被寫過：不蓋，請使用者存副本
+                if (overwritingSource && !org.fossify.gallery.azu.AzuPhotoOp.same(azuSourceVersion, seen)) {
+                    toast(R.string.azu_edit_source_changed, android.widget.Toast.LENGTH_LONG)
+                    return@ensureBackgroundThread
+                }
                 if (!org.fossify.gallery.azu.AzuIntentGuard.mayWrite(!isCropIntent, azuExifReadFailed, datesVerified = true)) {
                     toast(azuDateFailedMessage(overwritingSource), android.widget.Toast.LENGTH_LONG)
                     return@ensureBackgroundThread
@@ -1421,7 +1440,7 @@ class EditActivity : BaseCropActivity() {
                     azuCompressTo(bitmap, file, out)
                 }) {
                     AzuSafeWrite.Result.OK -> azuAfterBitmapSaved(file, job)
-                    AzuSafeWrite.Result.FAILED -> toast(R.string.image_editing_failed)
+                    AzuSafeWrite.Result.FAILED -> azuSaveFailed(file, job, azuReplaceFailMessage(path, job.stamp))
                     AzuSafeWrite.Result.NO_DIRECT_ACCESS -> when (
                         // 記憶卡這類只能走系統文件介面的位置：一樣先寫暫存檔再用 renameDocument 換上
                         AzuSafeWrite.replaceViaSaf(this, file, prepare = { tmp -> AzuKeepDates.writeExif(this, oldExif, tmp) }, newFileTime = job.newFileTime, stamp = job.stamp) { out ->
@@ -1429,7 +1448,7 @@ class EditActivity : BaseCropActivity() {
                         }
                     ) {
                         AzuSafeWrite.Result.OK -> azuAfterBitmapSaved(file, job)
-                        AzuSafeWrite.Result.FAILED -> toast(R.string.image_editing_failed)
+                        AzuSafeWrite.Result.FAILED -> azuSaveFailed(file, job, azuReplaceFailMessage(path, job.stamp))
                         AzuSafeWrite.Result.NO_DIRECT_ACCESS -> {
                             // 換不上（檔案系統不支援改名）：直接寫（要蓋掉的檔上面已經備份）。
                             // 先在暫存區壓好、抄好 EXIF 並確認，才打開目標檔（打開就會清空），抄不進去就不碰目標檔。
@@ -1439,9 +1458,12 @@ class EditActivity : BaseCropActivity() {
                             // 原本先存寫入前版本才問授權（按取消那份就留在 App 裡），打開輸出、改時間也在寫入鎖外面
                             val encoded = azuEncodeWithExif(mustKeepDates = !isCropIntent, overwritingSource = overwritingSource) { azuCompressTo(bitmap, file, it) }
                             if (encoded != null) {
-                                azuDirectWrite(path, job.newFileTime, job.stamp, staged = encoded) { r ->
-                                    if (r.ok) azuAfterBitmapSaved(file, job) else toast(azuDirectFailMessage(r), android.widget.Toast.LENGTH_LONG)
+                                // azu27 第七輪（Codex 第 16 項）：等授權回來要核對這張還是剛剛看到的那一份（seen）、登記的拍攝時間還在
+                                azuDirectWrite(path, job.newFileTime, job.stamp, staged = encoded, seen = seen, takenOp = job.takenOp) { r ->
+                                    if (r.ok) azuAfterBitmapSaved(file, job) else azuSaveFailed(file, job, azuDirectFailMessage(r))
                                 }
+                            } else {
+                                azuSaveFailed(file, job, null)
                             }
                         }
                     }
@@ -1452,6 +1474,15 @@ class EditActivity : BaseCropActivity() {
                 showErrorToast(e)
             }
         }
+    }
+
+    /**
+     * 這次沒存成（azu27 第七輪，Codex 第 16、17 項）：登記的拍攝時間拿掉（只拿這次存檔自己登記的），照原因說
+     * （[message] 是 null = 已經說過了）
+     */
+    private fun azuSaveFailed(file: File, job: AzuSaveJob, message: String?) {
+        if (job.takenOp != 0L) org.fossify.commons.helpers.AzuTakenKeep.forget(file.absolutePath, job.takenOp)
+        if (message != null) toast(message, android.widget.Toast.LENGTH_LONG)
     }
 
     /** Azu 相簿：照目標副檔名壓縮（原本是無損 WebP 就用無損），回傳壓縮有沒有成功 */
@@ -1480,40 +1511,68 @@ class EditActivity : BaseCropActivity() {
         bitmap: Bitmap,
         uri: Uri,
         showSavingToast: Boolean,
-        isCropCommit: Boolean
+        isCropCommit: Boolean,
+        announce: Boolean = true,
     ) {
-        if (showSavingToast) {
+        // [announce]：拿了操作鎖再進來的那一次不用再說一次「儲存中」
+        if (showSavingToast && announce) {
             toast(org.fossify.commons.R.string.saving)
         }
 
         ensureBackgroundThread {
+            // azu27 第七輪（Codex 第 16 項）：整次存檔在這個位置的操作鎖裡做（對得回實際路徑就用路徑，跟用路徑寫同一張的排同一隊；
+            // 對不回來只能用網址當鍵）；還沒拿鎖就拿了再進來一次
+            val lockPath = try {
+                getRealPathFromURI(uri)
+            } catch (_: Exception) {
+                null
+            }
+            val opKey = listOf(lockPath ?: uri.toString())
+            if (!org.fossify.gallery.azu.AzuPhotoOp.holds(opKey)) {
+                org.fossify.gallery.azu.AzuPhotoOp.run(opKey) { saveBitmapToContentUri(bitmap, uri, showSavingToast, isCropCommit, announce = false) }
+                return@ensureBackgroundThread
+            }
             var encoded: File? = null
             try {
+                val toSource = !isCropCommit && !isCropIntent && uri == azuSourceUri
+                // azu27 第七輪（Codex 第 16 項）：存回正在編輯的這張，可是它從打開編輯器到現在被寫過（修改時間變了）：不蓋，請使用者存副本
+                val timeNow = if (toSource) AzuKeepDates.sourceTime(this, uri) else 0L
+                if (toSource && timeNow > 0L && azuSourceLastModified > 0L && !org.fossify.gallery.azu.AzuMediaDates.sameTime(timeNow, azuSourceLastModified)) {
+                    toast(R.string.azu_edit_source_changed, android.widget.Toast.LENGTH_LONG)
+                    return@ensureBackgroundThread
+                }
+                // azu27 第七輪（Codex 第 15 項）：先看輸出位置現在有沒有內容，再決定要守哪些規則（見 AzuIntentGuard.outputRules）。
+                // 看不出來就不寫；已經有內容的（別的 App 指定的裁切輸出也一樣）：EXIF 日期抄不進去不寫、讀不到修改時間不寫、
+                // 寫完修改時間 = 寫入前的 + 1 秒。原本別的 App 指定的輸出一律不管這些
+                val presence = if (uri == azuSourceUri) AzuSafeWrite.Presence.HAS else azuUriPresence(uri)
+                if (presence == AzuSafeWrite.Presence.UNKNOWN) {
+                    toast(R.string.azu_direct_unknown_target, android.widget.Toast.LENGTH_LONG)
+                    return@ensureBackgroundThread
+                }
+                val rules = org.fossify.gallery.azu.AzuIntentGuard.outputRules(isCropCommit, toSource, presence == AzuSafeWrite.Presence.HAS)
                 // Codex 審查 12/25 第 5 項：先在暫存區壓好、抄好 EXIF 並確認，才打開目標（"wt" 一打開就清空）。
                 // 蓋的是原本那張（不是別的 App 指定的裁切輸出）時，日期抄不進去就不寫，原檔不動
                 val quality = if (isCropCommit) 100 else 90
-                encoded = azuEncodeWithExif(mustKeepDates = !isCropCommit, overwritingSource = uri == azuSourceUri) {
+                encoded = azuEncodeWithExif(mustKeepDates = rules.mustKeepDates, overwritingSource = uri == azuSourceUri) {
                     bitmap.compress(getCompressionFormatFromUri(uri), quality, it)
                 }
                     ?: return@ensureBackgroundThread
                 // azu27 第六輪（原則 4、5；Codex 第 10 項）：存回網址也走直接寫的同一個入口（AzuSafeWrite.direct）：在寫入鎖裡
                 // 看目標現在的樣子（別的 App 指定的輸出位置讀不到 = 看不出來有沒有內容：不寫，原本當成空的新檔直接蓋）、
                 // 讀寫入前的時間、存寫入前版本、記處理中紀錄、打開、寫、讀回逐位元組比對；失敗放回，內容和修改時間都放回原值。
-                // 存回正在編輯的這張才照「內容換過 = 寫入前的時間 + 1 秒」（Codex 第 16 項）
-                val toSource = !isCropCommit && !isCropIntent && uri == azuSourceUri
+                // 存回正在編輯的這張、或輸出位置已經有內容，才照「內容換過 = 寫入前的時間 + 1 秒」（Codex 第 16 項；azu27 第七輪 Codex 第 15 項）
                 val stamp = AzuSafeWrite.Stamp()
                 var firstOpen = true
                 var openFailed = false
                 var openError: Exception? = null
-                val lockPath = try {
-                    getRealPathFromURI(uri)
-                } catch (_: Exception) {
-                    null
-                }
                 val target = AzuSafeWrite.DirectTarget(
                     file = null, uri = uri.toString(),
                     name = getFilenameFromContentUri(uri) ?: uri.lastPathSegment ?: "",
-                    presence = { if (uri == azuSourceUri) AzuSafeWrite.Presence.HAS else azuUriPresence(uri) },
+                    // 進了寫入鎖再看一次：剛剛沒有內容、現在卻有了，規則是照新檔準備的，不寫
+                    presence = {
+                        if (uri == azuSourceUri) AzuSafeWrite.Presence.HAS
+                        else org.fossify.gallery.azu.AzuIntentGuard.presenceInLock(presence, azuUriPresence(uri))
+                    },
                     open = {
                         val first = firstOpen
                         firstOpen = false
@@ -1534,7 +1593,8 @@ class EditActivity : BaseCropActivity() {
                         org.fossify.gallery.azu.AzuMediaDates.sameTime(AzuKeepDates.sourceTime(this, uri), t)
                     },
                     lockPath = lockPath,
-                    timeRule = toSource,
+                    timeRule = rules.timeRule,
+                    mustKnowTime = rules.mustKnowTime,
                 )
                 val staged: File = encoded ?: return@ensureBackgroundThread
                 encoded = null // 交給 AzuSafeWrite.direct 處理（成功、失敗都會清掉）
@@ -1568,11 +1628,13 @@ class EditActivity : BaseCropActivity() {
 
                 runOnUiThread {
                     if (isCropCommit) {
+                        // azu27 第七輪（Codex 第 15 項）：蓋掉已經有內容的輸出位置、修改時間卻沒改成，照實說
+                        if (rules.timeRule && !r.timeKept) toast(R.string.azu_saved_time_not_kept, android.widget.Toast.LENGTH_LONG)
                         finishCropResultForContent(uri)
                     } else {
                         setResult(RESULT_OK, intent)
                         // azu27 第六輪（Codex 第 9 項）：修改時間沒改成要照實說
-                        toast(if (toSource && !r.timeKept) getString(R.string.azu_saved_time_not_kept) else getString(org.fossify.commons.R.string.file_saved))
+                        toast(if (rules.timeRule && !r.timeKept) getString(R.string.azu_saved_time_not_kept) else getString(org.fossify.commons.R.string.file_saved))
                         if (azuShareAfterSave) azuShareSavedAndFinish(null, uri) else finish()
                     }
                 }
@@ -1586,8 +1648,9 @@ class EditActivity : BaseCropActivity() {
 
     /**
      * 這個網址（別的 App 指定的輸出位置）現在有沒有內容。azu27 第六輪（Codex 第 10 項）：讀不到不再當成「沒有」：
-     * 讀得到至少 1 個位元組 = 有；讀得到、是空的 = 沒有；檔案還不存在（FileNotFoundException）再問大小，0 或問不到大小欄位 = 沒有；
-     * 權限不夠、問大小也失敗 = 看不出來（不寫，免得蓋掉讀不到的內容）
+     * 讀得到至少 1 個位元組 = 有；讀得到、是空的 = 沒有；檔案還不存在（FileNotFoundException）再查這一筆的大小；
+     * 權限不夠、問大小也失敗 = 看不出來（不寫，免得蓋掉讀不到的內容）。
+     * azu27 第七輪（Codex 第 15 項）：查不到這一筆不再當成「沒有」——只有查得到、而且大小是 0 才算（見 AzuIntentGuard.presenceWhenMissing）
      */
     private fun azuUriPresence(uri: Uri): AzuSafeWrite.Presence = try {
         contentResolver.openInputStream(uri)?.use { if (it.read() >= 0) AzuSafeWrite.Presence.HAS else AzuSafeWrite.Presence.NONE }
@@ -1596,13 +1659,9 @@ class EditActivity : BaseCropActivity() {
         try {
             contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.SIZE), null, null, null)?.use { c ->
                 val i = c.getColumnIndex(android.provider.OpenableColumns.SIZE)
-                when {
-                    !c.moveToFirst() -> AzuSafeWrite.Presence.NONE
-                    i < 0 || c.isNull(i) -> AzuSafeWrite.Presence.UNKNOWN
-                    c.getLong(i) > 0L -> AzuSafeWrite.Presence.UNKNOWN
-                    else -> AzuSafeWrite.Presence.NONE
-                }
-            } ?: AzuSafeWrite.Presence.UNKNOWN
+                val found = c.moveToFirst()
+                org.fossify.gallery.azu.AzuIntentGuard.presenceWhenMissing(found, if (found && i >= 0 && !c.isNull(i)) c.getLong(i) else null)
+            } ?: org.fossify.gallery.azu.AzuIntentGuard.presenceWhenMissing(null, null)
         } catch (_: Exception) {
             AzuSafeWrite.Presence.UNKNOWN
         }

@@ -66,6 +66,12 @@ object AzuTempFiles {
         } catch (ignored: Exception) {
         }
         AzuSafeWrite.onRescued = { name, r -> AzuNotice.postImportant(name + "\n" + app.azuDirectFailMessage(r)) }
+        // azu27 第七輪（Codex 第 17 項）：寫進既有檔那條（AzuSafeWrite.replace）現在也走直接寫的交易，處理中紀錄一樣要記
+        // 寫入前媒體庫的拍攝時間（被砍掉、救回之後核對用）
+        AzuSafeWrite.takenProbe = { path -> AzuDirectJournal.takenCode(org.fossify.commons.helpers.AzuTakenKeep.before(app, path)) }
+        // azu27 第七輪（Codex 第 11 項）：有留原圖的照片，App 每寫一次就記「最後寫進去的是哪一份」，復原時拿來證明身分
+        AzuSafeWrite.tracked = { path -> AzuOriginals.tracks(app, path) }
+        AzuSafeWrite.onWritten = { path, before, wrote -> AzuOriginals.noteWritten(app, path, before, wrote) }
         val cache = app.cacheDir ?: return
         Thread {
             // 上次直接寫到一半被砍掉的：先照紀錄放回或匯出（要用暫存區的檔比對，所以在清暫存區之前做）
@@ -89,7 +95,11 @@ object AzuTempFiles {
             // 編輯存檔、旋轉、調整尺寸寫到一半被砍掉時，照片資料夾裡留下的隱藏暫存檔
             // 抄進原檔抄到一半被砍掉、這次補抄好的：換縮圖鍵（不然格子還是舊圖），請媒體庫重新量大小（修改時間已改回原本的）
             try {
-                val fixed = AzuSafeWrite.cleanupLeftovers()
+                // azu27 第七輪（Codex 第 17 項）：舊版留下的「抄進原檔抄到一半」紀錄，證明不了照片還停在抄到一半的樣子就不碰它，
+                // 那次編輯的結果另存出去，並告訴使用者
+                val fixed = AzuSafeWrite.cleanupLeftovers(setAside = { name ->
+                    AzuNotice.postImportant(app.getString(R.string.azu_old_save_set_aside, name, AzuRescueExport.shownPath))
+                })
                 if (fixed.isNotEmpty()) {
                     val app = context.applicationContext
                     fixed.forEach { AzuThumbKeys.contentChanged(it.path) }

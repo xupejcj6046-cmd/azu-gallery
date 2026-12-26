@@ -242,9 +242,14 @@ internal fun BaseSimpleActivity.azuShowCreateDocumentDialogSdk30(path: String, a
 
 /**
  * 輪到時（主執行緒）：Android/data、obb 這類 App 拿不到授權的位置，只能說明（可以順便打開系統的檔案管理）。
- * 這個說明不會有系統結果回來，顯示完就算沒拿到授權（原本回呼一直等不到，現在會卡住後面排隊的要求）。
+ * 這個說明不會有系統結果回來，一律算沒拿到授權（原本回呼一直等不到，會卡住後面排隊的要求）。
+ * azu27 第七輪（Claude 小問題 8）：說明框關掉（確定、取消、返回鍵、點外面）才結束這個要求。原本一顯示就結束：
+ * 說明框還開著，後面排隊的系統確認就疊上來。按「打開系統的檔案管理」、而且真的打開了的，記成已送出（跟送出系統畫面一樣）：
+ * 使用者從檔案管理回來才結束（結果不明，照樣算沒拿到授權），中間不會有別的系統確認跳出來。打不開的照說明框關掉處理。
  */
-fun BaseSimpleActivity.azuShowAndroidSAFDialog(path: String, openInSystemAppAllowed: Boolean = false) {
+internal fun BaseSimpleActivity.azuShowAndroidSAFDialog(path: String, ask: org.fossify.commons.helpers.AzuSystemAsk.Ask, openInSystemAppAllowed: Boolean = false) {
+    var opened = false
+    val closed = { if (!opened) azuPickerFailed(ask) }
     if (!openInSystemAppAllowed) {
         ConfirmationDialog(
             this,
@@ -252,7 +257,7 @@ fun BaseSimpleActivity.azuShowAndroidSAFDialog(path: String, openInSystemAppAllo
             R.string.confirm_storage_access_restricted_text,
             positive = android.R.string.ok,
             negative = 0
-        ) {}
+        ) {}.onDismiss(closed)
     } else {
         ConfirmationAdvancedDialog(
             this,
@@ -263,17 +268,19 @@ fun BaseSimpleActivity.azuShowAndroidSAFDialog(path: String, openInSystemAppAllo
         ) { success ->
             if (success) {
                 val uri = createAndroidDataOrObbUri(path)
-                launchSystemFileManager(uri)
+                // 這個要求還在進行中才記得成已送出；已經結束了（等太久…）照樣打開，只是不再擋後面的
+                if (launchSystemFileManager(uri) && org.fossify.commons.helpers.AzuSystemAsk.sending(ask)) opened = true
             }
-        }
+        }.onDismiss(closed)
     }
 }
 
 /**
  * Launch system file manager by testing different possible intents depending on the device
  * Each intent is tested in a OR condition which allows to stop at the first successful one
+ * Azu 相簿（azu27 第七輪）：回傳有沒有打開（原本不回傳）
  */
-fun BaseSimpleActivity.launchSystemFileManager(uri: Uri) {
+fun BaseSimpleActivity.launchSystemFileManager(uri: Uri): Boolean {
     if (
         startIntentForUriAction(
             uri,
@@ -294,9 +301,10 @@ fun BaseSimpleActivity.launchSystemFileManager(uri: Uri) {
         startIntentForUriAction(uri, "android.provider.action.BROWSE", null) ||
         startIntentForUriAction(uri, "android.provider.action.BROWSE_DOCUMENT_ROOT", null)
     ) {
-        return
+        return true
     } else {
         toast(R.string.confirm_storage_access_restricted_text_not_found)
+        return false
     }
 }
 
@@ -1172,6 +1180,9 @@ fun BaseSimpleActivity.renameFile(
                     }
                     val azuNewName = newPath.getFilenameFromPath()
                     val azuSizeBefore = if (azuIsFile) File(oldPath).length() else 0L
+                    // azu27 第七輪（Codex 第 29 項）：改名前先記下檔案身分；只改大小寫的（新舊路徑在記憶卡上多半是同一個位置）另外證明
+                    val azuIdBefore = if (azuIsFile) org.fossify.commons.helpers.AzuTakenKeep.fileId(oldPath) else null
+                    val azuCaseOnly = oldPath != newPath && oldPath.equals(newPath, ignoreCase = true)
                     // azu27 第六輪（Codex 第 19 項）：新名字原本就有檔案（只改大小寫的除外）就不改：系統會自己換成別的名字，
                     // 查不到實際名字時，分不出新路徑上那張是不是這張（會把這張的拍攝時間登記到別張）
                     val azuNewWasFree = oldPath.equals(newPath, ignoreCase = true) || !getDoesFilePathExist(newPath)
@@ -1203,7 +1214,21 @@ fun BaseSimpleActivity.renameFile(
                         val azuOldGone = oldPath.equals(newPath, ignoreCase = true) || !getDoesFilePathExist(oldPath)
                         val azuNewExists = getDoesFilePathExist(newPath)
                         val azuNewSize = if (azuNewExists) File(newPath).length() else 0L
-                        if (!org.fossify.commons.helpers.AzuRenameCheck.renamedAsAsked(azuNewName, azuActualName, azuNewExists, azuNewSize, azuSizeBefore, azuOldGone, azuNewWasFree)) {
+                        // azu27 第七輪（Codex 第 29 項）：系統沒回報名字、或只改大小寫時，「新路徑在、一樣大、舊路徑不在」證明不了
+                        // 是同一張、真的改成了這個名字：一般改名看新路徑上的是不是原本那個檔；只改大小寫看資料夾裡實際列出來的名字
+                        // （大小寫要完全一樣、舊名字要不在了）。證明不了就當沒改成：不登記拍攝時間、不改媒體庫的路徑
+                        val azuSameFile = org.fossify.commons.helpers.AzuRenameCheck.sameFile(azuIdBefore, org.fossify.commons.helpers.AzuTakenKeep.fileId(newPath))
+                        val azuExactName = if (azuActualName == null || azuCaseOnly) {
+                            val azuListed = try {
+                                File(newPath).parentFile?.list()
+                            } catch (e: Exception) {
+                                null
+                            }
+                            org.fossify.commons.helpers.AzuRenameCheck.listedExactly(azuListed, azuNewName, if (azuCaseOnly) oldPath.getFilenameFromPath() else null)
+                        } else {
+                            null
+                        }
+                        if (!org.fossify.commons.helpers.AzuRenameCheck.renamedAsAsked(azuNewName, azuActualName, azuNewExists, azuNewSize, azuSizeBefore, azuOldGone, azuNewWasFree, azuSameFile, azuExactName, azuCaseOnly)) {
                             if (azuRenamed != null && azuActualName != null && azuActualName != azuNewName) {
                                 try {
                                     DocumentsContract.renameDocument(applicationContext.contentResolver, azuRenamed, oldPath.getFilenameFromPath())

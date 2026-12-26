@@ -120,6 +120,9 @@ object AzuRescueCopy {
     /** 這次編輯的結果匯出時的檔名：「檔名-編輯後.副檔名」 */
     fun editedName(name: String): String = tagged(name, "編輯後")
 
+    /** 復原時證明不了、留著的原圖另存出去的檔名：「檔名-原圖.副檔名」（azu27 第七輪，Codex 第 11 項） */
+    fun originalName(name: String): String = tagged(name, "原圖")
+
     /** 跟當初記下的對不上的救援檔匯出時的檔名：「檔名-可能不完整.副檔名」 */
     fun damagedName(name: String): String = tagged(name, "可能不完整")
 
@@ -137,7 +140,9 @@ object AzuRescueCopy {
      * 「after-」開頭的是編輯結果，檔名標「編輯後」
      */
     fun orphanName(fileName: String, time: Long): String {
-        val ext = fileName.substringAfterLast('.', "").let { if (it.isEmpty() || it.length > 5) "" else ".$it" }
+        // 寫進既有檔用的暫存檔叫「.原檔名.計數.azusave.tmp」（見 AzuSafeWrite.replace）：副檔名要看「原檔名」那一段的
+        val plain = if (fileName.endsWith(".azusave.tmp")) fileName.removeSuffix(".azusave.tmp").substringBeforeLast('.', "") else fileName
+        val ext = plain.substringAfterLast('.', "").let { if (it.isEmpty() || it.length > 5) "" else ".$it" }
         val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date(time))
         val kind = if (fileName.startsWith("after-")) "-編輯後" else ""
         return "阿梓相簿救回-$stamp$kind$ext"

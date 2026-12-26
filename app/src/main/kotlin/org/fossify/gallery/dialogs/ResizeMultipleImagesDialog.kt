@@ -100,11 +100,13 @@ class ResizeMultipleImagesDialog(
                         // azu27 第五輪（Codex 第 10 項）：由 AzuSafeWrite 在寫入鎖裡讀、算、改，[stamp] 記下實際用的（原本在這裡先讀時間）
                         val stamp = org.fossify.gallery.azu.AzuSafeWrite.Stamp()
                         // azu27 第六輪（Codex 第 15 項）：一張一張等真正的結果（直接寫的那條要先問授權、在背景寫完才回來；
-                        // 原本不等，先算失敗數、先掃描，晚到的結果還會改到清單）。授權框開著可能等很久，所以不設時限
-                        val finished = java.util.concurrent.CountDownLatch(1)
-                        try {
-                            resizeImage(path, path, size, quiet = true, stamp = stamp) {
-                                if (it) {
+                        // 原本不等，先算失敗數、先掃描，晚到的結果還會改到清單）。授權框開著可能等很久，所以不設時限。
+                        // azu27 第七輪（Codex 第 28 項）：原本每張一個 CountDownLatch、await() 沒有結束條件——回呼裡丟例外就數不到，
+                        // 畫面關掉了結果不來也永遠等下去。改用 AzuOneResult：結果只算一次、丟例外也算完成；畫面已經關掉還沒有結果
+                        // 就整批停（不開始下一張）；不等了之後才到的成功結果，那一張自己補掃描、補時間
+                        val one = org.fossify.gallery.azu.AzuOneResult<Boolean>(
+                            onResult = { ok ->
+                                if (ok) {
                                     synchronized(pathsToRescan) {
                                         pathsToRescan.add(path)
                                         stamps[path] = stamp
@@ -113,16 +115,21 @@ class ResizeMultipleImagesDialog(
                                         progressView.progress = i + 1
                                     }
                                 }
-                                finished.countDown()
-                            }
+                            },
+                            onLate = { ok -> if (ok) rescanPathsAndUpdateLastModified(arrayListOf(path), mapOf(path to stamp)) {} },
+                        )
+                        try {
+                            resizeImage(path, path, size, quiet = true, stamp = stamp) { one.finish(it) }
                         } catch (e: OutOfMemoryError) {
                             toast(org.fossify.commons.R.string.out_of_memory_error)
-                            finished.countDown()
+                            one.finish(false)
                         } catch (e: Exception) {
                             showErrorToast(e)
-                            finished.countDown()
+                            one.finish(false)
                         }
-                        finished.await()
+                        if (!one.await(gone = { isDestroyed || isFinishing })) break
+                        // 寫入授權被拒絕（或問不出來）：後面每一張也會一樣，整批停，不再一張一張問
+                        if (stamp.direct?.why == org.fossify.gallery.azu.AzuSafeWrite.Why.DENIED) break
                     }
 
                     val failureCount = imagePaths.size - pathsToRescan.size
@@ -138,7 +145,11 @@ class ResizeMultipleImagesDialog(
 
                     rescanPathsAndUpdateLastModified(pathsToRescan, stamps) {
                         activity.runOnUiThread {
-                            dialog?.dismiss()
+                            // 畫面可能已經關掉了（對話框跟著沒了）
+                            try {
+                                dialog?.dismiss()
+                            } catch (ignored: Exception) {
+                            }
                             callback.invoke()
                         }
                     }

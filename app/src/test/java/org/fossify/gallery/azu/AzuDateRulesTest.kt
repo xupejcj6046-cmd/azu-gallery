@@ -1,5 +1,6 @@
 package org.fossify.gallery.azu
 
+import org.fossify.commons.helpers.AzuHash
 import org.fossify.commons.helpers.AzuTakenKeep
 import org.fossify.commons.helpers.AzuTakenKeep.Taken
 import org.fossify.gallery.models.DateTaken
@@ -123,25 +124,35 @@ class AzuDateRulesTest {
     }
 
     @Test
-    fun sameAsBackup_tellsThisPhotosDateFromAnotherPhotos() {
-        val exif2020 = AzuOriginals.ExifTaken(true, a2020)
-        val none = AzuOriginals.ExifTaken(true, null)
-        val unreadable = AzuOriginals.ExifTaken(false, null)
-        val hour = 3600 * 1000L
-        // 原圖有拍攝時間：系統當 UTC 算（差 8 小時）、用檔案時間（差不到 1 天）都還是這張的
-        assertTrue(AzuOriginals.sameAsBackup(exif2020, exif2020, Taken.Value(a2020)))
-        assertTrue(AzuOriginals.sameAsBackup(exif2020, exif2020, Taken.Value(a2020 + 8 * hour)))
-        assertTrue(AzuOriginals.sameAsBackup(exif2020, none, Taken.Value(a2020 - 30 * hour)))
-        // 2025 年的別張蓋過來：差好幾年，不是這張的；NULL、0、沒有這一筆也確認不了
-        assertFalse(AzuOriginals.sameAsBackup(exif2020, AzuOriginals.ExifTaken(true, b2025), Taken.Value(b2025)))
-        assertFalse(AzuOriginals.sameAsBackup(exif2020, exif2020, Taken.Value(a2020 + 3 * 24 * hour)))
-        listOf(Taken.Null, Taken.Zero, Taken.Absent, Taken.Failed).forEach { assertFalse("$it", AzuOriginals.sameAsBackup(exif2020, exif2020, it)) }
-        // 原圖沒有拍攝時間（截圖）：現在這張也沒有才算（現在這張有的話多半是別張蓋過來的）
-        assertTrue(AzuOriginals.sameAsBackup(none, none, Taken.Value(b2025)))
-        assertFalse(AzuOriginals.sameAsBackup(none, AzuOriginals.ExifTaken(true, b2025), Taken.Value(b2025)))
-        assertFalse(AzuOriginals.sameAsBackup(none, unreadable, Taken.Value(b2025)))
-        // 原圖讀不到 EXIF：沒辦法確定
-        assertFalse(AzuOriginals.sameAsBackup(unreadable, exif2020, Taken.Value(a2020)))
+    fun revertIdentity_isProvenByContent_notByHowCloseTheDatesAre() {
+        // azu27 第七輪（Codex 第 11 項）。這裡原本是 sameAsBackup_tellsThisPhotosDateFromAnotherPhotos：釘住「拍攝日期接不接近」
+        // 來認照片的規則（差 8 小時、差不到 1 天都算同一張；兩張都沒有 EXIF 也算）。那個規則本身就是問題——同一天拍的另一張
+        // 蓋過來會被當成這張，復原時借用別張的日期。規則和那幾個函式（sameAsBackup、identityForRevert、ExifTaken）都拿掉了，
+        // 測試換成更嚴的：只有內容雜湊接得上（備份時記的原圖 → App 最後寫進去的那一份 = 照片現在的內容）才在原位復原，
+        // 日期完全不看。照情境跑的行為測試在 AzuRevertProofTest（Codex 第八節那兩個 P0）
+        val original = AzuHash.Copied(4000L, "a".repeat(64))
+        val edited = AzuHash.Copied(3000L, "b".repeat(64))
+        // 同一天拍的另一張：大小都一樣，內容不同
+        val other = AzuHash.Copied(3000L, "c".repeat(64))
+        val marks = AzuOriginals.Marks(original, edited)
+        assertEquals(AzuOriginals.Revert.InPlace, AzuOriginals.planRevert(marks, original, edited))
+        // 舊規則會放行的（日期一樣、差 8 小時、差不到 1 天、兩張都沒有 EXIF）：現在這張不是 App 最後寫的那一份就不在原位復原
+        assertEquals(AzuOriginals.Revert.SaveCopy(AzuOriginals.Unproven.CHANGED), AzuOriginals.planRevert(marks, original, other))
+        // 舊版留下的備份（沒有身分紀錄）、讀不到現在的內容、App 兩次寫入之間被改過：都證明不了
+        assertEquals(AzuOriginals.Revert.SaveCopy(AzuOriginals.Unproven.OLD_BACKUP), AzuOriginals.planRevert(null, original, edited))
+        assertEquals(AzuOriginals.Revert.SaveCopy(AzuOriginals.Unproven.CHANGED), AzuOriginals.planRevert(marks, original, null))
+        assertEquals(AzuOriginals.Revert.SaveCopy(AzuOriginals.Unproven.CHANGED), AzuOriginals.planRevert(AzuOriginals.Marks(original, null), original, edited))
+        // 留著的原圖讀不到、跟備份時記的不一樣：不復原
+        assertEquals(AzuOriginals.Revert.BackupDamaged, AzuOriginals.planRevert(marks, null, edited))
+        assertEquals(AzuOriginals.Revert.BackupDamaged, AzuOriginals.planRevert(marks, edited, edited))
+        // 核對的函式根本拿不到日期：只收三份雜湊
+        val orig = code("azu/AzuOriginals.kt")
+        assertTrue(orig.contains("fun planRevert(marks: Marks?, backup: AzuHash.Copied?, current: AzuHash.Copied?): Revert = when {"))
+        listOf("sameAsBackup", "identityForRevert", "ExifTaken", "SAME_PHOTO_WINDOW_MS").forEach { assertFalse(it, orig.contains(it)) }
+        // 另存原圖那條（證明不了）不登記任何拍攝時間、不碰 App 日期表
+        val copy = orig.substringAfter("is Revert.SaveCopy -> {").substringBefore("Revert.InPlace -> {")
+        assertTrue(copy.contains("io.export(request)"))
+        assertFalse(copy.contains("keepForRevert(") || copy.contains("AzuTakenKeep.") || copy.contains("restoreAppDate") || copy.contains("io.takenNow"))
     }
 
     @Test
@@ -211,23 +222,36 @@ class AzuDateRulesTest {
 
     @Test
     fun revertFlowUsesTheBackupDates() {
-        val pager = code("activities/ViewPagerActivity.kt")
-        val revert = pager.substringAfter("private fun azuRevertOriginal() {").substringBefore("\n    private fun azuRevertDirect(")
+        // azu27 第七輪（Codex 第 11、16 項）：復原的流程從看圖頁搬進 AzuOriginals.revert（不碰畫面，照情境跑的行為測試在
+        // AzuRevertProofTest，比只看原始碼的順序嚴）。這裡照新的位置釘住順序和接線：讀備份記的日期、登記在寫之前；
+        // 查不到就停手（不寫）；寫好了才 commit、放回 App 日期表；看圖頁給它的就是備份時記的日期
+        val orig = code("azu/AzuOriginals.kt")
+        val revert = orig.substringAfter("fun revert(path: String, backup: File, confirmed: Revert, io: RevertIo): Reverted = AzuPhotoOp.run(path) {")
+            .substringBefore("\n    /** 復原完成後呼叫")
         assertTrue(revert.length > 200)
-        // 寫回之前讀備份記的日期、登記；寫好了 commit、放回 App 日期表；舊的 start(path) 不再用
-        assertTrue(revert.indexOf("AzuOriginals.datesFor(this, backup)") in 0 until revert.indexOf("AzuOriginals.writeBack("))
-        assertTrue(revert.indexOf("AzuOriginals.keepForRevert(path, dates, identity = AzuOriginals.identityForRevert(backup, File(path)))") in 0 until revert.indexOf("AzuOriginals.writeBack("))
+        val inPlace = revert.substringAfter("Revert.InPlace -> {")
+        val write = inPlace.indexOf("io.write(backup, File(path), stamp, expect)")
+        assertTrue(inPlace.indexOf("val dates = io.dates()") in 0 until write)
+        assertTrue(inPlace.indexOf("keepForRevert(path, dates, io.sdk, identity = { true }, current = io.takenNow) ?: return@run Reverted.DateUnsure") in 0 until write)
+        val ok = inPlace.substringAfter("AzuSafeWrite.Result.OK -> {").substringBefore("}")
+        assertTrue(ok.indexOf("AzuTakenKeep.commit(path, takenOp)") in 0 until ok.indexOf("io.restoreAppDate(dates)"))
+        val pager = code("activities/ViewPagerActivity.kt")
+        val confirmed = pager.substringAfter("private fun azuRevertConfirmed(").substringBefore("\n    private fun ")
+        assertTrue(confirmed.contains("dates = { AzuOriginals.datesFor(this, backup) },"))
+        assertTrue(confirmed.contains("takenNow = { org.fossify.commons.helpers.AzuTakenKeep.before(this, path) },"))
+        assertTrue(confirmed.contains("restoreAppDate = { dates -> AzuOriginals.restoreAppDate(this, path, dates) },"))
         // 停手時說清楚是拍攝日期確認不了（原本借用「讀不到原本的拍攝日期」那句）
-        assertTrue(revert.indexOf("toast(R.string.azu_revert_date_unsure, Toast.LENGTH_LONG)") in 0 until revert.indexOf("AzuOriginals.writeBack("))
-        assertFalse(revert.contains("AzuTakenKeep.start(this, path)"))
-        val ok = revert.substringAfter("AzuSafeWrite.Result.OK -> {").substringBefore("}")
-        assertTrue(ok.indexOf("AzuTakenKeep.commit(path, takenOp)") < ok.indexOf("AzuOriginals.restoreAppDate(this, path, dates)"))
+        assertTrue(confirmed.contains("AzuOriginals.Reverted.DateUnsure -> toast(R.string.azu_revert_date_unsure, Toast.LENGTH_LONG)"))
+        // 舊的 start(path)、看圖頁自己寫回、靠日期認照片的寫法都不再用
+        val flow = pager.substringAfter("private fun azuRevertOriginal() {").substringBefore("\n    override fun onActivityResult(")
+        assertTrue(flow.length > 200)
+        assertFalse(flow.contains("AzuTakenKeep.start(this, path)"))
+        assertFalse(flow.contains("identityForRevert") || flow.contains("AzuOriginals.writeBack(") || flow.contains("AzuOriginals.keepForRevert("))
         // 直接寫回（azu27 第六輪：原本的 azuRevertBySafWrite 併進 azuRevertDirect）：寫成功才 commit、放回 App 日期表
         val direct = pager.substringAfter("private fun azuRevertDirect(").substringBefore("\n    override fun ")
         assertTrue(direct.indexOf("if (!r.ok) {") in 0 until direct.indexOf("AzuTakenKeep.commit(path, takenOp)"))
         assertTrue(direct.indexOf("AzuTakenKeep.commit(path, takenOp)") in 0 until direct.indexOf("AzuOriginals.restoreAppDate(this, path, dates)"))
         // 備份時記、刪備份時一起清
-        val orig = code("azu/AzuOriginals.kt")
         val backup = orig.substringAfter("fun backupOrWhy(context: Context, path: String").substringBefore("\n    /**")
         assertTrue(backup.indexOf("readDates()") in 0 until backup.indexOf("copyOriginal("))
         assertTrue(backup.contains("datesPrefs(context).edit().putString(dst.name, encodeDates(dates)).commit()"))

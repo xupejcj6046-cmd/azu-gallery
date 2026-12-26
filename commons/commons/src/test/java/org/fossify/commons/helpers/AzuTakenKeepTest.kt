@@ -138,6 +138,116 @@ class AzuTakenKeepTest {
         assertNull(AzuTakenKeep.sourceOf(p, 11L, idA))
     }
 
+    // ---------------- azu27 第七輪（Codex 第 16 項） ----------------
+
+    @Test
+    fun aFailedOlderOperationDoesNotForgetTheNewerOnesEntry() {
+        // 同一張照片兩個操作：先登記的那個失敗了，不能把後登記的那一筆清掉（原本失敗一律 forget(listOf(path))，不看是誰登記的）
+        val p = "/sdcard/DCIM/a.jpg"
+        val old = AzuTakenKeep.newOp()
+        AzuTakenKeep.keep(p, Taken.Value(systemUtc), old, now = 100L)
+        val newer = AzuTakenKeep.newOp()
+        AzuTakenKeep.keep(p, Taken.Value(phoneTz), newer, now = 200L)
+        assertFalse(AzuTakenKeep.forget(p, old))
+        assertTrue(AzuTakenKeep.commit(p, newer, idA, 300L))
+        assertEquals(true to Taken.Value(phoneTz), AzuTakenKeep.peekForTest(p, 400L, idA))
+        // 沒有這個路徑的、不是它登記的：都不動
+        assertFalse(AzuTakenKeep.forget("/sdcard/DCIM/other.jpg", newer))
+        assertEquals(true to Taken.Value(phoneTz), AzuTakenKeep.peekForTest(p, 450L, idA))
+        // 自己登記的才拿得掉，拿掉就沒有了
+        assertTrue(AzuTakenKeep.forget(p, newer))
+        assertEquals(false to null, AzuTakenKeep.peekForTest(p, 500L, idA))
+        assertFalse(AzuTakenKeep.forget(p, newer))
+    }
+
+    @Test
+    fun aLongWaitRenewsItsOwnEntry_orLearnsItIsGone() {
+        val p = "/sdcard/DCIM/a.jpg"
+        val t0 = 10_000_000_000L
+        val wait = 20 * 60_000L
+        // 對照：沒重新起算，等 20 分鐘才寫完，commit 成功但掃描時已經用不了（放不回原本的值）
+        val plain = AzuTakenKeep.newOp()
+        AzuTakenKeep.keep(p, Taken.Value(systemUtc), plain, now = t0)
+        assertTrue(AzuTakenKeep.commit(p, plain, idA, t0 + wait + 1_000))
+        assertEquals(false to null, AzuTakenKeep.peekForTest(p, t0 + wait + 5_000, idA))
+        AzuTakenKeep.clearForTest()
+        // 等授權回來、寫之前重新起算：寫完 commit，掃描時放得回去
+        val op = AzuTakenKeep.newOp()
+        AzuTakenKeep.keep(p, Taken.Value(systemUtc), op, source = "/sdcard/DCIM/src.jpg", now = t0)
+        assertTrue(AzuTakenKeep.renew(p, op, t0 + wait))
+        assertEquals("重新起算不等於寫完了", false to null, AzuTakenKeep.peekForTest(p, t0 + wait + 500, idA))
+        assertTrue(AzuTakenKeep.commit(p, op, idA, t0 + wait + 1_000))
+        assertEquals(true to Taken.Value(systemUtc), AzuTakenKeep.peekForTest(p, t0 + wait + 5_000, idA))
+        assertEquals("來源也還在", "/sdcard/DCIM/src.jpg", AzuTakenKeep.sourceOf(p, t0 + wait + 5_000, idA))
+        // 已經 commit 的不重新起算（那是寫完的，不是還在等的）
+        assertFalse(AzuTakenKeep.renew(p, op, t0 + wait + 6_000))
+        // 那一筆被別的動作換掉了：回傳 false（呼叫的地方不能照舊寫）
+        val a = AzuTakenKeep.newOp()
+        val b = AzuTakenKeep.newOp()
+        AzuTakenKeep.keep(p, Taken.Value(systemUtc), a, now = t0)
+        AzuTakenKeep.keep(p, Taken.Value(phoneTz), b, now = t0 + 1)
+        assertFalse(AzuTakenKeep.renew(p, a, t0 + 2))
+        assertTrue(AzuTakenKeep.renew(p, b, t0 + 2))
+        // 被清掉了（手動修正拍攝日期、過期）：回傳 false
+        AzuTakenKeep.forget(listOf(p))
+        assertFalse(AzuTakenKeep.renew(p, b, t0 + 3))
+    }
+
+    @Test
+    fun aSecondActionRightAfterTheFirstSeesTheOriginalNotTheRescannedValue() {
+        // 連按兩次旋轉（Android 8～10）：第二次開始時，第一次的掃描可能已經把媒體庫改成系統重算的值、還沒放回去。
+        // 第一次登記、已經寫完的值還在：第二次拿它當「原本的」，不查媒體庫
+        val p = "/sdcard/DCIM/a.jpg"
+        val t = 20_000_000_000L
+        AzuTakenKeep.keepCommitted(p, Taken.Value(systemUtc), id = idA, now = t)
+        assertEquals(Taken.Value(systemUtc), AzuTakenKeep.pendingOriginal(p, t + 2_000, idA))
+        // 掃描用掉之後也一樣（只看不動；晚到的掃描可能又把媒體庫改掉），超過「用掉後 1 分鐘」也還是它
+        assertEquals(true to Taken.Value(systemUtc), AzuTakenKeep.takeForTest(p, t + 3_000, idA))
+        assertEquals(Taken.Value(systemUtc), AzuTakenKeep.pendingOriginal(p, t + 5 * 60_000L, idA))
+        assertEquals("只看不動：一般掃描照原本的規則（用掉後 1 分鐘內）", true to Taken.Value(systemUtc), AzuTakenKeep.peekForTest(p, t + 30_000, idA))
+        // 檔案換了（同一路徑換上別張）、現在拿不到身分、超過保留時間、時鐘倒退：不用（回頭查媒體庫）
+        assertNull(AzuTakenKeep.pendingOriginal(p, t + 2_000, idB))
+        assertNull(AzuTakenKeep.pendingOriginal(p, t + 2_000, null))
+        assertNull(AzuTakenKeep.pendingOriginal(p, t + 10 * 60_000L + 1, idA))
+        assertNull(AzuTakenKeep.pendingOriginal(p, t - 1, idA))
+        assertNull("沒登記過的路徑", AzuTakenKeep.pendingOriginal("/sdcard/DCIM/none.jpg", t, idA))
+        // 還沒 commit（動作還在做）：不用
+        AzuTakenKeep.clearForTest()
+        AzuTakenKeep.keep(p, Taken.Value(systemUtc), AzuTakenKeep.newOp(), now = t)
+        assertNull(AzuTakenKeep.pendingOriginal(p, t + 1, idA))
+        // commit 時拿不到檔案身分：認不出是不是同一個檔，不用
+        AzuTakenKeep.clearForTest()
+        AzuTakenKeep.keepCommitted(p, Taken.Value(systemUtc), id = null, now = t)
+        assertNull(AzuTakenKeep.pendingOriginal(p, t + 1, null))
+        assertNull(AzuTakenKeep.pendingOriginal(p, t + 1, idA))
+        // 原本是 NULL 也是知道的值；查詢失敗、沒有這一筆、0 不是
+        AzuTakenKeep.clearForTest()
+        AzuTakenKeep.keepCommitted(p, Taken.Null, id = idA, now = t)
+        assertEquals(Taken.Null, AzuTakenKeep.pendingOriginal(p, t + 1, idA))
+        listOf(Taken.Failed, Taken.Absent, Taken.Zero).forEach { unknown ->
+            AzuTakenKeep.clearForTest()
+            AzuTakenKeep.keepCommitted(p, unknown, id = idA, now = t)
+            assertNull(unknown.toString(), AzuTakenKeep.pendingOriginal(p, t + 1, idA))
+        }
+        // 手動修正拍攝日期之後：不用
+        AzuTakenKeep.clearForTest()
+        AzuTakenKeep.keepCommitted(p, Taken.Value(systemUtc), id = idA, now = t)
+        AzuTakenKeep.forget(listOf(p))
+        assertNull(AzuTakenKeep.pendingOriginal(p, t + 1, idA))
+        // 動作前的值：Android 8～10 先看上一個動作記的，沒有才查媒體庫；Android 11 以上只查媒體庫。
+        // 讀回確認（回收桶還原後的確認、3 秒後的延遲檢查）看的是媒體庫現在的值，不能拿記的值自己比自己
+        val keep = src("org/fossify/commons/helpers/AzuTakenKeep.kt")
+        assertTrue(keep.contains("fun before(context: Context, path: String): Taken = (if (mayWriteTaken()) pendingOriginal(path) else null) ?: stored(context, path)"))
+        assertTrue(keep.contains("fun stored(context: Context, path: String): Taken = queryRows(context, listOf(path)).taken(path)"))
+        assertTrue(keep.substringAfter("fun settled(").substringBefore("\n    }").contains("val now = stored(context, path)"))
+        val recheck = keep.substringAfter("private fun scheduleRecheck(").substringBefore("\n    /**")
+        assertTrue(recheck.contains("decide(wanted, stored(app, path))"))
+        assertFalse(recheck.contains("before(app, path)"))
+        // 動作開始登記用的是「原本的值」
+        assertTrue(keep.substringAfter("fun startOrNull(").substringBefore("\n    }").contains("val taken = before(context, from)"))
+        assertTrue(keep.substringAfter("fun start(context: Context").substringBefore("\n    }").contains("keep(path, before(context, from), op"))
+    }
+
     @Test
     fun snapshotIsOnlyTrustedWhenTheRowDescribesThisFile() {
         assertTrue(AzuTakenKeep.trustSnapshot(95366L, 95366L))
@@ -346,12 +456,13 @@ class AzuTakenKeepTest {
     @Test
     fun sdCardRenameAlsoKeepsTheDate() {
         // azu27 審查（Codex 第 14 項）：記憶卡（Android 8～10 走 SAF）改名：改名前查好，確定新名字在了才登記，再掃描
-        // （azu27 第五輪 Codex 第 20 項：「新名字在了」改成核對真的改成要的名字、是同一張，見 AzuRenameCheckTest）
+        // （azu27 第五輪 Codex 第 20 項：「新名字在了」改成核對真的改成要的名字、是同一張，見 AzuRenameCheckTest；
+        // 第七輪 Codex 第 29 項：核對多帶檔案身分、實際列出來的名字、是不是只改大小寫——釘的那一句跟著多三項）
         val act = src("org/fossify/commons/extensions/Activity.kt")
         val saf = act.substringAfter("} else if (needsStupidWritePermissions(newPath)) {").substringBefore("} else renameCasually(")
         val before = saf.indexOf("AzuTakenKeep.before(applicationContext, oldPath)")
         val rename = saf.indexOf("DocumentsContract.renameDocument(")
-        val exists = saf.indexOf("if (!org.fossify.commons.helpers.AzuRenameCheck.renamedAsAsked(azuNewName, azuActualName, azuNewExists, azuNewSize, azuSizeBefore, azuOldGone, azuNewWasFree)) {")
+        val exists = saf.indexOf("if (!org.fossify.commons.helpers.AzuRenameCheck.renamedAsAsked(azuNewName, azuActualName, azuNewExists, azuNewSize, azuSizeBefore, azuOldGone, azuNewWasFree, azuSameFile, azuExactName, azuCaseOnly)) {")
         val keep = saf.indexOf("AzuTakenKeep.keepCommitted(newPath, takenBefore, source = oldPath)")
         val scan = saf.indexOf("rescanPaths(arrayListOf(oldPath, newPath))")
         assertTrue(before in 0 until rename)

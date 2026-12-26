@@ -842,14 +842,10 @@ abstract class BaseSimpleActivity : EdgeToEdgeActivity() {
             callback(true)
             false
         } else if (azuNeedsAndroidSAFDialog(path)) {
-            // Android/data、obb 這類位置 App 拿不到授權，只能說明：顯示完就算這次沒授權（原本回呼永遠等不到）
+            // Android/data、obb 這類位置 App 拿不到授權，只能說明（原本回呼永遠等不到）。
+            // azu27 第七輪（Claude 小問題 8）：說明框關掉才算這次沒授權、才輪下一個（原本一顯示就結束，後面的系統確認會疊上來）
             azuAskBool(org.fossify.commons.helpers.AzuSystemAsk.Kind.SAF, callback) { ask ->
-                if (azuNeedsAndroidSAFDialog(path)) {
-                    azuShowAndroidSAFDialog(path, openInSystemAppAllowed)
-                    azuEnd(ask, false)
-                } else {
-                    azuEnd(ask, true)
-                }
+                if (azuNeedsAndroidSAFDialog(path)) azuShowAndroidSAFDialog(path, ask, openInSystemAppAllowed) else azuEnd(ask, true)
             }
             true
         } else {

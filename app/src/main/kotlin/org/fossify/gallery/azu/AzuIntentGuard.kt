@@ -145,6 +145,35 @@ object AzuIntentGuard {
         !mustKeepDates || (!exifReadFailed && datesVerified)
 
     /**
+     * azu27 第七輪（Codex 第 15 項）：輸出網址讀的時候說「檔案不存在」之後，再照查到的資料列判斷它現在有沒有內容。
+     * 只有「查得到這一筆、而且大小是 0」才算沒有內容（可以當新檔寫）。查不到資料列（[rowFound] = false；原本當成沒有內容：
+     * 提供者暫時查不到、藏起來、權限不夠都會這樣，不代表真的不存在）、沒有大小欄位（[size] = null）、大小大於 0、
+     * 查詢失敗（[rowFound] = null），一律是看不出來——不寫
+     */
+    fun presenceWhenMissing(rowFound: Boolean?, size: Long?): AzuSafeWrite.Presence =
+        if (rowFound == true && size == 0L) AzuSafeWrite.Presence.NONE else AzuSafeWrite.Presence.UNKNOWN
+
+    /**
+     * 寫之前看過一次（[first]）、進了寫入鎖再看一次（[now]）：當初看到沒有內容、現在卻有了，EXIF 和時間的規則是照
+     * 「新檔」準備的，不能拿來蓋既有的內容——當成看不出來（不寫）
+     */
+    fun presenceInLock(first: AzuSafeWrite.Presence, now: AzuSafeWrite.Presence): AzuSafeWrite.Presence =
+        if (now == AzuSafeWrite.Presence.HAS && first != AzuSafeWrite.Presence.HAS) AzuSafeWrite.Presence.UNKNOWN else now
+
+    /**
+     * 存回網址時要守的規則（azu27 第七輪，Codex 第 15 項）。[isCropCommit]：這次是裁切給別的 App；
+     * [toSource]：存回正在編輯的那一張；[hasContent]：輸出位置現在已經有內容。
+     * 原本別的 App 指定的裁切輸出一律不管（EXIF 日期抄不進去照寫、修改時間不照規則）；輸出位置已經有內容的不能再排除在外：
+     * - [mustKeepDates]：EXIF 的拍攝日期抄不進去就不寫。
+     * - [timeRule]：寫完修改時間 = 寫入前的 + 1 秒。
+     * - [mustKnowTime]：讀不到寫入前的修改時間就不寫（存回正在編輯的那一張照舊：讀不到也寫，只是套不上時間規則）。
+     */
+    data class OutputRules(val mustKeepDates: Boolean, val timeRule: Boolean, val mustKnowTime: Boolean)
+
+    fun outputRules(isCropCommit: Boolean, toSource: Boolean, hasContent: Boolean): OutputRules =
+        OutputRules(mustKeepDates = !isCropCommit || hasContent, timeRule = toSource || hasContent, mustKnowTime = hasContent && !toSource)
+
+    /**
      * 別的 App 給的網址，能不能照提供者說的「實際檔案路徑」（_data）直接開檔（Codex 審查 12/25 第 3 項）：
      * 只信 file:// 和系統的媒體庫、檔案、下載提供者；別人的提供者可以亂報路徑（指到上鎖資料夾或相簿自己的私人檔），改成透過網址讀。
      */

@@ -24,6 +24,7 @@ import org.fossify.gallery.azu.AzuKeepDates
 import org.fossify.gallery.azu.AzuMediaDates
 import org.fossify.gallery.azu.AzuDateTakenKeep
 import org.fossify.gallery.azu.AzuOriginals
+import org.fossify.gallery.azu.AzuPhotoOp
 import org.fossify.gallery.azu.AzuSafeWrite
 import org.fossify.gallery.azu.azuDirectTarget
 import com.bumptech.glide.Glide
@@ -1161,6 +1162,13 @@ fun BaseSimpleActivity.saveRotatedImageToFile(
     savedToast: Boolean = false,
     callback: () -> Unit
 ) {
+    // azu27 第七輪（Codex 第 16 項）：整個操作（讀來源、記拍攝時間、備份原圖、寫、提交、收尾）在這兩張照片的操作鎖裡做，
+    // 同一張照片的編輯、旋轉、縮小、復原一個接一個；還沒拿鎖就拿了再進來一次（見 AzuPhotoOp）
+    val photos = listOf(oldPath, newPath)
+    if (!AzuPhotoOp.holds(photos)) {
+        AzuPhotoOp.run(photos) { saveRotatedImageToFile(oldPath, newPath, degrees, showToasts, onFailure, savedToast, callback) }
+        return
+    }
     var newDegrees = degrees
     if (newDegrees < 0) {
         newDegrees += 360
@@ -1216,7 +1224,8 @@ fun BaseSimpleActivity.saveRotatedImageToFile(
         // azu27 第五輪（Codex 第 7 項）：Android 8～10 查不到要蓋掉的那張現在的拍攝時間也不轉（日後復原放不回去）
         val backup = if (File(newPath).exists()) AzuOriginals.backupOrWhy(this, newPath) else AzuOriginals.Backup.DONE
         if (backup != AzuOriginals.Backup.DONE) {
-            org.fossify.commons.helpers.AzuTakenKeep.forget(listOf(newPath))
+            // azu27 第七輪（Codex 第 16 項）：只拿掉這次操作自己登記的（原本不看是誰登記的，會清掉別的操作剛登記的）
+            org.fossify.commons.helpers.AzuTakenKeep.forget(newPath, takenOp)
             if (showToasts) {
                 if (backup == AzuOriginals.Backup.DATE_UNKNOWN) toast(getString(org.fossify.commons.R.string.azu_taken_unknown_skipped, 1))
                 else toast(R.string.azu_backup_failed)
@@ -1272,9 +1281,11 @@ fun BaseSimpleActivity.saveRotatedImageToFile(
             result = if (direct.ok) AzuSafeWrite.Result.OK else AzuSafeWrite.Result.FAILED
         }
         if (result != AzuSafeWrite.Result.OK) {
-            org.fossify.commons.helpers.AzuTakenKeep.forget(listOf(newPath))
+            org.fossify.commons.helpers.AzuTakenKeep.forget(newPath, takenOp)
+            // azu27 第七輪（Codex 第 17 項）：寫進既有檔那條（AzuSafeWrite.replace）現在走同一套交易，沒寫成的原因記在 stamp.direct：
+            // 內容放回去的補掃一次，提示照原因說（原本一律只說「編輯失敗」）
+            val r = directFail ?: stamp.direct?.also { azuRescanAfterPutBack(newPath, it) }
             if (showToasts) {
-                val r = directFail
                 if (r != null) toast(azuDirectFailMessage(r), android.widget.Toast.LENGTH_LONG) else toast(R.string.image_editing_failed)
             }
             onFailure()
@@ -1431,6 +1442,12 @@ fun BaseSimpleActivity.ensureWriteAccess(path: String, onDenied: () -> Unit = {}
  * 先在主執行緒排隊問寫入授權（拒絕、取消、跳不出來也一定回來，[staged] 這時刪掉）；拿到了才到背景，
  * 在這張的寫入鎖裡從頭做到尾（查在不在、讀寫入前的時間、存寫入前版本、記紀錄、打開、寫、比對、改時間，見 AzuSafeWrite.direct）。
  * 原本先存寫入前版本才問授權，按取消那份就一直留在 App 裡；打開輸出也在鎖外面。[done] 在背景執行緒叫。
+ *
+ * azu27 第七輪（Codex 第 16 項）：等授權的時候不佔著這張的操作鎖（不知道要等多久，回來時也是另一個執行緒）。
+ * 回來之後重新拿操作鎖，在鎖裡核對：這張還是等之前看到的那一份（[seen]，見 AzuPhotoOp.versionOf）、這次登記的拍攝時間
+ * 還在（[takenOp]，順便重新起算保留時間）——對不上就不寫（[AzuSafeWrite.Why.CHANGED]：手上要寫的內容是照舊的那一份做的）。
+ * 寫完的收尾（[done]：提交拍攝時間、清原圖備份）也在同一把操作鎖裡。結果另外記到 [stamp] 的 direct。
+ * [expect]（Codex 第 11 項）：要蓋掉的應該是哪一份（復原原圖：證明過的那一份），不是就不寫。
  */
 fun BaseSimpleActivity.azuDirectWrite(
     path: String,
@@ -1438,6 +1455,9 @@ fun BaseSimpleActivity.azuDirectWrite(
     stamp: AzuSafeWrite.Stamp?,
     staged: File? = null,
     keepStage: Boolean = false,
+    seen: AzuPhotoOp.Version? = null,
+    takenOp: Long = 0L,
+    expect: org.fossify.commons.helpers.AzuHash.Copied? = null,
     prepare: (File) -> Boolean = { true },
     write: ((OutputStream) -> Boolean)? = null,
     done: (AzuSafeWrite.DirectResult) -> Unit,
@@ -1445,21 +1465,34 @@ fun BaseSimpleActivity.azuDirectWrite(
     runOnUiThread {
         ensureWriteAccess(path, onDenied = {
             if (!keepStage) staged?.delete()
-            ensureBackgroundThread { done(AzuSafeWrite.DirectResult(AzuSafeWrite.Direct.FAILED, AzuSafeWrite.Why.DENIED)) }
+            ensureBackgroundThread {
+                done(AzuSafeWrite.DirectResult(AzuSafeWrite.Direct.FAILED, AzuSafeWrite.Why.DENIED).also { stamp?.direct = it })
+            }
         }) {
             ensureBackgroundThread {
-                val r = try {
-                    AzuSafeWrite.direct(
-                        azuDirectTarget(path),
-                        File(cacheDir, AzuSafeWrite.DIRECT_STAGE_DIR), File(filesDir, AzuSafeWrite.RESCUE_DIR),
-                        newFileTime, stamp, staged, keepStage, prepare = prepare, write = write,
+                AzuPhotoOp.run(path) {
+                    val unchanged = AzuPhotoOp.mayWriteAfterWait(
+                        seen, AzuPhotoOp.versionOf(path), takenOp,
+                        takenHeld = { org.fossify.commons.helpers.AzuTakenKeep.renew(path, takenOp) },
+                        writesTaken = org.fossify.commons.helpers.AzuTakenKeep.mayWriteTaken(),
                     )
-                } catch (e: OutOfMemoryError) {
-                    if (!keepStage) staged?.delete()
-                    AzuSafeWrite.DirectResult(AzuSafeWrite.Direct.FAILED, AzuSafeWrite.Why.NO_STAGE)
+                    val r = if (!unchanged) {
+                        if (!keepStage) staged?.delete()
+                        AzuSafeWrite.DirectResult(AzuSafeWrite.Direct.FAILED, AzuSafeWrite.Why.CHANGED)
+                    } else try {
+                        AzuSafeWrite.direct(
+                            azuDirectTarget(path, expect),
+                            File(cacheDir, AzuSafeWrite.DIRECT_STAGE_DIR), File(filesDir, AzuSafeWrite.RESCUE_DIR),
+                            newFileTime, stamp, staged, keepStage, prepare = prepare, write = write,
+                        )
+                    } catch (e: OutOfMemoryError) {
+                        if (!keepStage) staged?.delete()
+                        AzuSafeWrite.DirectResult(AzuSafeWrite.Direct.FAILED, AzuSafeWrite.Why.NO_STAGE)
+                    }
+                    stamp?.direct = r
+                    azuRescanAfterPutBack(path, r)
+                    done(r)
                 }
-                azuRescanAfterPutBack(path, r)
-                done(r)
             }
         }
     }
@@ -1493,7 +1526,20 @@ fun android.content.Context.azuDirectFailMessage(r: AzuSafeWrite.DirectResult): 
     r.why == AzuSafeWrite.Why.RESCUE_FULL -> getString(R.string.azu_direct_rescue_full)
     r.why == AzuSafeWrite.Why.BLOCKED -> getString(R.string.azu_direct_blocked)
     r.why == AzuSafeWrite.Why.DENIED -> getString(R.string.azu_direct_denied)
+    // azu27 第七輪：App 裡存不下這張現在的樣子（寫入前版本、處理中紀錄）就不寫；等授權／準備的期間照片變了也不寫
+    r.why == AzuSafeWrite.Why.NO_BEFORE || r.why == AzuSafeWrite.Why.NO_JOURNAL -> getString(R.string.azu_direct_no_room)
+    r.why == AzuSafeWrite.Why.CHANGED -> getString(R.string.azu_direct_changed)
     else -> getString(R.string.image_editing_failed)
+}
+
+/**
+ * AzuSafeWrite.replace／replaceViaSaf 回傳 FAILED 之後的提示（azu27 第七輪，Codex 第 17 項）：寫進既有檔那條走的是
+ * 直接寫的同一套交易，沒寫成的原因記在 [stamp] 的 direct（內容放回去的這裡補掃一次）；沒記就是一般的失敗
+ */
+fun android.content.Context.azuReplaceFailMessage(path: String, stamp: AzuSafeWrite.Stamp?): String {
+    val r = stamp?.direct ?: return getString(R.string.image_editing_failed)
+    azuRescanAfterPutBack(path, r)
+    return azuDirectFailMessage(r)
 }
 
 /**
@@ -1544,7 +1590,8 @@ fun BaseSimpleActivity.launchResizeImageDialog(path: String, callback: (() -> Un
                                 callback?.invoke()
                             }
                         }
-                    } else {
+                    } else if (stamp.direct == null) {
+                        // 有記原因的（stamp.direct）resizeImage 已經照原因說過了
                         toast(R.string.image_editing_failed)
                     }
                 }
@@ -1564,6 +1611,14 @@ fun BaseSimpleActivity.launchResizeImageDialog(path: String, callback: (() -> Un
 fun BaseSimpleActivity.resizeImage(
     oldPath: String, newPath: String, size: Point, quiet: Boolean = false, stamp: AzuSafeWrite.Stamp? = null, callback: (success: Boolean) -> Unit
 ) {
+    // azu27 第七輪（Codex 第 16 項）：整個操作在這兩張照片的操作鎖裡做（見 saveRotatedImageToFile、AzuPhotoOp）；
+    // 還沒拿鎖就拿了再進來一次。要等授權的那條（azuDirectWrite）等的時候不佔鎖，回來再核對 [seen]
+    val photos = listOf(oldPath, newPath)
+    if (!AzuPhotoOp.holds(photos)) {
+        AzuPhotoOp.run(photos) { resizeImage(oldPath, newPath, size, quiet, stamp, callback) }
+        return
+    }
+    val seen = AzuPhotoOp.versionOf(newPath)
     // Azu 相簿：要寫的檔存不回它的格式（HEIC、AVIF、GIF、會動的圖…）不縮：寫回去會變成 JPG 內容配錯的副檔名、動畫只剩一格
     // （縮成另一個新的 .jpg／.png 檔不受影響，原檔不動）
     if (!AzuSafeWrite.canRewriteInPlace(newPath)) {
@@ -1600,9 +1655,20 @@ fun BaseSimpleActivity.resizeImage(
             org.fossify.commons.helpers.AzuTakenKeep.commit(newPath, takenOp)
             if (newPath != oldPath) ensureBackgroundThread { AzuDateTakenKeep.afterSaveAs(this, oldPath, newPath, sourceApp) }
         } else {
-            org.fossify.commons.helpers.AzuTakenKeep.forget(listOf(newPath))
+            // azu27 第七輪（Codex 第 16 項）：只拿掉這次操作自己登記的
+            org.fossify.commons.helpers.AzuTakenKeep.forget(newPath, takenOp)
         }
         callback(ok)
+    }
+    // azu27 第七輪（Codex 第 17 項）：寫進既有檔那條（AzuSafeWrite.replace）沒寫成，原因記在 stamp.direct：內容放回去的補掃一次、
+    // 照原因說（批次只說寫壞了放不回去的，其他最後統一說幾張失敗）
+    val replaceFailed: () -> Unit = {
+        val r = stamp?.direct
+        if (r != null) {
+            azuRescanAfterPutBack(newPath, r)
+            if (!quiet || r.direct == AzuSafeWrite.Direct.RESCUED) toast(azuDirectFailMessage(r), android.widget.Toast.LENGTH_LONG)
+        }
+        done(false)
     }
     // Azu 相簿：要蓋掉已經存在的檔案（同檔名縮小、多張一起縮）先備份到 App 裡，之後可以「復原成原始照片」；備份失敗就不縮
     // azu27 第五輪（Codex 第 7 項）：Android 8～10 查不到要蓋掉的那張現在的拍攝時間也不縮（日後復原放不回去）
@@ -1621,7 +1687,7 @@ fun BaseSimpleActivity.resizeImage(
         newBitmap.compress(format, quality, it)
     }) {
         AzuSafeWrite.Result.OK -> done(true)
-        AzuSafeWrite.Result.FAILED -> done(false)
+        AzuSafeWrite.Result.FAILED -> replaceFailed()
         AzuSafeWrite.Result.NO_DIRECT_ACCESS -> when (
             // 記憶卡：一樣先寫暫存檔再用 renameDocument 換上；換不上才照原本的方式寫（已先備份）
             AzuSafeWrite.replaceViaSaf(this, newFile, prepare = { tmp -> AzuKeepDates.writeExif(this, oldExif, tmp) }, newFileTime = sourceTime, stamp = stamp) {
@@ -1629,13 +1695,14 @@ fun BaseSimpleActivity.resizeImage(
             }
         ) {
             AzuSafeWrite.Result.OK -> done(true)
-            AzuSafeWrite.Result.FAILED -> done(false)
+            AzuSafeWrite.Result.FAILED -> replaceFailed()
             AzuSafeWrite.Result.NO_DIRECT_ACCESS -> {
                 // 只能直接打開目標檔寫（已先備份）。azu27 審查（Codex 第 4、5 項）：先在 App 的暫存區壓好、抄好 EXIF（失敗就停）、
                 // 確認解得開，才整份抄過去。azu27 第六輪（原則 4、5）：先問寫入授權（拒絕也會回來），拿到了才在這張的寫入鎖裡
                 // 存寫入前版本、記紀錄、打開、寫、讀回比對、改時間（見 azuDirectWrite）
                 azuDirectWrite(
                     newPath, sourceTime, stamp,
+                    seen = seen, takenOp = takenOp,
                     prepare = { tmp -> AzuKeepDates.writeExif(this, oldExif, tmp.path) },
                     write = { newBitmap.compress(format, quality, it) },
                 ) { r ->

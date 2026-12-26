@@ -477,7 +477,8 @@ class AzuWriteTimeTest {
         assertFalse(edit.contains("private var azuTakenOp"))
         assertFalse(edit.contains("private var azuTakenBefore"))
         assertEquals(2, Regex("newFileTime = job\\.newFileTime, stamp = job\\.stamp\\)").findAll(edit).count())
-        assertTrue(edit.contains("azuDirectWrite(path, job.newFileTime, job.stamp, staged = encoded)"))
+        // azu27 第七輪（Codex 第 16 項）：多帶等授權之前看到的版本和這次登記的拍攝時間（更嚴）
+        assertTrue(edit.contains("azuDirectWrite(path, job.newFileTime, job.stamp, staged = encoded, seen = seen, takenOp = job.takenOp)"))
         assertFalse("存回網址不再自己算時間", edit.contains("afterContentChange(azuTargetBefore)"))
         assertTrue(edit.contains("AzuSafeWrite.restamp(path, job.stamp) { t -> AzuKeepDates.afterRescan(this, path, t) }"))
         // 復原成原始照片
@@ -485,8 +486,13 @@ class AzuWriteTimeTest {
         val pager = code("activities/ViewPagerActivity.kt")
         assertFalse(pager.contains("revertTime"))
         assertFalse(pager.contains("setLastModified("))
-        assertTrue(pager.contains("AzuOriginals.writeBack(backup, File(path), stamp)"))
-        assertTrue(pager.contains("azuDirectWrite(path, 0L, stamp, staged = backup, keepStage = true)"))
+        // azu27 第七輪（Codex 第 11、16 項）：復原的流程搬進 AzuOriginals.revert；寫回、直接寫都多帶「要蓋掉的應該是哪一份」（expect），
+        // 直接寫那條還要帶等授權之前看到的版本和登記的拍攝時間（更嚴）。時間照舊由 AzuSafeWrite 在寫入鎖裡算（stamp）
+        val revertCode = code("azu/AzuOriginals.kt")
+        assertTrue(revertCode.contains("io.write(backup, File(path), stamp, expect)"))
+        assertTrue(revertCode.contains("{ b, target, stamp, expect -> writeBack(b, target, stamp, expect) }"))
+        assertTrue(revertCode.contains("AzuSafeWrite.replace(target, verify = { it.length() == backup.length() }, stamp = stamp, expect = expect)"))
+        assertTrue(pager.contains("azuDirectWrite(path, 0L, stamp, staged = backup, keepStage = true, seen = seen, takenOp = takenOp, expect = expect)"))
     }
 
     @Test

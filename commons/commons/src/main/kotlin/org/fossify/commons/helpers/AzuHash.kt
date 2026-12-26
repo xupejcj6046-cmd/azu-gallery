@@ -83,8 +83,8 @@ object AzuHash {
         null
     }
 
-    /** 抄的結果：抄了多少、內容雜湊 */
-    class Copied(val size: Long, val sha: String)
+    /** 抄的結果：抄了多少、內容雜湊（兩個都一樣才算同一份內容，可以直接用 == 比） */
+    data class Copied(val size: Long, val sha: String)
 
     /**
      * 把 [input] 抄到 [output]，邊抄邊算雜湊（兩邊都不在這裡關）。讀不動（讀到 0 個位元組）、讀寫出錯丟例外。

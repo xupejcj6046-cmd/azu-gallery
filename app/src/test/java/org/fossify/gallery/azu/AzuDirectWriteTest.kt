@@ -117,7 +117,8 @@ class AzuDirectWriteTest {
         val edit = code("activities/EditActivity.kt")
         assertTrue(edit.substringAfter("private fun azuEncodeWithExif(").substringBefore("private fun ").contains("AzuSafeWrite.decodes(tmp)"))
         val editSave = edit.substringAfter("private fun saveBitmapToPath(").substringBefore("\n    private fun ")
-        assertTrue(editSave.contains("azuDirectWrite(path, job.newFileTime, job.stamp, staged = encoded)"))
+        // azu27 第七輪（Codex 第 16 項）：直接寫的入口要帶等授權之前看到的版本和這次登記的拍攝時間，回來在操作鎖裡核對（更嚴）
+        assertTrue(editSave.contains("azuDirectWrite(path, job.newFileTime, job.stamp, staged = encoded, seen = seen, takenOp = job.takenOp)"))
         assertFalse(editSave.contains("getFileOutputStream("))
         // 存回別的 App 給的網址（"wt" 一打開就清空，也沒有原圖備份）：一樣走入口（存寫入前版本、讀回比對、失敗放回）
         val toUri = edit.substringAfter("private fun saveBitmapToContentUri(").substringBefore("\n    private fun ")

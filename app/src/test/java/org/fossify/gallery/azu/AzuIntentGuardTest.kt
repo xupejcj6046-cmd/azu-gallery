@@ -157,4 +157,77 @@ class AzuIntentGuardTest {
         assertFalse(AzuIntentGuard.mayBeSameFile(src, "content://com.other.app.fileprovider/out.jpg", "/storage/emulated/0/DCIM/a.jpg", null, reg, other))
         assertFalse(AzuIntentGuard.mayBeSameFile(src, "content://com.other.app.fileprovider/out.jpg", null, null, reg, AzuIntentGuard.FileIdentity(67L, 1234L, true)))
     }
+
+    // ---------------- azu27 第七輪（Codex 第 15 項）：別的 App 指定的輸出位置，已經有內容的不能再排除在規則外 ----------------
+
+    @Test
+    fun outputThatCannotBeSeen_isNotTreatedAsEmpty() {
+        // 讀的時候說「檔案不存在」之後查資料列：只有查得到這一筆、大小確定是 0 才算沒有內容（可以當新檔寫）
+        val none = AzuSafeWrite.Presence.NONE
+        val unknown = AzuSafeWrite.Presence.UNKNOWN
+        assertEquals(none, AzuIntentGuard.presenceWhenMissing(rowFound = true, size = 0L))
+        // 查不到資料列（原本當成沒有內容）、查詢失敗、沒有大小欄位、大小不是 0：都看不出來——不寫
+        assertEquals(unknown, AzuIntentGuard.presenceWhenMissing(rowFound = false, size = null))
+        assertEquals(unknown, AzuIntentGuard.presenceWhenMissing(rowFound = false, size = 0L))
+        assertEquals(unknown, AzuIntentGuard.presenceWhenMissing(rowFound = null, size = null))
+        assertEquals(unknown, AzuIntentGuard.presenceWhenMissing(rowFound = null, size = 0L))
+        assertEquals(unknown, AzuIntentGuard.presenceWhenMissing(rowFound = true, size = null))
+        assertEquals(unknown, AzuIntentGuard.presenceWhenMissing(rowFound = true, size = 1L))
+        assertEquals(unknown, AzuIntentGuard.presenceWhenMissing(rowFound = true, size = -1L))
+        // 編輯頁真的照這個用（原本查不到資料列回傳「沒有內容」）
+        val root = listOf(java.io.File("src/main/kotlin/org/fossify/gallery"), java.io.File("app/src/main/kotlin/org/fossify/gallery")).first { it.isDirectory }
+        val edit = java.io.File(root, "activities/EditActivity.kt").readText().replace("\r\n", "\n")
+        val presenceFn = edit.substringAfter("private fun azuUriPresence(uri: Uri)").substringBefore("\n    /**")
+        assertTrue(presenceFn.contains("AzuIntentGuard.presenceWhenMissing(found, if (found && i >= 0 && !c.isNull(i)) c.getLong(i) else null)"))
+        assertTrue(presenceFn.contains("?: org.fossify.gallery.azu.AzuIntentGuard.presenceWhenMissing(null, null)"))
+        assertFalse(presenceFn.contains("!c.moveToFirst() -> AzuSafeWrite.Presence.NONE"))
+        assertFalse(presenceFn.contains("else -> AzuSafeWrite.Presence.NONE"))
+    }
+
+    @Test
+    fun outputThatGotContentAfterTheFirstLook_isUnknownInsideTheWriteLock() {
+        val has = AzuSafeWrite.Presence.HAS
+        val none = AzuSafeWrite.Presence.NONE
+        val unknown = AzuSafeWrite.Presence.UNKNOWN
+        assertEquals(has, AzuIntentGuard.presenceInLock(has, has))
+        assertEquals(none, AzuIntentGuard.presenceInLock(none, none))
+        // 當初照「新檔」準備的（沒核對 EXIF 日期、沒有時間規則），進了寫入鎖卻已經有內容：不寫
+        assertEquals(unknown, AzuIntentGuard.presenceInLock(none, has))
+        assertEquals(unknown, AzuIntentGuard.presenceInLock(unknown, has))
+        // 當初有內容、現在沒了：規則是照比較嚴的那邊準備的，照現在看到的寫；看不出來的照樣看不出來
+        assertEquals(none, AzuIntentGuard.presenceInLock(has, none))
+        assertEquals(unknown, AzuIntentGuard.presenceInLock(has, unknown))
+        assertEquals(unknown, AzuIntentGuard.presenceInLock(none, unknown))
+    }
+
+    @Test
+    fun outputRules_existingContentIsNeverExempt() {
+        fun rules(isCropCommit: Boolean, toSource: Boolean, hasContent: Boolean) = AzuIntentGuard.outputRules(isCropCommit, toSource, hasContent)
+        // 裁切給別的 App、對方給的是空白的新文件：照舊（不要求 EXIF 日期、沒有時間規則）
+        assertEquals(AzuIntentGuard.OutputRules(mustKeepDates = false, timeRule = false, mustKnowTime = false), rules(true, false, false))
+        // 裁切給別的 App、輸出位置已經有內容（原本一律不管）：EXIF 日期抄不進去不寫、時間照規則、讀不到寫入前的時間不寫
+        assertEquals(AzuIntentGuard.OutputRules(mustKeepDates = true, timeRule = true, mustKnowTime = true), rules(true, false, true))
+        // 存回正在編輯的那一張：日期要守、時間照規則；讀不到修改時間照舊寫（已知限制，見決策紀錄）
+        assertEquals(AzuIntentGuard.OutputRules(mustKeepDates = true, timeRule = true, mustKnowTime = false), rules(false, true, true))
+        // 不是裁切、存到別的網址
+        assertEquals(AzuIntentGuard.OutputRules(mustKeepDates = true, timeRule = false, mustKnowTime = false), rules(false, false, false))
+        assertEquals(AzuIntentGuard.OutputRules(mustKeepDates = true, timeRule = true, mustKnowTime = true), rules(false, false, true))
+        // 編輯頁存回網址的順序：先看有沒有內容（看不出來就不寫）→ 照有沒有內容決定規則 → 壓圖、抄 EXIF 照規則 → 進寫入鎖再看一次
+        val root = listOf(java.io.File("src/main/kotlin/org/fossify/gallery"), java.io.File("app/src/main/kotlin/org/fossify/gallery")).first { it.isDirectory }
+        val edit = java.io.File(root, "activities/EditActivity.kt").readText().replace("\r\n", "\n")
+        val toUri = edit.substringAfter("private fun saveBitmapToContentUri(").substringBefore("\n    private fun ")
+        val look = toUri.indexOf("val presence = if (uri == azuSourceUri) AzuSafeWrite.Presence.HAS else azuUriPresence(uri)")
+        val stop = toUri.indexOf(
+            "if (presence == AzuSafeWrite.Presence.UNKNOWN) {\n                    toast(R.string.azu_direct_unknown_target, android.widget.Toast.LENGTH_LONG)\n" +
+                "                    return@ensureBackgroundThread"
+        )
+        val decide = toUri.indexOf("val rules = org.fossify.gallery.azu.AzuIntentGuard.outputRules(isCropCommit, toSource, presence == AzuSafeWrite.Presence.HAS)")
+        val encode = toUri.indexOf("azuEncodeWithExif(mustKeepDates = rules.mustKeepDates, overwritingSource = uri == azuSourceUri)")
+        val write = toUri.indexOf("AzuSafeWrite.direct(target,")
+        assertTrue("$look $stop $decide $encode $write", look in 0 until stop && stop < decide && decide < encode && encode < write)
+        assertTrue(toUri.contains("else org.fossify.gallery.azu.AzuIntentGuard.presenceInLock(presence, azuUriPresence(uri))"))
+        assertTrue(toUri.contains("timeRule = rules.timeRule,\n                    mustKnowTime = rules.mustKnowTime,"))
+        assertFalse("別的 App 指定的輸出不再一律不管日期", toUri.contains("mustKeepDates = !isCropCommit"))
+        assertFalse("時間規則不再只看是不是存回原圖", toUri.contains("timeRule = toSource,"))
+    }
 }

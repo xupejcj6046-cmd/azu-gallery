@@ -24,11 +24,41 @@ class AzuSafeWriteTest {
 
     private fun leftovers(dir: File) = dir.listFiles()!!.filter { it.name.endsWith(".azusave.tmp") }
 
-    /** 跟 App 一樣先指定紀錄資料夾（App 開啟時 AzuTempFiles 會呼叫）：沒有紀錄資料夾就不會寫進原檔，改用改名換上 */
+    /**
+     * 跟 App 一樣先指定資料夾（App 開啟時 AzuTempFiles 會呼叫）。
+     * azu27 第七輪（Codex 第 17 項）：寫進既有檔改走直接寫的交易——寫入前的版本放 app_files/azu_rescue、
+     * 處理中紀錄放 app_files/azu_direct_pending（第一次寫的時候自己設定）。AzuSafeWrite、AzuDirectJournal 是全域的，
+     * 別的測試類別留下的狀態（紀錄資料夾、假的匯出）每個測試前後都清掉
+     */
     @org.junit.Before
     fun initJournal() {
+        AzuSafeWrite.resetDirectForTest()
+        AzuDirectJournal.resetForTest(null)
         AzuSafeWrite.init(tmp.newFolder("app_files"))
     }
+
+    @org.junit.After
+    fun dropJournal() {
+        AzuDirectJournal.resetForTest(null)
+        AzuSafeWrite.resetDirectForTest()
+    }
+
+    private val exportedDir by lazy { File(tmp.root, "Pictures/阿梓相簿救回") }
+    private val setAside = ArrayList<String>()
+
+    /** 假的匯出：抄到看得到的資料夾、設好修改時間（真的匯出怎麼建檔、讀回、公開見 AzuRescueCopyTest） */
+    private fun useFakeExporter() {
+        AzuSafeWrite.exporter = { request ->
+            exportedDir.mkdirs()
+            val dst = File(exportedDir, request.name)
+            request.file.copyTo(dst)
+            if (request.time > 0L) dst.setLastModified(request.time)
+            AzuRescueCopy.Result("Pictures/阿梓相簿救回", dst.name)
+        }
+    }
+
+    /** 開 App 清殘留（像 AzuTempFiles 那樣接「另存了哪一張」的通知） */
+    private fun cleanup(verify: (File) -> Boolean = { true }) = AzuSafeWrite.cleanupLeftovers(verify = verify, setAside = { setAside.add(it) })
 
     @Test
     fun success_replacesContent_noTempLeft() {
@@ -388,7 +418,9 @@ class AzuSafeWriteTest {
 
     @Test
     fun photoReplacedAfterCrash_newPhotoKept() {
-        // 閃退之後，使用者「復原原圖」、重新編輯、或別的 App 存了另一張完整的圖進來：舊紀錄不能蓋掉它
+        // 閃退之後，使用者「復原原圖」、重新編輯、或別的 App 存了另一張完整的圖進來：舊紀錄不能蓋掉它。
+        // azu27 第七輪換成更嚴的（原本只要求「後來的照片留著」，那次編輯的結果——暫存檔——直接刪掉；
+        // 現在還要求那次編輯的結果不能憑空消失：另存確認過才清，存不出去就留著下次再試，而且要通知）
         val files = tmp.newFolder("copyreplaced")
         AzuSafeWrite.init(files)
         val f = photo()
@@ -396,22 +428,65 @@ class AzuSafeWriteTest {
         val copyEntry = copyRecord(files, left, f)
         val other = ByteArray(6000) { 42 }
         f.writeBytes(other)
-        assertTrue(AzuSafeWrite.cleanupLeftovers(verify = { true }).isEmpty())
+        val otherTime = f.lastModified()
+        // 還存不出去（沒有匯出的管道）：照片不動，暫存檔和紀錄都留著
+        assertTrue(cleanup().isEmpty())
         assertArrayEquals("後來換上的完整照片要留著", other, f.readBytes())
+        assertEquals("修改時間也不動", otherTime, f.lastModified())
+        assertTrue("那次編輯的結果還沒另存，不能刪", left.exists() && copyEntry.exists())
+        assertTrue(setAside.isEmpty())
+        // 存得出去了：另存一份「-編輯後」、帶「原本 + 1 秒」的修改時間，確認過才清掉，並通知
+        useFakeExporter()
+        assertTrue("沒有動到照片，不回報成「補抄過」", cleanup().isEmpty())
+        assertArrayEquals(other, f.readBytes())
+        assertEquals(otherTime, f.lastModified())
+        val saved = File(exportedDir, AzuRescueCopy.editedName("photo.jpg"))
+        assertArrayEquals("那次編輯的結果一個位元都不差", newContent, saved.readBytes())
+        assertEquals(dateMs + 1000L, saved.lastModified())
+        assertEquals(listOf(saved.name), setAside)
         assertFalse(left.exists())
         assertFalse(copyEntry.exists())
     }
 
     @Test
+    fun exportFails_theEditAndItsRecordStay() {
+        // 另存失敗（空間滿了、媒體庫不給建檔）：暫存檔和紀錄留著，下次開 App 再試；照片一樣不動
+        val files = tmp.newFolder("copynoexport")
+        AzuSafeWrite.init(files)
+        val f = photo()
+        val left = File(f.parentFile, ".photo.jpg.n1.azusave.tmp").apply { writeBytes(newContent) }
+        val copyEntry = copyRecord(files, left, f)
+        f.writeBytes(ByteArray(6000) { 42 })
+        var asked = 0
+        AzuSafeWrite.exporter = {
+            asked++
+            null
+        }
+        assertTrue(cleanup().isEmpty())
+        assertEquals(1, asked)
+        assertTrue(left.exists() && copyEntry.exists())
+        assertArrayEquals(newContent, left.readBytes())
+        assertTrue(setAside.isEmpty())
+    }
+
+    @Test
     fun photoDeletedAfterCrash_notRecreated() {
+        // azu27 第七輪換成更嚴的：原本照片不在原位就把暫存檔直接刪掉。照片可能只是被改名、搬走，
+        // 那次編輯的結果（暫存檔是完整的）是唯一的一份：一樣不在舊位置變出來，但要另存確認過才清
         val files = tmp.newFolder("copydeleted")
         AzuSafeWrite.init(files)
         val f = photo()
         val left = File(f.parentFile, ".photo.jpg.x1.azusave.tmp").apply { writeBytes(newContent) }
         val copyEntry = copyRecord(files, left, f)
         assertTrue(f.delete())
-        assertTrue(AzuSafeWrite.cleanupLeftovers(verify = { true }).isEmpty())
+        assertTrue(cleanup().isEmpty())
         assertFalse("使用者刪掉（或改名）的照片不能在舊位置又變出來", f.exists())
+        assertTrue("還存不出去：留著", left.exists() && copyEntry.exists())
+        useFakeExporter()
+        assertTrue(cleanup().isEmpty())
+        assertFalse(f.exists())
+        assertArrayEquals(newContent, File(exportedDir, AzuRescueCopy.editedName("photo.jpg")).readBytes())
+        assertEquals(listOf(AzuRescueCopy.editedName("photo.jpg")), setAside)
         assertFalse(left.exists())
         assertFalse(copyEntry.exists())
     }
@@ -437,16 +512,50 @@ class AzuSafeWriteTest {
     }
 
     @Test
-    fun originalGarbledNotPrefix_stillRecovered() {
-        // 沒電時原檔可能留下亂碼（不是暫存檔的開頭一段）：不是一張完整的圖就照樣補抄
+    fun originalGarbledNotPrefix_isNotOverwritten_theEditIsSetAside() {
+        // 取代 originalGarbledNotPrefix_stillRecovered（azu27 第七輪，Codex 第 17 項，原則 4）：
+        // 原本「不是暫存檔的開頭一段、但相簿解不開」就當成沒電留下的亂碼、照樣補抄。相簿解不開的不一定是亂碼——
+        // 別的 App 正在寫的、相簿不認得的格式、之後才存進來的檔都會中，一補抄就把別人的內容蓋掉。
+        // 現在證明不了是自己抄到一半留下的就不碰它，那次編輯的結果另存
         val files = tmp.newFolder("copygarbled")
         AzuSafeWrite.init(files)
         val f = photo()
         val left = File(f.parentFile, ".photo.jpg.g1.azusave.tmp").apply { writeBytes(newContent) }
-        copyRecord(files, left, f)
-        f.writeBytes(ByteArray(8000))
-        assertEquals(listOf(f.absolutePath), AzuSafeWrite.cleanupLeftovers(verify = { false }).map { it.path })
-        assertArrayEquals(newContent, f.readBytes())
+        val copyEntry = copyRecord(files, left, f)
+        val garbled = ByteArray(8000)
+        f.writeBytes(garbled)
+        val garbledTime = f.lastModified()
+        useFakeExporter()
+        assertTrue("解不開（verify 回 false）也不補抄", cleanup(verify = { false }).isEmpty())
+        assertArrayEquals("不是自己留下的內容，一個位元都不動", garbled, f.readBytes())
+        assertEquals(garbledTime, f.lastModified())
+        assertArrayEquals(newContent, File(exportedDir, AzuRescueCopy.editedName("photo.jpg")).readBytes())
+        assertEquals(listOf(AzuRescueCopy.editedName("photo.jpg")), setAside)
+        assertFalse(left.exists())
+        assertFalse(copyEntry.exists())
+    }
+
+    @Test
+    fun prefixButTouchedOutsideTheCopyWindow_isNotOverwritten() {
+        // 內容是暫存檔的開頭一段（空的也算）還不夠：修改時間要落在那次抄寫的期間。
+        // 之後才被別的 App 清空（正要重寫）、或被換成一個更早的檔，都不是那次抄到一半留下的
+        val files = tmp.newFolder("copywindow")
+        AzuSafeWrite.init(files)
+        useFakeExporter()
+        for ((name, shift) in listOf("late.jpg" to 3_600_000L, "early.jpg" to -3_600_000L)) {
+            val f = photo(name)
+            val left = File(f.parentFile, ".$name.w1.azusave.tmp").apply { writeBytes(newContent) }
+            val copyEntry = copyRecord(files, left, f)
+            f.writeBytes(newContent.copyOf(100))
+            f.setLastModified(copyEntry.lastModified() + shift)
+            val seen = f.lastModified()
+            assertTrue(name, cleanup().isEmpty())
+            assertArrayEquals(name, newContent.copyOf(100), f.readBytes())
+            assertEquals(name, seen, f.lastModified())
+            assertArrayEquals(name, newContent, File(exportedDir, AzuRescueCopy.editedName(name)).readBytes())
+            assertFalse(name, left.exists() || copyEntry.exists())
+        }
+        assertEquals(2, setAside.size)
     }
 
     @Test
@@ -463,23 +572,22 @@ class AzuSafeWriteTest {
     }
 
     @Test
-    fun copyRecordCannotBeWritten_originalNeverHalf() {
-        // App 的空間滿了之類、「抄」的紀錄寫不進去：不能冒險寫進原檔（抄到一半閃退就救不回來），改用改名一次換上
+    fun recordCannotBeWritten_refuses_originalNeverTouched() {
+        // 取代 copyRecordCannotBeWritten_originalNeverHalf（azu27 第七輪，Codex 第 17 項）：
+        // 原本「抄」的紀錄寫不進去就改用改名一次換上（結果可以是舊檔、也可以是新檔，兩種都算過）。
+        // 改名換上的不是同一個檔（別的 App 和相簿自己會一直讀到舊圖），也沒有寫入前的版本；
+        // 現在處理中紀錄記不下來（App 的空間滿了）就完全不寫：只准是舊檔，一個位元、修改時間都不變，而且說得出原因
         val blocker = tmp.newFile("not_a_dir")
-        try {
-            AzuSafeWrite.initCopyDirForTest(File(blocker, "azu_safe_write_copy"))
-            val f = photo()
-            val r = AzuSafeWrite.replace(f, verify = { true }) { it.write(newContent); true }
-            val now = f.readBytes()
-            assertTrue("原檔只能是完整的舊檔或完整的新檔", now.contentEquals(original) || now.contentEquals(newContent))
-            // Windows 的 renameTo 不能蓋過現有檔 → FAILED、原檔不動；手機上改名換上 → OK、新內容
-            if (r == AzuSafeWrite.Result.FAILED) assertArrayEquals(original, now) else assertArrayEquals(newContent, now)
-            // 改名換上的修改時間一樣是原本的 + 1 秒（不是今天）；沒換上就不動
-            assertEquals(if (r == AzuSafeWrite.Result.OK) dateMs + 1000L else dateMs, f.lastModified())
-            assertTrue(leftovers(f.parentFile!!).isEmpty())
-        } finally {
-            AzuSafeWrite.init(tmp.newFolder("restore"))
-        }
+        AzuDirectJournal.resetForTest(File(blocker, "azu_direct_pending"))
+        val f = photo()
+        val stamp = AzuSafeWrite.Stamp()
+        val r = AzuSafeWrite.replace(f, verify = { true }, stamp = stamp) { it.write(newContent); true }
+        assertEquals(AzuSafeWrite.Result.FAILED, r)
+        assertArrayEquals(original, f.readBytes())
+        assertEquals(dateMs, f.lastModified())
+        assertEquals(AzuSafeWrite.Why.NO_JOURNAL, stamp.direct?.why)
+        assertTrue(leftovers(f.parentFile!!).isEmpty())
+        assertTrue("寫入前的版本不留在 App 裡", (File(tmp.root, "app_files/azu_rescue").listFiles() ?: emptyArray()).isEmpty())
     }
 
     @Test

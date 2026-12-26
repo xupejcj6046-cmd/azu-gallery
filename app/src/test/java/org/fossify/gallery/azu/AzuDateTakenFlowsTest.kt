@@ -203,7 +203,10 @@ class AzuDateTakenFlowsTest {
         assertTrue(resize.indexOf("AzuTakenKeep.startOrNull(this, newPath, from = if (newPath == oldPath) newPath else oldPath)") in 0 until resize.indexOf("AzuSafeWrite.replace("))
         // 成功才 commit（另存的再換 App 日期表，Codex 第 15 項），失敗就丟掉登記；最後才回呼
         assertTrue(resize.contains("if (ok) {\n            org.fossify.commons.helpers.AzuTakenKeep.commit(newPath, takenOp)\n"))
-        assertTrue(resize.contains("} else {\n            org.fossify.commons.helpers.AzuTakenKeep.forget(listOf(newPath))\n        }\n        callback(ok)"))
+        // azu27 第七輪（Codex 第 16 項）：失敗只拿掉這次操作自己登記的那一筆（帶操作編號）。這裡原本釘的是 forget(listOf(newPath))——
+        // 不看是誰登記的，會把別的操作剛登記的也清掉；換成更嚴的（而且整個檔不能再有那種寫法，見 AzuPhotoOpTest）
+        assertTrue(resize.contains("} else {\n            // azu27 第七輪（Codex 第 16 項）：只拿掉這次操作自己登記的\n            org.fossify.commons.helpers.AzuTakenKeep.forget(newPath, takenOp)\n        }\n        callback(ok)"))
+        assertFalse(resize.contains("AzuTakenKeep.forget(listOf("))
         assertFalse(resize.substringAfter("val done: (Boolean) -> Unit").substringAfter("callback(ok)").contains("callback("))
         val rotate = act.substringAfter("fun BaseSimpleActivity.saveRotatedImageToFile(").substringBefore("\nfun ")
         assertTrue(rotate.indexOf("AzuTakenKeep.startOrNull(this, newPath, from = if (newPath == oldPath) newPath else oldPath)") in 0 until rotate.indexOf("AzuSafeWrite.replace("))
@@ -214,12 +217,20 @@ class AzuDateTakenFlowsTest {
         val rescanUpdate = act.substringAfter("fun BaseSimpleActivity.rescanPathsAndUpdateLastModified(").substringBefore("\nfun ")
         // 掃完才回呼（azu27 第五輪：掃完先補媒體庫的修改時間再回呼）
         assertTrue(rescanUpdate.indexOf("rescanPaths(paths) {") in 0 until rescanUpdate.indexOf("callback()"))
-        // 復原成原始照片（azu27 審查 Codex 第 3 項：登記的是備份原圖當下記的值，見 AzuDateRulesTest）
-        val pager = code("activities/ViewPagerActivity.kt")
-        val revert = pager.substringAfter("ensureBackgroundThread {\n                // Azu 相簿（12/25）：寫回原圖前").substringBefore("private fun azuRevertDirect(")
+        // 復原成原始照片（azu27 審查 Codex 第 3 項：登記的是備份原圖當下記的值，見 AzuDateRulesTest）。
+        // azu27 第七輪：流程搬進 AzuOriginals.revert（照情境跑的行為測試在 AzuRevertProofTest，比這裡嚴）。這裡照新的位置釘住順序：
+        // 登記在寫之前；寫好了（OK）才 commit——整個流程只有那一處 commit；沒寫成只拿掉自己登記的；只剩要問授權的那條時不先 commit
+        val revert = code("azu/AzuOriginals.kt")
+            .substringAfter("fun revert(path: String, backup: File, confirmed: Revert, io: RevertIo): Reverted = AzuPhotoOp.run(path) {")
+            .substringBefore("\n    /** 復原完成後呼叫")
         assertTrue(revert.length > 200)
-        assertTrue(revert.indexOf("AzuOriginals.keepForRevert(path, dates, identity = ") in 0 until revert.indexOf("AzuOriginals.writeBack("))
-        assertTrue(revert.indexOf("AzuTakenKeep.commit(path, takenOp)") in revert.indexOf("when (safe)") until revert.indexOf("afterWritten()\n"))
+        assertTrue(revert.indexOf("keepForRevert(path, dates, io.sdk, identity = { true }, current = io.takenNow)") in 0 until revert.indexOf("io.write(backup, File(path), stamp, expect)"))
+        assertEquals(1, Regex("""AzuTakenKeep\.commit\(""").findAll(revert).count())
+        val afterWrite = revert.substringAfter("when (safe) {")
+        assertTrue(afterWrite.indexOf("AzuTakenKeep.commit(path, takenOp)") in afterWrite.indexOf("AzuSafeWrite.Result.OK -> {") until afterWrite.indexOf("AzuSafeWrite.Result.FAILED -> {"))
+        assertTrue(afterWrite.indexOf("AzuTakenKeep.forget(path, takenOp)") in afterWrite.indexOf("AzuSafeWrite.Result.FAILED -> {") until afterWrite.indexOf("AzuSafeWrite.Result.NO_DIRECT_ACCESS ->"))
+        val pager = code("activities/ViewPagerActivity.kt")
+        assertTrue(pager.substringAfter("private fun azuRevertConfirmed(").substringBefore("\n    private fun ").contains("AzuOriginals.revert(path, backup, confirmed, io)"))
         assertTrue(pager.substringAfter("private fun azuRevertDirect(").substringBefore("\n    override fun ").contains("AzuTakenKeep.commit(path, takenOp)"))
     }
 

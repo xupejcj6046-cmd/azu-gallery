@@ -3,6 +3,7 @@ package org.fossify.gallery.azu
 import android.content.Context
 import android.os.Environment
 import android.util.LruCache
+import org.fossify.commons.helpers.AzuHash
 import org.fossify.commons.helpers.AzuTakenKeep
 import org.fossify.commons.helpers.AzuTakenKeep.Taken
 import org.fossify.gallery.extensions.dateTakensDB
@@ -20,6 +21,10 @@ import kotlin.concurrent.withLock
  * - 解除安裝 App 時，留著的原圖會一起被刪除。
  * - azu27 審查（Codex 第 3 項）：第一次備份時一起記下原圖當時的拍攝日期（媒體庫的、App 日期表的，[Dates]），
  *   key 是備份檔名；復原時放回這組值（原本用的是復原前那張的值：別張另存蓋過來的，復原後日期會是別張的）。
+ * - azu27 第七輪（Codex 第 11 項）：備份時一起記下原圖的內容雜湊，之後 App 每次寫這張照片都記「最後寫進去的是哪一份」（[Marks]）。
+ *   復原前要證明現在這張就是那一份（[planRevert]）：證明得了才把原圖寫回原位、放回備份時記的日期；
+ *   證明不了（舊版留下的備份沒有記、之後被別的程式改過、被別張蓋過）就不碰現在這張、不動任何日期，原圖另存一份並告訴使用者。
+ *   原本靠拍攝日期接不接近來猜是不是同一張（同一天拍的兩張分不出來），而且備份有記日期的根本不核對。
  */
 object AzuOriginals {
     private const val PREFS = "azu_originals"
@@ -53,6 +58,121 @@ object AzuOriginals {
 
     /** 備份當下記的拍攝日期，key 是備份檔名（改名、搬走接紀錄時不用跟著改） */
     private fun datesPrefs(context: Context) = context.getSharedPreferences("azu_original_dates", Context.MODE_PRIVATE)
+
+    /** 備份的身分紀錄（[Marks]），key 是備份檔名 */
+    private fun marksPrefs(context: Context) = context.getSharedPreferences("azu_original_marks", Context.MODE_PRIVATE)
+
+    /**
+     * azu27 第七輪（Codex 第 11 項）：一份原圖備份的身分紀錄。
+     * [original]：備份檔本身的大小和雜湊（備份時邊抄邊算、讀回確認過）。
+     * [last]：App 最後寫進那張照片的內容；剛備份、還沒寫的時候就是原圖。null = 接不上了——那張照片在 App 兩次寫入之間
+     * 被別的程式改過（或 App 寫的時候沒看到寫入前的內容），現在那個位置的內容不保證是照這份原圖編輯出來的。
+     */
+    data class Marks(val original: AzuHash.Copied, val last: AzuHash.Copied?)
+
+    /** 存成字串：`o:<大小>:<雜湊>|l:<大小>:<雜湊>`，接不上了是 `l:-` */
+    internal fun encodeMarks(m: Marks): String =
+        "o:${m.original.size}:${m.original.sha}|l:" + (m.last?.let { "${it.size}:${it.sha}" } ?: "-")
+
+    /** 沒有記（舊版留下的備份）、讀不懂回傳 null */
+    internal fun decodeMarks(raw: Any?): Marks? {
+        if (raw !is String) return null
+        val parts = raw.split('|')
+        if (parts.size != 2 || !parts[0].startsWith("o:") || !parts[1].startsWith("l:")) return null
+        fun hash(s: String): AzuHash.Copied? {
+            val size = s.substringBefore(':', "").toLongOrNull() ?: return null
+            val sha = s.substringAfter(':', "")
+            return if (size >= 0L && sha.length == 64 && sha.all { it in '0'..'9' || it in 'a'..'f' }) AzuHash.Copied(size, sha) else null
+        }
+        val original = hash(parts[0].removePrefix("o:")) ?: return null
+        val last = parts[1].removePrefix("l:")
+        return if (last == "-") Marks(original, null) else Marks(original, hash(last) ?: return null)
+    }
+
+    /** 這份備份的身分紀錄；舊版留下的備份沒有記回傳 null */
+    fun marksFor(context: Context, backup: File): Marks? = try {
+        decodeMarks(marksPrefs(context).getString(backup.name, null))
+    } catch (e: Exception) {
+        null
+    }
+
+    /** 這個檔現在的大小和雜湊（背景執行緒；不在、讀不到是 null） */
+    fun hashOf(file: File): AzuHash.Copied? = AzuSafeWrite.hashOf(file)
+
+    /** 這個路徑有沒有留著原圖（只查紀錄，夠快）：AzuSafeWrite 靠它決定換上之前要不要先算一次寫入前的雜湊 */
+    fun tracks(context: Context, path: String): Boolean = try {
+        prefs(context).contains(key(path))
+    } catch (e: Exception) {
+        false
+    }
+
+    /**
+     * App 又寫了這張照片一次：寫入前是 [before]、寫進去的是 [wrote]（不知道是 null）。
+     * 寫入前就是上次記的那一份（[Marks.last]）才接得下去，改記成這次寫的；對不上、不知道就記成接不上了。
+     */
+    internal fun nextMarks(marks: Marks, before: AzuHash.Copied?, wrote: AzuHash.Copied?): Marks =
+        if (marks.last != null && before != null && before == marks.last && wrote != null) marks.copy(last = wrote) else marks.copy(last = null)
+
+    /**
+     * AzuSafeWrite 把 [path] 的內容換好之後叫（還在那張的寫入鎖裡，見 AzuSafeWrite.onWritten）：
+     * 這張有留原圖、而且有身分紀錄的，更新「App 最後寫進去的是哪一份」。寫不進去就留著舊的（之後復原時對不上，只會另存、不會蓋錯）。
+     * 不拿 [lock]（備份、整理的時候不會反過來等寫入鎖，這裡也不等它們）：一次只改一筆紀錄。
+     */
+    fun noteWritten(context: Context, path: String, before: AzuHash.Copied?, wrote: AzuHash.Copied?) {
+        try {
+            val name = prefs(context).getString(key(path), null) ?: return
+            val store = marksPrefs(context)
+            val next = notedMarks(store.getString(name, null), before, wrote) { hashOf(File(path)) } ?: return
+            store.edit().putString(name, next).commit()
+        } catch (e: Exception) {
+        }
+    }
+
+    /**
+     * [noteWritten] 的判斷（不碰偏好設定）：[raw] 現在存的身分紀錄 → 要改存成什麼；沒有紀錄（舊版備份）、不用改回傳 null。
+     * [wrote] 不知道（改名換上的那條不另外算）就用 [current] 讀照片現在的內容
+     */
+    internal fun notedMarks(raw: String?, before: AzuHash.Copied?, wrote: AzuHash.Copied?, current: () -> AzuHash.Copied?): String? {
+        val marks = decodeMarks(raw) ?: return null
+        val next = nextMarks(marks, before, wrote ?: current())
+        return if (next != marks) encodeMarks(next) else null
+    }
+
+    /** 復原時證明不了的原因 */
+    enum class Unproven {
+        /** 舊版留下的備份：沒有記原圖的雜湊，也沒有記 App 最後寫進去的是哪一份 */
+        OLD_BACKUP,
+
+        /** 現在這張不是 App 最後寫進去的那一份（被別的程式改過、被別張蓋過、被接到別張上） */
+        CHANGED,
+    }
+
+    /** 復原要怎麼做（[planRevert]） */
+    sealed class Revert {
+        /** 證明得了現在這張就是 App 照這份原圖編輯、最後寫進去的那一份：原圖寫回原位、放回備份時記的日期 */
+        object InPlace : Revert()
+
+        /** 證明不了：現在這張不動、不動任何日期，原圖另存一份 */
+        data class SaveCopy(val why: Unproven) : Revert()
+
+        /** 留著的原圖讀不到、或跟備份時記的不一樣（壞了）：不復原，什麼都不動 */
+        object BackupDamaged : Revert()
+
+        /** 現在這張的內容跟留著的原圖一模一樣：不用寫，把留著的那份拿掉就好（照片和日期都不動） */
+        object AlreadyOriginal : Revert()
+    }
+
+    /**
+     * 復原前的核對（azu27 第七輪，Codex 第 11 項）。[marks] 這份備份的身分紀錄，[backup] 備份檔現在的雜湊，
+     * [current] 照片現在的雜湊（讀不到是 null）。只認內容：日期接近、大小一樣、修改時間對得上都不算證明。
+     */
+    fun planRevert(marks: Marks?, backup: AzuHash.Copied?, current: AzuHash.Copied?): Revert = when {
+        backup == null || (marks != null && backup != marks.original) -> Revert.BackupDamaged
+        current != null && current == backup -> Revert.AlreadyOriginal
+        marks == null -> Revert.SaveCopy(Unproven.OLD_BACKUP)
+        marks.last != null && current != null && current == marks.last -> Revert.InPlace
+        else -> Revert.SaveCopy(Unproven.CHANGED)
+    }
 
     /**
      * 備份當下原圖的拍攝日期：[store] 媒體庫的（azu27 第五輪 Codex 第 7 項：查詢失敗、沒有這一筆、NULL、0、有值五種分開記；
@@ -126,8 +246,9 @@ object AzuOriginals {
      * - azu27 第六輪（原則 6；Codex 第 11 項）：備份時記到 0（1970 年的壞資料）或媒體庫沒有這一筆：原圖本來就沒有能用的
      *   拍攝日期。0 不寫成 1970（第五輪的規則），改放回 NULL（一樣是「沒有日期」）；不再借用現在這張的值
      *   （原本照舊保留現在的值：被別張蓋過的話，復原後的原圖會拿到別張的日期）。
-     * - 不知道原本是什麼（舊版備份沒有記、舊版的「-」、查詢失敗）：Android 8～10 先查現在的值（[current]，查不到停手），
-     *   再核對它是這張原圖自己的（[identity]，見 [sameAsBackup]），對得上才保留，對不上就回傳 null（呼叫的地方停手、原圖留著）。
+     * - 不知道原本是什麼（舊版的「-」、查詢失敗）：Android 8～10 先查現在的值（[current]，查不到停手），
+     *   而且要已經證明現在這張就是這份原圖編輯出來的（[identity]；azu27 第七輪起由內容雜湊證明，見 [planRevert]，
+     *   呼叫的地方證明過才進得來）才保留，不然回傳 null（呼叫的地方停手、原圖留著）。
      *   Android 11 以上本來就不寫，照做。
      */
     fun keepForRevert(
@@ -145,41 +266,6 @@ object AzuOriginals {
         if (AzuTakenKeep.mayWriteTaken(sdk) && !identity(now)) return null
         return AzuTakenKeep.newOp().also { AzuTakenKeep.keep(path, now, it) }
     }
-
-    /** 系統掃描、手動修正算出來的拍攝時間，跟 EXIF 寫的時間最多差多少（時區 ±14 小時、掃描改用檔案時間的 1 天，再留一點餘裕） */
-    internal const val SAME_PHOTO_WINDOW_MS = 2 * 24 * 60 * 60 * 1000L
-
-    /** EXIF 讀得到嗎、拍攝時間是多少（沒寫是 null） */
-    data class ExifTaken(val readable: Boolean, val millis: Long?)
-
-    /**
-     * 舊版備份（沒記拍攝日期）復原前的核對：媒體庫現在的值 [now] 是不是這張原圖自己的。
-     * - 原圖的 EXIF 讀不到：沒辦法確定，不算。
-     * - 原圖有拍攝時間：現在的值要在它前後 [SAME_PHOTO_WINDOW_MS] 內（系統照 GPS、UTC、檔案時間算的都在這範圍裡；
-     *   別張照片的日期通常差更遠）。
-     * - 原圖沒有拍攝時間（截圖這類）：現在（編輯後）這張也要沒有；現在這張有的話，多半是別張蓋過來的，不算。
-     */
-    internal fun sameAsBackup(backup: ExifTaken, current: ExifTaken, now: Taken): Boolean = when {
-        !backup.readable -> false
-        backup.millis != null -> now is Taken.Value && kotlin.math.abs(now.millis - backup.millis) <= SAME_PHOTO_WINDOW_MS
-        else -> current.readable && current.millis == null
-    }
-
-    /** 讀 EXIF 的拍攝時間（原始拍攝時間優先，照 EXIF 寫的時區算） */
-    fun exifTaken(file: File): ExifTaken = try {
-        val exif = androidx.exifinterface.media.ExifInterface(file.absolutePath)
-        val original = exif.getAttribute(androidx.exifinterface.media.ExifInterface.TAG_DATETIME_ORIGINAL)
-        val dateTime = original ?: exif.getAttribute(androidx.exifinterface.media.ExifInterface.TAG_DATETIME)
-        val offset = exif.getAttribute(
-            if (original != null) androidx.exifinterface.media.ExifInterface.TAG_OFFSET_TIME_ORIGINAL else androidx.exifinterface.media.ExifInterface.TAG_OFFSET_TIME
-        )
-        ExifTaken(true, dateTime?.let { AzuDateTaken.parse(it, offset) })
-    } catch (e: Exception) {
-        ExifTaken(false, null)
-    }
-
-    /** 給 [keepForRevert] 用的核對（只有要核對時才讀 EXIF） */
-    fun identityForRevert(backup: File, current: File): (Taken) -> Boolean = { now -> sameAsBackup(exifTaken(backup), exifTaken(current), now) }
 
     /** 復原寫好之後呼叫（背景執行緒）：App 日期表放回備份時的樣子（備份時沒有紀錄就刪掉；沒查成功、舊版備份不動） */
     fun restoreAppDate(context: Context, path: String, dates: Dates?) {
@@ -300,12 +386,22 @@ object AzuOriginals {
             Dates(Taken.Failed, null, appKnown = false)
         }
         if (!mayBackup(dates, sdk)) return Backup.DATE_UNKNOWN
-        val dst = copyOriginal(File(path), dir(context)) ?: return Backup.FAILED
+        var hash: AzuHash.Copied? = null
+        val dst = copyOriginal(File(path), dir(context)) { hash = it } ?: return Backup.FAILED
         val ok = recordBoth(
-            putDates = { datesPrefs(context).edit().putString(dst.name, encodeDates(dates)).commit() },
+            // azu27 第七輪（Codex 第 11 項）：原圖的雜湊跟日期一起記（剛備份：App 最後看到那個位置的內容就是原圖）；
+            // 任何一筆沒寫成都算備份失敗
+            putDates = {
+                val mark = hash
+                mark != null && datesPrefs(context).edit().putString(dst.name, encodeDates(dates)).commit() &&
+                    marksPrefs(context).edit().putString(dst.name, encodeMarks(Marks(mark, mark))).commit()
+            },
             putName = { prefs(context).edit().putString(key(path), dst.name).commit() },
             removeName = { prefs(context).edit().remove(key(path)).commit() },
-            removeDates = { datesPrefs(context).edit().remove(dst.name).commit() },
+            removeDates = {
+                datesPrefs(context).edit().remove(dst.name).commit()
+                marksPrefs(context).edit().remove(dst.name).commit()
+            },
         )
         if (!ok) {
             dst.delete()
@@ -339,17 +435,31 @@ object AzuOriginals {
     }
 
     /**
-     * 把原圖複製一份到 [folder]（隨機檔名、副檔名照舊），大小要對得上，修改時間設成跟原圖一樣。
-     * 失敗回傳 null，不留半份檔案。
+     * 把原圖複製一份到 [folder]（隨機檔名、副檔名照舊），修改時間設成跟原圖一樣。失敗回傳 null，不留半份檔案。
+     * azu27 第七輪（Codex 第 11 項，原則 7）：邊抄邊算雜湊（一塊一塊讀），存下來的那份讀回來再算一次，大小、雜湊都一樣才算數
+     * （原本整份抄完只比大小）；抄到的大小和雜湊交給 [hashOut]。
      */
-    internal fun copyOriginal(src: File, folder: File): File? {
+    internal fun copyOriginal(src: File, folder: File, hashOut: ((AzuHash.Copied) -> Unit)? = null): File? {
         if (!src.isFile || !src.canRead()) return null
         folder.mkdirs()
         val dst = File(folder, UUID.randomUUID().toString() + if (src.extension.isNotEmpty()) "." + src.extension else "")
         return try {
-            src.copyTo(dst, overwrite = true)
-            if (dst.length() != src.length()) throw IllegalStateException("copy size mismatch")
+            val copied = src.inputStream().use { i ->
+                java.io.FileOutputStream(dst).use { o ->
+                    AzuHash.copy(i, o).also {
+                        try {
+                            o.fd.sync()
+                        } catch (e: Exception) {
+                        }
+                    }
+                }
+            }
+            var back = -1L
+            if (copied.size != src.length() || AzuHash.sha256({ dst.inputStream() }) { back = it } != copied.sha || back != copied.size) {
+                throw IllegalStateException("copy mismatch")
+            }
             dst.setLastModified(src.lastModified())
+            hashOut?.invoke(copied)
             dst
         } catch (e: Exception) {
             dst.delete()
@@ -365,13 +475,143 @@ object AzuOriginals {
      * azu27 第五輪（Codex 第 10 項）：這個時間由 AzuSafeWrite 在寫入鎖裡讀、算、改，實際用的記到 [stamp]
      * （原本在鎖外先算、換上之後再改一次，跟別的寫入撞在一起會把舊的時間寫回去）。
      */
-    fun writeBack(backup: File, target: File, stamp: AzuSafeWrite.Stamp? = null): AzuSafeWrite.Result = try {
-        AzuSafeWrite.replace(target, verify = { it.length() == backup.length() }, stamp = stamp) { o ->
+    fun writeBack(backup: File, target: File, stamp: AzuSafeWrite.Stamp? = null, expect: AzuHash.Copied? = null): AzuSafeWrite.Result = try {
+        AzuSafeWrite.replace(target, verify = { it.length() == backup.length() }, stamp = stamp, expect = expect) { o ->
             backup.inputStream().use { it.copyTo(o) }
             true
         }
     } catch (e: Exception) {
         AzuSafeWrite.Result.FAILED
+    }
+
+    // ---------------------------------------------------------------- 復原的流程（azu27 第七輪）
+
+    /**
+     * [revert] 要碰的 App 外面的東西：畫面給真的（偏好設定、媒體庫、匯出、記憶卡），單元測試給假的。
+     * 每一個都只在 [revert] 裡、這張照片的操作鎖裡叫
+     */
+    class RevertIo(
+        /** 這份備份的身分紀錄（[marksFor]） */
+        val marks: () -> Marks?,
+        /** 備份時記的拍攝日期（[datesFor]） */
+        val dates: () -> Dates?,
+        /** 媒體庫現在記的這張的拍攝時間（[AzuTakenKeep.before]）；只有備份時沒記到日期才會問 */
+        val takenNow: () -> Taken,
+        /** 把 App 裡的檔另存到看得到的資料夾，確定存好（讀回雜湊相同）才回傳結果（[AzuRescueExport.export]） */
+        val export: (AzuRescueCopy.Request) -> AzuRescueCopy.Result?,
+        /** 改名換不上、要走記憶卡那條路（[AzuSafeWrite.replaceViaSaf]）；沒有這條路回傳 NO_DIRECT_ACCESS */
+        val viaSaf: (AzuSafeWrite.Stamp, AzuHash.Copied?) -> AzuSafeWrite.Result = { _, _ -> AzuSafeWrite.Result.NO_DIRECT_ACCESS },
+        /** 寫回之後：App 日期表放回備份時的樣子（[restoreAppDate]） */
+        val restoreAppDate: (Dates?) -> Unit = {},
+        /** 原圖已經另存出去：App 裡那一份和它的紀錄拿掉（[settleExported]） */
+        val settleExported: () -> Unit = {},
+        /** 照片已經是原圖：留著的那一份拿掉（[forget]） */
+        val forgetBackup: () -> Unit = {},
+        val sdk: Int = android.os.Build.VERSION.SDK_INT,
+        /** 把留著的原圖寫回原位（[writeBack]；單元測試拿來模擬「這個位置不能直接寫」） */
+        val write: (File, File, AzuSafeWrite.Stamp, AzuHash.Copied?) -> AzuSafeWrite.Result = { b, target, stamp, expect -> writeBack(b, target, stamp, expect) },
+    )
+
+    /** [revert] 做了什麼（畫面照它提示、收尾） */
+    sealed class Reverted {
+        /** 原圖寫回原位了。拍攝時間登記好、提交了（掃描完放回），App 日期表也放回了；留著的原圖還在，畫面收尾時才拿掉 */
+        class Restored(val stamp: AzuSafeWrite.Stamp) : Reverted()
+
+        /**
+         * 只剩「直接打開照片寫」這條路，要先問使用者授權：畫面接手（azuDirectWrite）。
+         * 拍攝時間登記了（[takenOp]）還沒提交：寫成功才提交，沒寫成要拿掉
+         */
+        class NeedsDirect(
+            val stamp: AzuSafeWrite.Stamp, val takenOp: Long, val dates: Dates?,
+            val seen: AzuPhotoOp.Version, val expect: AzuHash.Copied?,
+        ) : Reverted()
+
+        /** 沒寫成，照片還是原樣（原因在 [stamp] 的 direct）；登記的拍攝時間已經拿掉 */
+        class WriteFailed(val stamp: AzuSafeWrite.Stamp) : Reverted()
+
+        /** Android 8～10 查不到現在的拍攝時間：沒寫 */
+        object DateUnsure : Reverted()
+
+        /** 照片的內容已經跟原圖一模一樣：什麼都沒寫，留著的那一份拿掉了 */
+        object Already : Reverted()
+
+        /** 證明不了：照片沒動，原圖另存好了（App 裡那一份拿掉了） */
+        class CopySaved(val saved: AzuRescueCopy.Result) : Reverted()
+
+        /** 證明不了，原圖也存不出去：照片沒動，App 裡那一份留著 */
+        object CopyFailed : Reverted()
+
+        /** 留著的原圖跟備份時記的不一樣：什麼都沒做 */
+        object BackupDamaged : Reverted()
+
+        /** 該怎麼做跟使用者確認時看到的不一樣了（確認之後照片又變了）：什麼都沒做，請使用者再按一次 */
+        object Changed : Reverted()
+    }
+
+    /**
+     * 復原（背景執行緒）。整段在這張照片的操作鎖裡（Codex 第 16 項）：進了鎖重新核對一次（[planRevert]），
+     * 做法跟使用者確認時看到的（[confirmed]）一樣才動手。
+     * - 證明得了（[Revert.InPlace]）：登記媒體庫的拍攝時間（備份時記的，見 [keepForRevert]）→ 把原圖寫回原位
+     *   （先暫存檔再換上；換上、打開之前再比一次要蓋掉的就是證明過的那一份）→ 寫好了才提交拍攝時間、放回 App 日期表。
+     * - 證明不了（[Revert.SaveCopy]）：照片、媒體庫、App 日期表都不碰（不登記任何拍攝時間），原圖另存到看得到的資料夾
+     *   （檔名結尾「-原圖」，修改時間照原圖的、拍攝時間照備份時記的），確認存好才把 App 裡那一份拿掉；存不出去就留著。
+     * 原本這一段寫在看圖頁裡（測不到），而且靠拍攝日期接不接近來認照片（Codex 第 11 項）。
+     */
+    fun revert(path: String, backup: File, confirmed: Revert, io: RevertIo): Reverted = AzuPhotoOp.run(path) {
+        val seen = AzuPhotoOp.versionOf(path)
+        val marks = io.marks()
+        val plan = planRevert(marks, hashOf(backup), hashOf(File(path)))
+        if (plan != confirmed) return@run Reverted.Changed
+        when (plan) {
+            Revert.BackupDamaged -> Reverted.BackupDamaged
+            Revert.AlreadyOriginal -> {
+                // 內容已經跟原圖一模一樣：照片、修改時間、拍攝時間都不動，只把留著的那一份拿掉
+                io.forgetBackup()
+                Reverted.Already
+            }
+
+            is Revert.SaveCopy -> {
+                val taken = io.dates()?.store?.let { AzuDirectJournal.takenCode(it) } ?: AzuDirectJournal.NO_TAKEN
+                val request = AzuRescueCopy.Request(backup, AzuRescueCopy.originalName(File(path).name), backup.lastModified(), taken)
+                val saved = try {
+                    io.export(request)
+                } catch (e: Exception) {
+                    null
+                } ?: return@run Reverted.CopyFailed
+                io.settleExported()
+                Reverted.CopySaved(saved)
+            }
+
+            Revert.InPlace -> {
+                // 進得了這裡：marks.last 就是照片現在的內容（剛剛在鎖裡比過）
+                val expect = marks?.last
+                val dates = io.dates()
+                val stamp = AzuSafeWrite.Stamp()
+                // 寫回原圖前登記拍攝時間，寫好了才 commit，掃描完放回（見 AzuTakenKeep）。放回的是「備份原圖當下」記的值；
+                // 備份時沒查到的保留現在的值——這張已經用內容雜湊證明是照這份原圖編輯出來的（identity 一律成立）
+                val takenOp = keepForRevert(path, dates, io.sdk, identity = { true }, current = io.takenNow) ?: return@run Reverted.DateUnsure
+                val safe = io.write(backup, File(path), stamp, expect).let { r ->
+                    if (r != AzuSafeWrite.Result.NO_DIRECT_ACCESS) r else try {
+                        io.viaSaf(stamp, expect)
+                    } catch (e: Exception) {
+                        AzuSafeWrite.Result.NO_DIRECT_ACCESS
+                    }
+                }
+                when (safe) {
+                    AzuSafeWrite.Result.OK -> {
+                        AzuTakenKeep.commit(path, takenOp)
+                        io.restoreAppDate(dates)
+                        Reverted.Restored(stamp)
+                    }
+                    // 只拿掉這次登記的（Codex 第 16 項）；原因記在 stamp.direct（Codex 第 17 項）
+                    AzuSafeWrite.Result.FAILED -> {
+                        AzuTakenKeep.forget(path, takenOp)
+                        Reverted.WriteFailed(stamp)
+                    }
+                    AzuSafeWrite.Result.NO_DIRECT_ACCESS -> Reverted.NeedsDirect(stamp, takenOp, dates, seen, expect)
+                }
+            }
+        }
     }
 
     /** 復原完成後呼叫：刪掉留著的原圖 */
@@ -380,12 +620,30 @@ object AzuOriginals {
         backupFile(context, path)?.let { b ->
             b.delete()
             datesPrefs(context).edit().remove(b.name).commit()
+            marksPrefs(context).edit().remove(b.name).commit()
         }
         prefs(context).edit().remove(k).commit()
         if (!copies(context).contains(k)) {
             prints(context).edit().remove(k).apply()
             goneSince(context).edit().remove(k).apply()
         }
+        changed()
+    }
+
+    /**
+     * 證明不了、原圖已經另存出去（確認存好了）之後呼叫（azu27 第七輪，Codex 第 11 項）：App 裡留著的那份和它的日期、身分紀錄拿掉
+     * （看得到的資料夾裡已經有一份了；留著的話每按一次就再另存一份）。照片本身不動，縮圖上的「編輯過」小筆留著
+     * （改記到 azu_edited_copies，跟 [clearAll] 一樣）。
+     */
+    fun settleExported(context: Context, path: String) = lock.withLock {
+        val k = key(path)
+        copies(context).edit().putBoolean(k, true).commit()
+        backupFile(context, path)?.let { b ->
+            b.delete()
+            datesPrefs(context).edit().remove(b.name).commit()
+            marksPrefs(context).edit().remove(b.name).commit()
+        }
+        prefs(context).edit().remove(k).commit()
         changed()
     }
 
@@ -528,6 +786,12 @@ object AzuOriginals {
         var datesChanged = false
         dates.all.keys.forEach { if (it !in kept) { datesEditor.remove(it); datesChanged = true } }
         if (datesChanged) datesEditor.commit()
+        // 備份已經不在的身分紀錄
+        val marks = marksPrefs(context)
+        val marksEditor = marks.edit()
+        var marksChanged = false
+        marks.all.keys.forEach { if (it !in kept) { marksEditor.remove(it); marksChanged = true } }
+        if (marksChanged) marksEditor.commit()
     }
 
     /**
@@ -564,6 +828,7 @@ object AzuOriginals {
         copyEditor.commit()
         prefs.edit().clear().commit()
         datesPrefs(context).edit().clear().commit()
+        marksPrefs(context).edit().clear().commit()
         changed()
         dir(context).listFiles()?.forEach { it.delete() }
     }

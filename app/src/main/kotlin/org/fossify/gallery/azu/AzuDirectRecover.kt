@@ -45,7 +45,7 @@ fun Context.azuDeletePartialTarget(path: String) {
 }
 
 /** 檔案路徑的直接寫目標（在不在、打開、讀回都用 App 的讀寫函式；在寫入鎖裡才叫） */
-fun Context.azuDirectTarget(path: String): AzuSafeWrite.DirectTarget = AzuSafeWrite.fileTarget(
+fun Context.azuDirectTarget(path: String, expect: org.fossify.commons.helpers.AzuHash.Copied? = null): AzuSafeWrite.DirectTarget = AzuSafeWrite.fileTarget(
     path,
     exists = { getDoesFilePathExist(path) },
     open = { azuOpenTargetSync(path) },
@@ -53,6 +53,8 @@ fun Context.azuDirectTarget(path: String): AzuSafeWrite.DirectTarget = AzuSafeWr
     discard = { azuDeletePartialTarget(path) },
     // azu27 第七輪（Codex 第 14 項）：寫入前媒體庫的拍攝時間記進紀錄，被砍掉、救回之後拿來核對
     takenOf = { AzuDirectJournal.takenCode(AzuTakenKeep.before(this, path)) },
+    // azu27 第七輪（Codex 第 11 項）：要蓋掉的應該是哪一份（復原原圖：證明過的那一份），不是就不寫
+    expect = expect,
 )
 
 /**
@@ -283,7 +285,7 @@ object AzuDirectRecover {
                     val taken = item.taken ?: continue
                     if (!known(taken)) continue
                     try {
-                        val action = AzuTakenKeep.decide(taken, AzuTakenKeep.before(app, item.path))
+                        val action = AzuTakenKeep.decide(taken, AzuTakenKeep.stored(app, item.path))
                         if (action !is AzuTakenKeep.Action.None && !AzuTakenKeep.write(app, item.path, action)) differs++
                     } catch (ignored: Exception) {
                     }

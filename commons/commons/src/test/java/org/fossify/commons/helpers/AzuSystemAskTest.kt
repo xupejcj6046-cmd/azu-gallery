@@ -10,6 +10,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -579,5 +580,133 @@ class AzuSystemAskTest {
         ArrayList(scheduled).forEach { (at, run) -> if (at <= clock.now) run() }
         assertEquals(Answer.UNKNOWN, sys.answers["刪除A1"])
         assertTrue(AzuSystemAsk.isIdle())
+    }
+
+    // ───────────────────────── 只有說明、沒有系統結果的要求（Android/data；第七輪 Claude 小問題 8） ─────────────────────────
+
+    /**
+     * 假的說明框，接法照 azuShowAndroidSAFDialog（見下面 androidDataNotice_isWiredLikeTheFakeOne 釘住的原始碼）：
+     * 按「打開系統的檔案管理」而且打開了 → 記成已送出；說明框關掉時，沒有打開檔案管理的才算沒拿到授權。
+     */
+    private class FakeNotice(val ask: AzuSystemAsk.Ask) {
+        var opened = false
+
+        fun pressOpenFileManager(launched: Boolean = true) {
+            if (launched && AzuSystemAsk.sending(ask)) opened = true
+        }
+
+        fun dismissed() {
+            if (!opened) AzuSystemAsk.finish(ask, Answer.NO)
+        }
+    }
+
+    @Test
+    fun noticeStillOpen_theNextAskWaitsUntilItIsClosed() {
+        val sys = FakeSystem()
+        val notice = FakeNotice(sys.submit(activityA, "Android/data 說明", Kind.SAF, send = false))
+        sys.submit(activityA, "刪除A1")
+        // 原本說明框一顯示就結束這個要求：後面的刪除確認框馬上疊在說明框上
+        assertEquals("說明框還開著，後面的不能開始", listOf("Android/data 說明"), sys.shown)
+        assertTrue(sys.answers.isEmpty())
+        notice.dismissed() // 確定、取消、返回鍵、點外面
+        assertEquals("只有說明：算沒拿到授權", Answer.NO, sys.answers["Android/data 說明"])
+        assertEquals(listOf("Android/data 說明", "刪除A1"), sys.shown)
+        notice.dismissed() // 關掉的通知再來一次：不會再結束一次，也不會把正在進行的下一個要求弄掉
+        assertEquals(Answer.NO, sys.answers["Android/data 說明"])
+        assertNull(sys.answers["刪除A1"])
+        assertTrue(AzuSystemAsk.activeForTest() === sys.asks["刪除A1"])
+    }
+
+    @Test
+    fun noticeOpensTheSystemFileManager_theNextAskWaitsUntilTheUserIsBack() {
+        val sys = FakeSystem()
+        val notice = FakeNotice(sys.submit(activityA, "Android/data 說明", Kind.SAF, send = false))
+        sys.submit(activityA, "刪除A1")
+        notice.pressOpenFileManager()
+        notice.dismissed() // 說明框跟著關掉：不能在這裡結束——檔案管理正要蓋上來，下一個確認框會跟它疊在一起
+        assertTrue(sys.answers.isEmpty())
+        assertEquals(listOf("Android/data 說明"), sys.shown)
+        AzuSystemAsk.ownerPaused(activityA) // 系統的檔案管理蓋上來
+        assertEquals(listOf("Android/data 說明"), sys.shown)
+        AzuSystemAsk.ownerResumed(activityA) // 使用者回來了
+        assertEquals("沒有系統結果會回來：結果不明（呼叫端一樣當成沒拿到授權）", Answer.UNKNOWN, sys.answers["Android/data 說明"])
+        assertEquals("回來了才輪下一個", listOf("Android/data 說明", "刪除A1"), sys.shown)
+    }
+
+    @Test
+    fun noticeCannotOpenTheFileManager_endsWhenTheNoticeCloses() {
+        val sys = FakeSystem()
+        val notice = FakeNotice(sys.submit(activityA, "Android/data 說明", Kind.SAF, send = false))
+        sys.submit(activityA, "刪除A1")
+        notice.pressOpenFileManager(launched = false) // 沒有可以開的檔案管理
+        assertFalse("沒打開就不能記成已送出（不然要等到逾時才輪下一個）", notice.ask.wasSent)
+        notice.dismissed()
+        assertEquals(Answer.NO, sys.answers["Android/data 說明"])
+        assertEquals(listOf("Android/data 說明", "刪除A1"), sys.shown)
+    }
+
+    @Test
+    fun noticeLeftOpenTooLong_isUnknown_andPressingItLaterChangesNothing() {
+        val clock = FakeClock().also { it.install() }
+        val sys = FakeSystem()
+        val notice = FakeNotice(sys.submit(activityA, "Android/data 說明", Kind.SAF, send = false))
+        sys.submit(activityA, "刪除A1")
+        clock.now += AzuSystemAsk.STUCK_TIMEOUT_MS
+        AzuSystemAsk.tick()
+        assertEquals(Answer.UNKNOWN, sys.answers["Android/data 說明"])
+        // 排在後面的那個等的時間早就超過排隊上限，同一次檢查一起當成結果不明（不會在說明框還開著時送出去）
+        assertEquals(Answer.UNKNOWN, sys.answers["刪除A1"])
+        assertEquals(listOf("Android/data 說明"), sys.shown)
+        // 之後使用者才按：這個要求已經結束，記不成已送出；關掉也不會再叫一次回呼
+        notice.pressOpenFileManager()
+        assertFalse(notice.opened)
+        notice.dismissed()
+        assertEquals(Answer.UNKNOWN, sys.answers["Android/data 說明"])
+        assertTrue(AzuSystemAsk.isIdle())
+    }
+
+    @Test
+    fun noticeScreenClosed_isNo_andTheLateDismissChangesNothing() {
+        val sys = FakeSystem()
+        val notice = FakeNotice(sys.submit(activityA, "Android/data 說明", Kind.SAF, send = false))
+        AzuSystemAsk.ownerGone(activityA) // 畫面關掉，說明框跟著被關
+        assertEquals("還沒送出任何系統畫面：確定沒做", Answer.NO, sys.answers["Android/data 說明"])
+        notice.dismissed()
+        assertEquals(Answer.NO, sys.answers["Android/data 說明"])
+        assertTrue(AzuSystemAsk.isIdle())
+    }
+
+    private fun code(rel: String): String =
+        listOf(File("src/main/kotlin/$rel"), File("commons/src/main/kotlin/$rel"), File("commons/commons/src/main/kotlin/$rel"))
+            .first { it.isFile }.readText().replace("\r\n", "\n")
+
+    @Test
+    fun androidDataNotice_isWiredLikeTheFakeOne() {
+        // 排隊的地方：把這個要求交給說明框，不能顯示完馬上結束
+        val base = code("org/fossify/commons/activities/BaseSimpleActivity.kt")
+        val handle = base.substringAfter("fun handleAndroidSAFDialog(").substringBefore("\n    fun ")
+        assertTrue(handle.contains("if (azuNeedsAndroidSAFDialog(path)) azuShowAndroidSAFDialog(path, ask, openInSystemAppAllowed) else azuEnd(ask, true)"))
+        assertFalse("顯示完就結束的寫法不能再出現", handle.contains("azuEnd(ask, false)"))
+
+        val act = code("org/fossify/commons/extensions/Activity.kt")
+        val notice = act.substringAfter("internal fun BaseSimpleActivity.azuShowAndroidSAFDialog(path: String, ask: org.fossify.commons.helpers.AzuSystemAsk.Ask,")
+            .substringBefore("\nfun BaseSimpleActivity.launchSystemFileManager(")
+        // 關掉時：沒有打開檔案管理的才算沒拿到授權；兩種說明框都接
+        assertTrue(notice.contains("val closed = { if (!opened) azuPickerFailed(ask) }"))
+        assertEquals(2, Regex("""\.onDismiss\(closed\)""").findAll(notice).count())
+        // 真的打開了、這個要求還在進行中，才記成已送出
+        assertTrue(notice.contains("if (launchSystemFileManager(uri) && org.fossify.commons.helpers.AzuSystemAsk.sending(ask)) opened = true"))
+        assertEquals(1, Regex("""opened = true""").findAll(notice).count())
+        // 這個函式自己不直接結束要求（只在關掉時）
+        assertFalse(notice.contains("AzuSystemAsk.finish("))
+        assertEquals(1, Regex("""azuPickerFailed\(ask\)""").findAll(notice).count())
+        assertTrue(act.contains("fun BaseSimpleActivity.launchSystemFileManager(uri: Uri): Boolean {"))
+
+        // 兩個對話框的「關掉時」：沒開成就馬上叫，開成了掛在對話框關閉上（按鈕、返回鍵、點外面都會到）
+        for (rel in listOf("org/fossify/commons/dialogs/ConfirmationDialog.kt", "org/fossify/commons/dialogs/ConfirmationAdvancedDialog.kt")) {
+            val hook = code(rel).substringAfter("fun onDismiss(block: () -> Unit) {").substringBefore("\n    }")
+            assertTrue(rel, hook.contains("val shown = dialog"))
+            assertTrue(rel, hook.contains("if (shown == null) block() else shown.setOnDismissListener { block() }"))
+        }
     }
 }
