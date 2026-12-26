@@ -63,6 +63,7 @@ import org.fossify.gallery.databinding.ThumbnailSectionBinding
 import org.fossify.gallery.databinding.VideoItemGridBinding
 import org.fossify.gallery.databinding.VideoItemListBinding
 import org.fossify.gallery.dialogs.DeleteWithRememberDialog
+import org.fossify.gallery.extensions.azuAskWriteFirst
 import org.fossify.gallery.extensions.config
 import org.fossify.gallery.extensions.fixDateTakenByUser
 import org.fossify.gallery.extensions.getShortcutImage
@@ -500,7 +501,14 @@ class MediaAdapter(
                 }
             }
         } else {
-            handleRotate(paths, degrees)
+            // azu27 第九輪（實測發現的舊問題①）：先拿授權再動。Android 11 以上，別的 App 建的照片、資料夾又沒給過授權時，
+            // 原本什麼都不問就開始：每一張都寫不進去，卻已經留了原圖備份、標成「編輯過」。
+            // 現在寫不進去的一次問完（一個系統確認框）；不給就整批不做，什麼都不動
+            activity.azuAskWriteFirst(paths) { granted ->
+                if (granted) {
+                    handleRotate(paths, degrees)
+                }
+            }
         }
     }
 

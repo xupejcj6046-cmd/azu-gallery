@@ -120,6 +120,8 @@ object AzuOriginals {
      */
     fun noteWritten(context: Context, path: String, before: AzuHash.Copied?, wrote: AzuHash.Copied?) {
         try {
+            // azu27 第九輪：內容寫進去了，這張的備份就不是「新建、沒人用過」的了（見 dropFresh）
+            noLongerFresh(key(path))
             val name = prefs(context).getString(key(path), null) ?: return
             val store = marksPrefs(context)
             val next = notedMarks(store.getString(name, null), before, wrote) { hashOf(File(path)) } ?: return
@@ -362,6 +364,39 @@ object AzuOriginals {
     enum class Backup { DONE, FAILED, DATE_UNKNOWN }
 
     /**
+     * azu27 第九輪（實測發現的舊問題①）：[backupOrWhy] 這一次是不是新建了一份備份，而且之後還沒有人用過它（[made]）。
+     * 一次操作（旋轉、縮小、編輯存檔）自己拿一個；之後沒存成，交給 [dropFresh] 把這次留的東西撤掉。
+     * 本來就有的備份不算；別的操作靠著這份備份要動手了、或 App 已經把內容寫進那張照片，就不再算（[noLongerFresh]）
+     */
+    class Fresh {
+        @Volatile
+        var made = false
+            internal set
+    }
+
+    /** 新建之後還沒有人用過的備份，是哪一次操作建的（照片路徑的鍵 → 那次操作）。只在記憶體裡：重開 App 就沒有「這次操作」了 */
+    private val freshOwners = java.util.concurrent.ConcurrentHashMap<String, Fresh>()
+
+    /** [backupOrWhy] 新建了一份備份：記下是 [fresh] 這次操作建的（呼叫的人沒有要記就是 null）。同一張之前記的作廢 */
+    internal fun madeFresh(key: String, fresh: Fresh?) {
+        if (fresh == null) {
+            noLongerFresh(key)
+            return
+        }
+        fresh.made = true
+        freshOwners.put(key, fresh)?.let { if (it !== fresh) it.made = false }
+    }
+
+    /**
+     * 這份備份不再是「新建、沒人用過」的了：別的操作發現已經有原圖、靠著它要動手（[backupOrWhy]），App 把內容寫進了那張照片
+     * （[noteWritten]），或備份已經拿掉（[forget]）。建它的那次操作之後就算沒存成，也不能再把它撤掉——
+     * 不然另一個操作以為原圖留著、動手改了照片，原圖卻已經被撤掉
+     */
+    internal fun noLongerFresh(key: String) {
+        freshOwners.remove(key)?.made = false
+    }
+
+    /**
      * azu27 第五輪（Codex 第 7 項）：備份時記的拍攝時間是「查詢失敗」，而且是 Android 8～10（掃描後要靠記的值放回去）：
      * 日後復原放不回原本的值，不備份，呼叫的地方也不覆蓋
      */
@@ -375,11 +410,16 @@ object AzuOriginals {
      * 覆蓋之前呼叫（背景執行緒）。已經有原圖就不再存。回傳 DONE 表示原圖已保留。
      * 第一次備份時一起記下原圖現在的拍攝日期（[readDates]，Codex 第 3 項），復原時放回。
      * azu27 第五輪（Codex 第 7 項）：Android 8～10 查不到這張現在的拍攝時間就不備份（[mayBackup]）；
-     * 記日期、記備份檔名任何一個沒寫成功（commit 回傳 false）都算備份失敗，兩筆都拿掉、備份檔刪掉
+     * 記日期、記備份檔名任何一個沒寫成功（commit 回傳 false）都算備份失敗，兩筆都拿掉、備份檔刪掉。
+     * azu27 第九輪：[fresh] 有給的話，這次真的新建了一份（兩筆紀錄都寫成了）才記上去；本來就有的、沒備份成的都不記
      */
-    fun backupOrWhy(context: Context, path: String, readDates: () -> Dates = { currentDates(context, path) }, sdk: Int = android.os.Build.VERSION.SDK_INT): Backup = lock.withLock {
+    fun backupOrWhy(context: Context, path: String, readDates: () -> Dates = { currentDates(context, path) }, sdk: Int = android.os.Build.VERSION.SDK_INT, fresh: Fresh? = null): Backup = lock.withLock {
         cleanup(context)
-        if (has(context, path)) return Backup.DONE
+        if (has(context, path)) {
+            // azu27 第九輪：本來就有原圖，這次操作要靠著它動手了：建它的那次操作不能再把它撤掉（見 noLongerFresh）
+            noLongerFresh(key(path))
+            return Backup.DONE
+        }
         val dates = try {
             readDates()
         } catch (e: Exception) {
@@ -408,8 +448,52 @@ object AzuOriginals {
             return Backup.FAILED
         }
         changed()
+        madeFresh(key(path), fresh)
         Backup.DONE
     }
+
+    /**
+     * azu27 第九輪（實測發現的舊問題①）：這次操作才新建的備份，後來沒存成——把它撤掉，等於這次沒按過。
+     * 多選旋轉寫不進去的時候，原本每一張都留下一份原圖備份、在縮圖上標成「編輯過」，照片其實一個位元組都沒變。
+     *
+     * 只在證明得了的時候撤：這份備份是這次操作新建的、之後沒有人用過（[Fresh.made]）；照片現在的內容（整份讀過算雜湊，背景執行緒）
+     * 就是備份的那一份，而且 App 沒有再寫進別的內容（[mayDropFresh]）。這時把備份、它的日期和身分紀錄、「編輯過」的紀錄一起拿掉
+     * （[forget]）。回傳有沒有拿掉。
+     * 其他情況都留著：不是這次新建的（原本就編輯過）、照片讀不到、內容已經不一樣（寫到一半、寫壞了放不回去——這時備份正好用得上）。
+     */
+    fun dropFresh(context: Context, path: String, fresh: Fresh?): Boolean = try {
+        dropFreshIf(
+            fresh,
+            current = { hashOf(File(path)) },
+            marks = { backupFile(context, path)?.let { marksFor(context, it) } },
+            drop = { forget(context, path) },
+        )
+    } catch (e: Exception) {
+        false
+    }
+
+    /**
+     * [dropFresh] 的流程（不碰偏好設定）：不是這次新建的不讀也不查。照片在鎖外面讀（要讀整份）；讀的期間別的操作可能已經
+     * 靠著這份備份動手，所以進了鎖再看一次 [Fresh.made]，再查身分紀錄，證明得了才叫 [drop]
+     */
+    internal fun dropFreshIf(fresh: Fresh?, current: () -> AzuHash.Copied?, marks: () -> Marks?, drop: () -> Unit): Boolean {
+        if (fresh == null || !fresh.made) return false
+        val now = current() ?: return false
+        return lock.withLock {
+            if (!fresh.made || !mayDropFresh(marks(), now)) return false
+            drop()
+            fresh.made = false
+            true
+        }
+    }
+
+    /**
+     * 這次新建的備份可不可以撤掉。[marks] 那份備份的身分紀錄，[current] 照片現在的雜湊（讀不到是 null）。
+     * 要三件事都成立：有身分紀錄；App 最後寫進那個位置的就是原圖（剛備份、還沒寫成任何東西）；照片現在的內容就是那份原圖。
+     * 只認內容（大小＋雜湊），修改時間、檔案大小一樣都不算證明。
+     */
+    internal fun mayDropFresh(marks: Marks?, current: AzuHash.Copied?): Boolean =
+        marks != null && current != null && marks.last == marks.original && current == marks.original
 
     /**
      * 備份的兩筆紀錄（記日期、記備份檔名）都要寫成功才算數：任何一筆失敗（commit 回傳 false 或出錯）兩筆都拿掉、回傳 false
@@ -617,6 +701,7 @@ object AzuOriginals {
     /** 復原完成後呼叫：刪掉留著的原圖 */
     fun forget(context: Context, path: String) = lock.withLock {
         val k = key(path)
+        noLongerFresh(k)
         backupFile(context, path)?.let { b ->
             b.delete()
             datesPrefs(context).edit().remove(b.name).commit()

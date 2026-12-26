@@ -418,6 +418,8 @@
     <string name="azu_direct_rescue_full">App 裡等著救回的照片已經放到 1 GB 的上限，這次沒存，照片沒有動。請重開 App，讓它把這些照片存到「Pictures/阿梓相簿救回」；手機空間不夠的話請先清出一些空間</string>
     <string name="azu_direct_blocked">這張剛剛沒寫成，先不再直接寫進去，請改用「另存」</string>
     <string name="azu_direct_denied">沒有這個位置的寫入權限，這次沒存</string>
+    <!-- azu27 第九輪（舊問題①）：多選旋轉前跟系統要寫入授權，使用者沒給 -->
+    <string name="azu_write_ask_denied">沒有拿到修改這些照片的權限，所以這次一張都沒有動</string>
     <string name="azu_saved_time_not_kept">照片存好了，但這個位置不讓 App 改修改時間（不是原本的時間＋1 秒）。下次開 App 會再試一次</string>
     <string name="azu_resized_time_not_kept">%1$d 張縮好了，但這個位置不讓 App 改它們的修改時間</string>
     <string name="azu_direct_recovered_restored">上次存到一半被中斷的 %1$d 張照片，已經放回原本的樣子</string>

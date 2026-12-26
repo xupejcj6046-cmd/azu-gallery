@@ -420,6 +420,8 @@
     <string name="azu_direct_rescue_full">The photos waiting to be rescued inside the app have reached the 1 GB limit, so nothing was saved and the photo was not touched. Reopen the app so it can move them to Pictures/阿梓相簿救回; free up some storage first if the phone is low on space</string>
     <string name="azu_direct_blocked">Saving into this photo failed a moment ago, so the app won\'t write into it again for now. Please use Save as</string>
     <string name="azu_direct_denied">No permission to write here, so nothing was saved</string>
+    <!-- azu27 第九輪（舊問題①）：多選旋轉前跟系統要寫入授權，使用者沒給 -->
+    <string name="azu_write_ask_denied">Permission to change these photos was not given, so none of them were touched</string>
     <string name="azu_saved_time_not_kept">Saved, but this location doesn\'t let the app set the modification time (it isn\'t the original time + 1 second). The app will try again the next time it is opened</string>
     <string name="azu_resized_time_not_kept">%1$d photo(s) were resized, but this location doesn\'t let the app set their modification time</string>
     <string name="azu_direct_recovered_restored">%1$d photo(s) whose saving was interrupted last time were put back the way they were</string>

@@ -26,6 +26,7 @@ import org.fossify.gallery.azu.AzuDateTakenKeep
 import org.fossify.gallery.azu.AzuOriginals
 import org.fossify.gallery.azu.AzuPhotoOp
 import org.fossify.gallery.azu.AzuSafeWrite
+import org.fossify.gallery.azu.AzuWriteAsk
 import org.fossify.gallery.azu.azuDirectTarget
 import com.bumptech.glide.Glide
 import com.bumptech.glide.load.DecodeFormat
@@ -1249,6 +1250,9 @@ fun BaseSimpleActivity.saveRotatedImageToFile(
     }
     // JPG 只改方向標記：改完確認 EXIF 的拍攝日期沒被動到（整份 EXIF 會重寫一次）
     val rotateTmp: (String) -> Boolean = { p -> AzuKeepDates.rotateKeepingDates(p) { saveExifRotation(ExifInterface(it), newDegrees); true } }
+    // azu27 第九輪（實測發現的舊問題①）：這次才新建的原圖備份記在這裡。之後沒存成、照片確定沒被動到，
+    // 就把備份和「編輯過」的標記一起撤掉（AzuOriginals.dropFresh）——原本寫不進去的每一張都留下備份、標成編輯過
+    val freshBackup = AzuOriginals.Fresh()
     try {
         // Azu 相簿（12/25）：寫檔前記下拍攝時間，寫好了才 commit，掃描完放回同一個值；
         // 只有原地旋轉記它自己的，另存（新檔、或蓋掉別張已經存在的檔）內容是原圖的，記原圖的值。
@@ -1263,7 +1267,7 @@ fun BaseSimpleActivity.saveRotatedImageToFile(
         val sourceApp = if (newPath == oldPath) null else AzuDateTakenKeep.appTakenOf(this, oldPath)
         // 要蓋掉已經存在的檔案（原地旋轉，或另存時選了已有的檔名）：先把它備份到 App 裡，之後可以「復原成原始照片」
         // azu27 第五輪（Codex 第 7 項）：Android 8～10 查不到要蓋掉的那張現在的拍攝時間也不轉（日後復原放不回去）
-        val backup = if (File(newPath).exists()) AzuOriginals.backupOrWhy(this, newPath) else AzuOriginals.Backup.DONE
+        val backup = if (File(newPath).exists()) AzuOriginals.backupOrWhy(this, newPath, fresh = freshBackup) else AzuOriginals.Backup.DONE
         if (backup != AzuOriginals.Backup.DONE) {
             // azu27 第七輪（Codex 第 16 項）：只拿掉這次操作自己登記的（原本不看是誰登記的，會清掉別的操作剛登記的）
             org.fossify.commons.helpers.AzuTakenKeep.forget(newPath, takenOp)
@@ -1323,6 +1327,7 @@ fun BaseSimpleActivity.saveRotatedImageToFile(
         }
         if (result != AzuSafeWrite.Result.OK) {
             org.fossify.commons.helpers.AzuTakenKeep.forget(newPath, takenOp)
+            AzuOriginals.dropFresh(this, newPath, freshBackup)
             // azu27 第七輪（Codex 第 17 項）：寫進既有檔那條（AzuSafeWrite.replace）現在走同一套交易，沒寫成的原因記在 stamp.direct：
             // 內容放回去的補掃一次，提示照原因說（原本一律只說「編輯失敗」）
             val r = directFail ?: stamp.direct?.also { azuRescanAfterPutBack(newPath, it) }
@@ -1342,11 +1347,13 @@ fun BaseSimpleActivity.saveRotatedImageToFile(
         if (showToasts && (savedToast || (stamp.time > 0L && !stamp.applied))) toast(azuSavedMessage(stamp), android.widget.Toast.LENGTH_LONG)
         callback.invoke()
     } catch (e: OutOfMemoryError) {
+        AzuOriginals.dropFresh(this, newPath, freshBackup)
         if (showToasts) {
             toast(org.fossify.commons.R.string.out_of_memory_error)
         }
         onFailure()
     } catch (e: Exception) {
+        AzuOriginals.dropFresh(this, newPath, freshBackup)
         if (showToasts) {
             showErrorToast(e)
         }
@@ -1433,6 +1440,38 @@ fun BaseSimpleActivity.copyFile(source: String, destination: String) {
     } finally {
         inputStream?.close()
         out?.close()
+    }
+}
+
+/**
+ * azu27 第九輪（實測發現的舊問題①）：原地改寫 [paths]（多選旋轉）之前先拿授權。Android 11 以上，現在寫不進去的那幾張
+ * （別的 App 建的、所在資料夾沒給過資料夾授權、這次開機也還沒允許過；見 AzuWriteAsk.beforeRewrite）一次跟系統要，
+ * 只有一個系統確認框（跟其他系統確認一樣排隊送，見 updateSDK30Uris）。
+ * 不用問、使用者允許了：[callback] 拿到 true。拒絕、框跳不出來：false——這時什麼都還沒動（沒有備份、沒有標記），呼叫的人整批不做。
+ * [callback] 在主執行緒叫。
+ */
+fun BaseSimpleActivity.azuAskWriteFirst(paths: List<String>, callback: (granted: Boolean) -> Unit) {
+    if (!isRPlus() || isExternalStorageManager()) {
+        callback(true)
+        return
+    }
+    ensureBackgroundThread {
+        // 查媒體庫、查授權在背景做（整批分幾次查，不是一張查一次）；查不出來的當成沒有東西可以問，照原本的流程寫
+        val ask = try {
+            AzuWriteAsk.beforeRewrite(android.os.Build.VERSION.SDK_INT, isExternalStorageManager(), AzuWriteAsk.look(this, paths))
+        } catch (e: Exception) {
+            emptyList()
+        }
+        runOnUiThread {
+            if (ask.isEmpty()) {
+                callback(true)
+            } else {
+                updateSDK30Uris(ask) { granted ->
+                    if (!granted) toast(R.string.azu_write_ask_denied, android.widget.Toast.LENGTH_LONG)
+                    callback(granted)
+                }
+            }
+        }
     }
 }
 
@@ -1691,7 +1730,11 @@ fun BaseSimpleActivity.resizeImage(
     }
     // azu27 審查（Codex 第 15 項）：縮成另一個檔的，App 日期表要跟著原圖（寫檔前先讀原圖的紀錄）
     val sourceApp = if (newPath == oldPath) null else AzuDateTakenKeep.appTakenOf(this, oldPath)
+    // azu27 第九輪（實測發現的舊問題①）：這次才新建的原圖備份；沒縮成、照片確定沒被動到就撤掉（見 saveRotatedImageToFile）
+    val freshBackup = AzuOriginals.Fresh()
     val done: (Boolean) -> Unit = { ok ->
+        // azu27 第九輪（實測發現的舊問題①）：沒縮成——這次才新建的原圖備份，照片確定沒被動到就撤掉
+        if (!ok) AzuOriginals.dropFresh(this, newPath, freshBackup)
         if (ok) {
             org.fossify.commons.helpers.AzuTakenKeep.commit(newPath, takenOp)
             if (newPath != oldPath) ensureBackgroundThread { AzuDateTakenKeep.afterSaveAs(this, oldPath, newPath, sourceApp) }
@@ -1713,7 +1756,7 @@ fun BaseSimpleActivity.resizeImage(
     }
     // Azu 相簿：要蓋掉已經存在的檔案（同檔名縮小、多張一起縮）先備份到 App 裡，之後可以「復原成原始照片」；備份失敗就不縮
     // azu27 第五輪（Codex 第 7 項）：Android 8～10 查不到要蓋掉的那張現在的拍攝時間也不縮（日後復原放不回去）
-    val backup = if (newFile.exists()) AzuOriginals.backupOrWhy(this, newPath) else AzuOriginals.Backup.DONE
+    val backup = if (newFile.exists()) AzuOriginals.backupOrWhy(this, newPath, fresh = freshBackup) else AzuOriginals.Backup.DONE
     if (backup != AzuOriginals.Backup.DONE) {
         if (backup == AzuOriginals.Backup.DATE_UNKNOWN) toast(getString(org.fossify.commons.R.string.azu_taken_unknown_skipped, 1))
         else toast(R.string.azu_backup_failed)
@@ -1898,10 +1941,18 @@ fun BaseSimpleActivity.ensureWritablePath(
 
     fun requestGrantsThenProceed() {
         if (isRPlus() && !isExternalStorageManager()) {
-            val fileDirItem = arrayListOf(File(targetPath).toFileDirItem(this))
-            val fileUris = getFileUrisFromFileDirItems(fileDirItem)
-            updateSDK30Uris(fileUris) { success ->
-                if (success) proceedAfterGrants() else onCancel?.invoke()
+            // azu27 第九輪（實測發現的舊問題③）：原本不管目標在不在都送系統寫入請求，媒體庫查不到就拿編號 0 的網址去問——
+            // 另存成新檔名時，系統確認框問的是一筆不存在的東西（框裡沒有縮圖、沒有檔名）。建立新檔和覆寫舊檔分開：
+            // 目標不在（建立新檔）不問；在，只問媒體庫裡真的查得到的那一筆，查不到也不問（AzuWriteAsk.beforeSaveTo）
+            val exists = getDoesFilePathExist(targetPath)
+            val found = if (exists) AzuWriteAsk.look(this, listOf(targetPath)).firstOrNull()?.uri else null
+            val ask = AzuWriteAsk.beforeSaveTo(android.os.Build.VERSION.SDK_INT, isExternalStorageManager(), exists, found)
+            if (ask.isEmpty()) {
+                proceedAfterGrants()
+            } else {
+                updateSDK30Uris(ask) { success ->
+                    if (success) proceedAfterGrants() else onCancel?.invoke()
+                }
             }
         } else {
             proceedAfterGrants()

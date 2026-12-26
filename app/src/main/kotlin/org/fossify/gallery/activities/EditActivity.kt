@@ -1370,6 +1370,8 @@ class EditActivity : BaseCropActivity() {
         val takenOp: Long,
         val newFileTime: Long,
         val markCopy: Boolean,
+        /** azu27 第九輪（實測發現的舊問題①）：這次存檔才新建的原圖備份；沒存成、照片確定沒被動到就撤掉（azuSaveFailed） */
+        val freshBackup: AzuOriginals.Fresh? = null,
     ) {
         val stamp = AzuSafeWrite.Stamp()
     }
@@ -1384,6 +1386,8 @@ class EditActivity : BaseCropActivity() {
                 org.fossify.gallery.azu.AzuPhotoOp.run(photos) { saveBitmapToPath(bitmap, path, showSavingToast, markCopy) }
                 return@ensureBackgroundThread
             }
+            // azu27 第九輪（實測發現的舊問題①）：這次才新建的原圖備份記在這裡，沒存成就撤掉（見 azuSaveFailed）
+            val freshBackup = AzuOriginals.Fresh()
             try {
                 val file = File(path)
                 val seen = org.fossify.gallery.azu.AzuPhotoOp.versionOf(file.absolutePath)
@@ -1411,7 +1415,7 @@ class EditActivity : BaseCropActivity() {
                 // Azu 相簿：要蓋掉一個已經存在的檔案（「儲存」覆蓋，或另存時選了已有的檔名）一律先備份，備份失敗就不寫
                 // azu27 第五輪（Codex 第 7 項）：Android 8～10 查不到要蓋掉的那張現在的拍攝時間也不寫（日後復原放不回去）
                 if (file.exists()) {
-                    when (AzuOriginals.backupOrWhy(this, path)) {
+                    when (AzuOriginals.backupOrWhy(this, path, fresh = freshBackup)) {
                         AzuOriginals.Backup.DONE -> Unit
                         AzuOriginals.Backup.DATE_UNKNOWN -> {
                             toast(R.string.azu_edit_taken_unknown, android.widget.Toast.LENGTH_LONG)
@@ -1431,6 +1435,7 @@ class EditActivity : BaseCropActivity() {
                     },
                     newFileTime = if (isCropIntent) 0L else azuSourceLastModified,
                     markCopy = markCopy,
+                    freshBackup = freshBackup,
                 )
                 if (showSavingToast) {
                     toast(org.fossify.commons.R.string.saving)
@@ -1470,8 +1475,10 @@ class EditActivity : BaseCropActivity() {
                     }
                 }
             } catch (e: OutOfMemoryError) {
+                AzuOriginals.dropFresh(this, path, freshBackup)
                 toast(org.fossify.commons.R.string.out_of_memory_error)
             } catch (e: Exception) {
+                AzuOriginals.dropFresh(this, path, freshBackup)
                 showErrorToast(e)
             }
         }
@@ -1483,6 +1490,8 @@ class EditActivity : BaseCropActivity() {
      */
     private fun azuSaveFailed(file: File, job: AzuSaveJob, message: String?) {
         if (job.takenOp != 0L) org.fossify.commons.helpers.AzuTakenKeep.forget(file.absolutePath, job.takenOp)
+        // azu27 第九輪（實測發現的舊問題①）：這次才新建的原圖備份，照片確定沒被動到就撤掉（寫壞了放不回去的會留著）
+        AzuOriginals.dropFresh(this, file.absolutePath, job.freshBackup)
         if (message != null) toast(message, android.widget.Toast.LENGTH_LONG)
     }
 
