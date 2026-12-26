@@ -195,6 +195,8 @@ private fun BaseSimpleActivity.azuStartPicker(
 
 /** 輪到時（主執行緒）：Android 8～10 記憶卡的資料夾授權 */
 internal fun BaseSimpleActivity.azuShowSAFDialog(path: String, ask: org.fossify.commons.helpers.AzuSystemAsk.Ask) {
+    // azu27 第八輪（Claude 小 3）：App 自己的說明框開著的期間，排在後面的系統要求不算等太久
+    org.fossify.commons.helpers.AzuSystemAsk.askingUser(ask)
     WritePermissionDialog(this, WritePermissionDialogMode.SdCard, onCancel = { azuPickerFailed(ask) }) {
         azuStartPicker(
             ask, Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply { putExtra(EXTRA_SHOW_ADVANCED, true) },
@@ -207,6 +209,8 @@ internal fun BaseSimpleActivity.azuShowSAFDialog(path: String, ask: org.fossify.
 @SuppressLint("InlinedApi")
 internal fun BaseSimpleActivity.azuShowSAFDialogSdk30(path: String, ask: org.fossify.commons.helpers.AzuSystemAsk.Ask, showRationale: Boolean = true) {
     if (showRationale) {
+        // azu27 第八輪（Claude 小 3）：App 自己的說明框開著的期間，排在後面的系統要求不算等太久
+        org.fossify.commons.helpers.AzuSystemAsk.askingUser(ask)
         val level = getFirstParentLevel(path)
         WritePermissionDialog(this, WritePermissionDialogMode.OpenDocumentTreeSDK30(path.getFirstParentPath(this, level)), onCancel = { azuPickerFailed(ask) }) {
             openDocumentTreeSdk30(path, ask)
@@ -228,6 +232,8 @@ private fun BaseSimpleActivity.openDocumentTreeSdk30(path: String, ask: org.foss
 /** 輪到時（主執行緒）：Android 11 以上在儲存空間根目錄建資料夾，要先「建立文件」 */
 @SuppressLint("InlinedApi")
 internal fun BaseSimpleActivity.azuShowCreateDocumentDialogSdk30(path: String, ask: org.fossify.commons.helpers.AzuSystemAsk.Ask) {
+    // azu27 第八輪（Claude 小 3）：App 自己的說明框開著的期間，排在後面的系統要求不算等太久
+    org.fossify.commons.helpers.AzuSystemAsk.askingUser(ask)
     WritePermissionDialog(this, WritePermissionDialogMode.CreateDocumentSDK30, onCancel = { azuPickerFailed(ask) }) {
         val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
             type = DocumentsContract.Document.MIME_TYPE_DIR
@@ -246,10 +252,14 @@ internal fun BaseSimpleActivity.azuShowCreateDocumentDialogSdk30(path: String, a
  * azu27 第七輪（Claude 小問題 8）：說明框關掉（確定、取消、返回鍵、點外面）才結束這個要求。原本一顯示就結束：
  * 說明框還開著，後面排隊的系統確認就疊上來。按「打開系統的檔案管理」、而且真的打開了的，記成已送出（跟送出系統畫面一樣）：
  * 使用者從檔案管理回來才結束（結果不明，照樣算沒拿到授權），中間不會有別的系統確認跳出來。打不開的照說明框關掉處理。
+ * azu27 第八輪（Codex 第 23 項）：先確認這個要求還在進行中、記成已送出，才打開檔案管理（AzuSystemAsk.sendThenOpen）。
+ * 原本先打開才問要求還算不算數：說明框放到逾時之後再按，照樣會打開，跟下一個要求的系統畫面疊在一起。
  */
 internal fun BaseSimpleActivity.azuShowAndroidSAFDialog(path: String, ask: org.fossify.commons.helpers.AzuSystemAsk.Ask, openInSystemAppAllowed: Boolean = false) {
     var opened = false
     val closed = { if (!opened) azuPickerFailed(ask) }
+    // azu27 第八輪（Claude 小 3）：App 自己的說明框開著的期間，排在後面的系統要求不算等太久
+    org.fossify.commons.helpers.AzuSystemAsk.askingUser(ask)
     if (!openInSystemAppAllowed) {
         ConfirmationDialog(
             this,
@@ -267,9 +277,11 @@ internal fun BaseSimpleActivity.azuShowAndroidSAFDialog(path: String, ask: org.f
             R.string.cancel
         ) { success ->
             if (success) {
-                val uri = createAndroidDataOrObbUri(path)
-                // 這個要求還在進行中才記得成已送出；已經結束了（等太久…）照樣打開，只是不再擋後面的
-                if (launchSystemFileManager(uri) && org.fossify.commons.helpers.AzuSystemAsk.sending(ask)) opened = true
+                // 這個要求還在進行中、畫面還在前面，才打開；已經結束了（等太久…）就不打開
+                val launched = azuMaySend(ask) && org.fossify.commons.helpers.AzuSystemAsk.sendThenOpen(ask) {
+                    launchSystemFileManager(createAndroidDataOrObbUri(path))
+                }
+                if (launched) opened = true
             }
         }.onDismiss(closed)
     }
@@ -336,6 +348,8 @@ fun BaseSimpleActivity.startIntentForUriAction(
 
 /** 輪到時（主執行緒）：Android 8～10 隨身碟（OTG）的資料夾授權 */
 internal fun BaseSimpleActivity.azuShowOTGPermissionDialog(path: String, ask: org.fossify.commons.helpers.AzuSystemAsk.Ask) {
+    // azu27 第八輪（Claude 小 3）：App 自己的說明框開著的期間，排在後面的系統要求不算等太久
+    org.fossify.commons.helpers.AzuSystemAsk.askingUser(ask)
     WritePermissionDialog(this, WritePermissionDialogMode.Otg, onCancel = { azuPickerFailed(ask) }) {
         azuStartPicker(ask, Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), org.fossify.commons.helpers.AzuAskCode.Screen.OTG, path)
     }
@@ -835,6 +849,9 @@ private fun BaseSimpleActivity.azuDeleteSDK30Paths(
     azuDeleteSDK30Request(beforeSend = { requestId ->
         // 輪到（或讓位後重新輪到）才做：每一次都從頭查、從頭核對，不用上一次的結果
         sent.clear()
+        // azu27 第八輪（Claude 小 4）：上一輪記的「跳過」也不留——上一輪沒過、這一輪過了也送出去的那一張，
+        // 原本還留在 skipped 裡，之後要補刪時會被略過、整批顯示成失敗
+        watch.retrying(files.map { it.path })
         // azu27 第七輪（原則 3；Codex 第 4 項）：只認媒體庫裡路徑完全一樣、只有一筆的；逐張核對；
         // 整批核對完、送出前每一張再很快看一眼（一批很多大檔時，第一張核對完到這裡可能隔了好幾分鐘），見 AzuDeletePlan
         val plan = org.fossify.commons.helpers.AzuDeletePlan.plan(
@@ -1459,14 +1476,31 @@ private fun BaseSimpleActivity.azuRenameCasually(
 
 /**
  * Android 11 以上直接改名改不動（照片是別的 App 的、沒開所有檔案存取權），使用者在系統的授權框按了允許之後：
- * 抄到新名字（[copySingleFileSdk30]：只建新的、整份讀回比對），抄好才用授權把原檔刪掉。
+ * 抄到新名字（只建新的、整份讀回比對），抄好才用授權把原檔刪掉。
  * 在背景執行緒叫（azu27 第七輪 原則 7）；[done] 帶成不成功，也在背景叫。
+ *
+ * azu27 第八輪（Codex 第 3、4 項）：抄好之後的每一步都看結果（[azuRenameCopyThenDelete]，順序在 AzuRenameCopy.run）：
+ * 刪原檔之前再比一次原檔的內容雜湊（抄好之後被別的程式改過就不刪）；刪完原檔真的不在了、暫存名真的改成新名字了，才回報改名成功。
+ * 原本刪除不看結果、暫存名改不成新名字也回報成功。沒改成的照實際情況說一句（[azuTellRenameCopy]）。
  */
 private fun BaseSimpleActivity.azuRenameByCopy(oldPath: String, newPath: String, fileUris: List<android.net.Uri>, done: (Boolean) -> Unit) {
     try {
         val newFile = File(newPath)
         val sourceUri = fileUris.first()
         val sourceFile = File(oldPath).toFileDirItem(this)
+        // 改好了（原檔真的不在了、新名字那一份整份核對過）才做的事；其他結果都說一句、回報沒成功
+        fun finish(result: org.fossify.commons.helpers.AzuRenameCopy.Result) {
+            if (result == org.fossify.commons.helpers.AzuRenameCopy.Result.DONE) {
+                if (!baseConfig.keepLastModified) {
+                    newFile.setLastModified(System.currentTimeMillis())
+                }
+                updateInMediaStore(oldPath, newPath)
+                scanPathsRecursively(arrayListOf(newPath)) { done(true) }
+            } else {
+                azuTellRenameCopy(listOf(result))
+                done(false)
+            }
+        }
 
         if (oldPath.equals(newPath, true)) {
             val tempDestination = try {
@@ -1482,19 +1516,13 @@ private fun BaseSimpleActivity.azuRenameByCopy(oldPath: String, newPath: String,
 
             // Azu 相簿：刪掉原檔後、改成新名字前被關掉，照片會停在暫時檔名；記一筆，下次開 App 修好
             val azuJournal = org.fossify.commons.helpers.AzuRenameJournal.begin(oldPath, tempDestination.absolutePath, newPath)
-            val copyTempSuccess = copySingleFileSdk30(sourceFile, tempDestination.toFileDirItem(this))
-            if (copyTempSuccess) {
-                contentResolver.delete(sourceUri, null)
-                if (tempDestination.renameTo(File(newPath))) org.fossify.commons.helpers.AzuRenameJournal.end(azuJournal)
-                if (!baseConfig.keepLastModified) {
-                    newFile.setLastModified(System.currentTimeMillis())
-                }
-                updateInMediaStore(oldPath, newPath)
-                scanPathsRecursively(arrayListOf(newPath)) { done(true) }
-            } else {
-                org.fossify.commons.helpers.AzuRenameJournal.end(azuJournal) // 原檔沒動過
-                done(false)
+            // 只有這條路的目的檔是自己剛建的空白暫存檔（ownTemp）；原檔真的不在了才把暫存名改成新名字
+            val result = azuRenameCopyThenDelete(sourceFile, tempDestination.toFileDirItem(this), sourceUri, ownTemp = true) {
+                tempDestination.renameTo(File(newPath))
             }
+            // 照片停在暫存名、或兩份都留著的：紀錄留著，下次開 App 照它補完（AzuRenameJournal.recover）
+            if (org.fossify.commons.helpers.AzuRenameCopy.journalDone(result)) org.fossify.commons.helpers.AzuRenameJournal.end(azuJournal)
+            finish(result)
         } else {
             val destinationFile = FileDirItem(
                 newPath,
@@ -1504,18 +1532,7 @@ private fun BaseSimpleActivity.azuRenameByCopy(oldPath: String, newPath: String,
                 sourceFile.size,
                 sourceFile.modified
             )
-            val copySuccessful = copySingleFileSdk30(sourceFile, destinationFile)
-            if (copySuccessful) {
-                if (!baseConfig.keepLastModified) {
-                    newFile.setLastModified(System.currentTimeMillis())
-                }
-                contentResolver.delete(sourceUri, null)
-                updateInMediaStore(oldPath, newPath)
-                scanPathsRecursively(arrayListOf(newPath)) { done(true) }
-            } else {
-                toast(R.string.unknown_error_occurred)
-                done(false)
-            }
+            finish(azuRenameCopyThenDelete(sourceFile, destinationFile, sourceUri))
         }
     } catch (e: Exception) {
         showErrorToast(e)

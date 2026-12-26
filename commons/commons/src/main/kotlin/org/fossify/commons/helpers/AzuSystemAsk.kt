@@ -21,6 +21,13 @@ import java.util.concurrent.atomic.AtomicInteger
  *   送出後系統畫面根本沒跳出來的，都當成 [Answer.UNKNOWN] 結束（刪除類兩份都留），隊伍繼續往下走。
  *   畫面不在前面的要求不算逾時（使用者回來時重新核對再送）；系統畫面開著、使用者還在看的也不算。
  *
+ * azu27 第八輪（Codex 第 20、21、23、24 項，Claude 小 3）：
+ * - **結果回來時連種類也要對**（[onSystemResult]、[waiting]）：編號、送出的畫面、哪一種系統畫面三樣都對，才算那個要求的結果；
+ *   對不上的一律是晚到的結果，而且**什麼都不動**（不收資料夾授權、不改設定）。
+ * - **晚到的結果分種類通知**：刪除確認的給 [onLate]（回收桶的處理中紀錄），其他的給 [onLateOther]（跟使用者說剛剛的操作中斷了）。
+ * - **App 自己的說明框開著的時候，排在後面的不算等太久**（[askingUser]）。
+ * - **不會有結果回來的畫面（系統的檔案管理）先記成已送出才打開**（[sendThenOpen]）：要求已經結束了就不打開。
+ *
  * 結果三種：
  * - [Answer.YES]：系統／使用者同意了。
  * - [Answer.NO]：確定沒做（按取消、選錯資料夾、確認框跳不出來、還沒送出就因為畫面關掉而取消）。
@@ -73,6 +80,10 @@ object AzuSystemAsk {
         @Volatile
         internal var sentAt = 0L
 
+        /** App 自己的說明框開著、在等使用者按，還沒送出系統畫面（見 [askingUser]） */
+        @Volatile
+        internal var asking = false
+
         val isFinished: Boolean get() = finished
         val wasSent: Boolean get() = sent
     }
@@ -123,6 +134,14 @@ object AzuSystemAsk {
      */
     @Volatile
     var onLate: ((id: Int, answer: Answer) -> Unit)? = null
+
+    /**
+     * azu27 第八輪（Codex 第 20、21 項）：刪除確認以外的晚到結果（資料夾授權、寫入授權…）。那個要求早就結束了，
+     * 它原本要接著做的事不會再做，授權也沒有收下；這裡只讓 App 知道是哪一種畫面、使用者按了什麼
+     * （按了允許的話，App 跟使用者說剛剛的操作中斷了、請再做一次）。這類結果不通知 [onLate]。
+     */
+    @Volatile
+    var onLateOther: ((screen: AzuAskCode.Screen, answer: Answer) -> Unit)? = null
 
     private fun memoryNumbers(): () -> Int {
         val n = AtomicInteger(0)
@@ -180,17 +199,57 @@ object AzuSystemAsk {
      * 其他情況——那個要求早就結束了、是別的畫面（重建前的舊畫面）送的、還沒送出——一律當成晚到的結果（[late]），
      * 不叫任何要求的回呼，尤其不會交給現在正在進行的另一個要求。
      */
-    fun result(owner: Any, id: Int, answer: Answer): Boolean {
-        val mine = synchronized(lock) { running.firstOrNull { it.id == id }?.owner === owner }
+    fun result(owner: Any, id: Int, answer: Answer, screen: AzuAskCode.Screen? = null): Boolean {
+        val mine = synchronized(lock) {
+            val a = running.firstOrNull { it.id == id }
+            // azu27 第八輪（Codex 第 20 項）：知道是哪一種系統畫面的話，種類也要對
+            a != null && a.owner === owner && (screen == null || a.kind == AzuAskCode.kindOf(screen))
+        }
         if (mine && answer(id, answer)) return true
-        late(id, answer)
+        late(id, answer, screen)
         return false
     }
 
-    /** 晚到的結果（編號對不上進行中的要求）：不叫任何要求的回呼，只通知 [onLate] */
-    fun late(id: Int, answer: Answer) {
+    /**
+     * 畫面 [owner] 自己送出、還在等結果的要求：編號是 [id]、種類也對得上 [screen]（azu27 第八輪；Codex 第 20、24 項）。
+     * 早就結束了、是別的畫面（重建前的舊畫面）送的、還沒送出、種類對不上，都回傳 null。
+     */
+    fun waiting(owner: Any, id: Int, screen: AzuAskCode.Screen): Ask? = synchronized(lock) {
+        running.firstOrNull { it.id == id }?.takeIf {
+            it.owner === owner && !it.finished && it.started && it.sent && it.kind == AzuAskCode.kindOf(screen)
+        }
+    }
+
+    /**
+     * azu27 第八輪（Codex 第 20、21、24 項）：系統畫面的結果回來了（onActivityResult）。請求碼 [requestCode] 拆回編號和哪一種畫面：
+     * - 是畫面 [owner] 自己送出、還在等結果、種類也對的要求（[waiting]）→ 叫 [handle]，回傳 true。
+     *   收授權、改設定、回覆結果都在 [handle] 裡做；
+     * - 其他一律是晚到的結果：**不叫 [handle]**，所以不收授權、不改任何設定，只通知 [late]，回傳 false。
+     *   原本找不到要求時照樣收下資料夾授權、寫進設定，核對用的路徑那時可能已經是下一個要求的。
+     * [ok] = 結果碼是 RESULT_OK；[picked] = 有帶回選到的東西（資料夾、文件）。
+     */
+    fun onSystemResult(owner: Any, requestCode: Int, ok: Boolean, picked: Boolean, handle: (ask: Ask, screen: AzuAskCode.Screen) -> Unit): Boolean {
+        if (!AzuAskCode.isOurs(requestCode)) return false
+        val id = AzuAskCode.idOf(requestCode)
+        val screen = AzuAskCode.screenOf(requestCode) ?: return false
+        val ask = waiting(owner, id, screen)
+        if (ask == null) {
+            late(id, AzuAskCode.lateAnswer(screen, ok, picked), screen)
+            return false
+        }
+        handle(ask, screen)
+        return true
+    }
+
+    /**
+     * 晚到的結果（編號對不上進行中的要求）：不叫任何要求的回呼。
+     * azu27 第八輪（Codex 第 20 項）：只有刪除確認的結果通知 [onLate]（照編號記著它的回收桶紀錄）；
+     * 其他種類的通知 [onLateOther]，不會碰到編號剛好一樣的刪除紀錄。
+     * [screen] 是 null（不知道是哪一種畫面；正式程式一定會給，只有單元測試這樣叫）照刪除確認處理。
+     */
+    fun late(id: Int, answer: Answer, screen: AzuAskCode.Screen? = null) {
         try {
-            onLate?.invoke(id, answer)
+            if (screen == null || screen == AzuAskCode.Screen.DELETE) onLate?.invoke(id, answer) else onLateOther?.invoke(screen, answer)
         } catch (e: Exception) {
             e.printStackTrace()
         }
@@ -208,6 +267,7 @@ object AzuSystemAsk {
                 false
             } else {
                 ask.sent = true
+                ask.asking = false
                 ask.pausedSinceSent = false
                 ask.sentAt = clock()
                 lastProgress = ask.sentAt
@@ -223,6 +283,50 @@ object AzuSystemAsk {
         sending(ask)
     }
 
+    /**
+     * azu27 第八輪（Codex 第 23 項）：要打開的畫面不會有結果回來（系統的檔案管理）時用。
+     * 先確認這個要求還在進行中、記成已送出（[sending]），才叫 [open] 去打開；要求已經結束了（說明框放太久、畫面關掉）
+     * 就不打開、回傳 false。原本先打開才問要求還算不算數：逾時之後按下去照樣開，跟下一個要求的系統畫面疊在一起。
+     * [open] 回 false 或丟例外（沒有可以開的檔案管理）：沒有任何畫面蓋上來，把「已送出」拿掉、回傳 false，
+     * 由呼叫端照說明框關掉處理（不然要等到逾時才輪下一個）。
+     */
+    fun sendThenOpen(ask: Ask, open: () -> Boolean): Boolean {
+        if (!sending(ask)) return false
+        val opened = try {
+            open()
+        } catch (e: Exception) {
+            false
+        }
+        if (!opened) {
+            synchronized(lock) {
+                if (!ask.finished) {
+                    ask.sent = false
+                    ask.sentAt = 0L
+                }
+            }
+        }
+        return opened
+    }
+
+    /**
+     * azu27 第八輪（Claude 小 3）：輪到的要求先顯示 App 自己的說明框（資料夾授權的說明、Android/data 的說明），在等使用者按。
+     * 這段時間排在後面的要求不算等太久：使用者正在看說明，不是隊伍卡住。原本 [QUEUE_TIMEOUT_MS] 一到，
+     * 後面排著的刪除、存檔就被當成結果不明，使用者會看到一次莫名其妙的「沒刪成／沒存成」。
+     * 說明框自己最久還是 [STUCK_TIMEOUT_MS]；它到期時，那時排在後面的也一起結束（不會在說明框還開著時把系統畫面疊上去）。
+     * 送出系統畫面、結束、讓位之後就不算在等了。
+     */
+    fun askingUser(ask: Ask) {
+        val ok = synchronized(lock) {
+            if (ask.finished || ask.sent || ask !in running) {
+                false
+            } else {
+                ask.asking = true
+                true
+            }
+        }
+        if (ok) schedule()
+    }
+
     /** 進行中的要求還在做事（送出前的核對要算很久的雜湊…）：不算卡住，排在後面的也先不算逾時 */
     fun beat() {
         synchronized(lock) {
@@ -231,8 +335,14 @@ object AzuSystemAsk {
         }
     }
 
-    /** 畫面在前面、排隊中的要求最晚等到什麼時候（鎖裡叫） */
-    private fun queueDeadline(ask: Ask): Long = maxOf(ask.since, lastProgress) + QUEUE_TIMEOUT_MS
+    /**
+     * 畫面在前面、排隊中的要求最晚等到什麼時候（鎖裡叫）。
+     * 前面是 App 自己的說明框在等使用者按（[askingUser]）：不是隊伍卡住，照說明框自己的期限算（azu27 第八輪，Claude 小 3）
+     */
+    private fun queueDeadline(ask: Ask): Long {
+        val notice = running.firstOrNull { it.asking && !it.sent && !it.finished && it.owner !in away }
+        return if (notice != null) runDeadline(notice) else maxOf(ask.since, lastProgress) + QUEUE_TIMEOUT_MS
+    }
 
     /** 畫面在前面、進行中的要求最晚等到什麼時候（鎖裡叫）；系統畫面開著的沒有期限 */
     private fun runDeadline(ask: Ask): Long = when {
@@ -250,6 +360,7 @@ object AzuSystemAsk {
         synchronized(lock) {
             if (ask.finished || ask.sent || !running.remove(ask)) return
             ask.started = false
+            ask.asking = false
             queue.add(0, ask)
             away.add(ask.owner)
         }
@@ -293,6 +404,7 @@ object AzuSystemAsk {
         synchronized(lock) {
             if (ask.finished) return
             ask.finished = true
+            ask.asking = false
             if (!running.remove(ask)) queue.remove(ask)
             lastProgress = clock()
         }
@@ -387,6 +499,7 @@ object AzuSystemAsk {
         numbers = memoryNumbers()
         reserved = { false }
         onLate = null
+        onLateOther = null
     }
 
     private fun deliver(ask: Ask, answer: Answer) {
@@ -448,4 +561,27 @@ object AzuAskCode {
     fun idOf(code: Int): Int = (code - BASE) / SLOTS
 
     fun screenOf(code: Int): Screen? = Screen.values().getOrNull((code - BASE) % SLOTS)
+
+    /** azu27 第八輪（Codex 第 20 項）：這種系統畫面是哪一種要求送出的（結果回來時連種類也要對） */
+    fun kindOf(screen: Screen): AzuSystemAsk.Kind = when (screen) {
+        Screen.SD, Screen.OTG, Screen.ANDROID_DIR -> AzuSystemAsk.Kind.SAF
+        Screen.TREE_SDK30 -> AzuSystemAsk.Kind.SAF_SDK30
+        Screen.CREATE_SDK30 -> AzuSystemAsk.Kind.CREATE_DOCUMENT
+        Screen.DELETE -> AzuSystemAsk.Kind.DELETE
+        Screen.TRASH -> AzuSystemAsk.Kind.TRASH
+        Screen.WRITE -> AzuSystemAsk.Kind.WRITE
+        Screen.RECOVERABLE -> AzuSystemAsk.Kind.RECOVERABLE
+        Screen.MANAGE_MEDIA -> AzuSystemAsk.Kind.MANAGE_MEDIA
+    }
+
+    /**
+     * 晚到的結果算使用者按了什麼（azu27 第八輪）：選資料夾、建立文件的畫面要結果碼是 OK 而且真的帶回選到的東西才算允許；
+     * 媒體管理權限的設定頁不回傳結果碼，一律不算允許（沒有要接著做的事）；其他照結果碼。
+     */
+    fun lateAnswer(screen: Screen, ok: Boolean, picked: Boolean): AzuSystemAsk.Answer = when (screen) {
+        Screen.SD, Screen.OTG, Screen.ANDROID_DIR, Screen.TREE_SDK30, Screen.CREATE_SDK30 ->
+            if (ok && picked) AzuSystemAsk.Answer.YES else AzuSystemAsk.Answer.NO
+        Screen.MANAGE_MEDIA -> AzuSystemAsk.Answer.NO
+        Screen.DELETE, Screen.TRASH, Screen.WRITE, Screen.RECOVERABLE -> if (ok) AzuSystemAsk.Answer.YES else AzuSystemAsk.Answer.NO
+    }
 }

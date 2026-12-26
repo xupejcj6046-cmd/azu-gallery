@@ -10,6 +10,7 @@ import org.fossify.commons.R
 import org.fossify.commons.activities.BaseSimpleActivity
 import org.fossify.commons.databinding.DialogRenameItemsPatternBinding
 import org.fossify.commons.extensions.*
+import org.fossify.commons.helpers.AzuRenameCopy
 import org.fossify.commons.helpers.AzuRenameHooks
 import org.fossify.commons.helpers.ensureBackgroundThread
 import org.fossify.commons.helpers.isNougatPlus
@@ -322,6 +323,8 @@ class RenamePatternTab(context: Context, attrs: AttributeSet) : RelativeLayout(c
         activity?.updateSDK30Uris(uris) { success ->
             // azu27 第七輪（原則 7）：抄檔、整份讀回比對在背景做（原本在主執行緒，大影片會把畫面卡住）
             if (success) ensureBackgroundThread {
+                // azu27 第八輪（Codex 第 3 項）：改用複製的每一張的結果；沒改成的最後照實際情況合成一句提示
+                val copyResults = ArrayList<AzuRenameCopy.Result>()
                 try {
                     uris.forEachIndexed { index, uri ->
                         val path = validPaths[index]
@@ -341,11 +344,14 @@ class RenamePatternTab(context: Context, attrs: AttributeSet) : RelativeLayout(c
                                     sourceFile.size,
                                     sourceFile.modified
                                 )
-                                if (activity.copySingleFileSdk30(sourceFile, destinationFile)) {
+                                // azu27 第八輪（Codex 第 3、4 項）：抄好、刪原檔，每一步都看結果（AzuRenameCopy.run）；
+                                // 原檔真的不在了才算改名成功（原本刪除不看結果，沒刪掉也當成改好了）
+                                val result = activity.azuRenameCopyThenDelete(sourceFile, destinationFile, uri)
+                                copyResults.add(result)
+                                if (result == AzuRenameCopy.Result.DONE) {
                                     if (!activity.baseConfig.keepLastModified) {
                                         File(newPath).setLastModified(System.currentTimeMillis())
                                     }
-                                    activity.contentResolver.delete(uri, null)
                                     activity.updateInMediaStore(path, newPath)
                                     activity.scanPathsRecursively(arrayListOf(newPath))
                                     AzuRenameHooks.renamed(context, path, newPath)
@@ -369,10 +375,12 @@ class RenamePatternTab(context: Context, attrs: AttributeSet) : RelativeLayout(c
                             }
                         }
                     }
+                    activity.azuTellRenameCopy(copyResults)
                     activity.runOnUiThread {
                         callback(true)
                     }
                 } catch (e: Exception) {
+                    activity.azuTellRenameCopy(copyResults)
                     activity.runOnUiThread {
                         activity.showErrorToast(e)
                         callback(false)

@@ -450,20 +450,40 @@ abstract class BaseSimpleActivity : EdgeToEdgeActivity() {
      * azu27 第七輪（原則 2；Codex 第 2、20 項）：系統畫面的結果只認編號。請求碼拆回「編號＋哪一種畫面」：
      * 編號對得上這個畫面送出、還在等結果的要求，才算它的結果；對不上（畫面重建後才送到、早就當成結果不明結束、
      * 上一個要求晚到的結果）不叫任何要求的回呼，只通知照編號記著那個請求的人（AzuSystemAsk.late）。
-     * 資料夾授權照樣收下（使用者真的選了）。每一條路都會回覆，取授權出錯也算沒拿到、不會當掉。
+     *
+     * azu27 第八輪（Codex 第 20、21、24 項）：對不上的結果**什麼都不動**——不收資料夾授權、不改設定。原本「使用者真的選了就照樣收下」，
+     * 可是那時核對用的 checkedDocumentPath 可能已經是下一個要求的路徑，而且原本要接著做的事早就不會做了。
+     * 連是哪一種系統畫面也要對。判斷在 AzuSystemAsk.onSystemResult（單元測試直接跑它）；收授權、改設定都在
+     * [azuApplySystemResult]，只有對得上的要求才進得去。晚到的結果由 AzuSystemAsk.late 通知（使用者按了允許的話，App 會說操作中斷了）。
      */
     private fun azuOnSystemResult(requestCode: Int, resultCode: Int, resultData: Intent?) {
-        val id = org.fossify.commons.helpers.AzuAskCode.idOf(requestCode)
-        val screen = org.fossify.commons.helpers.AzuAskCode.screenOf(requestCode) ?: return
+        val picked: Uri? = if (resultCode == RESULT_OK) resultData?.data else null
+        org.fossify.commons.helpers.AzuSystemAsk.onSystemResult(this, requestCode, resultCode == RESULT_OK, picked != null) { ask, screen ->
+            azuApplySystemResult(ask, screen, requestCode, resultCode, resultData, picked)
+        }
+    }
+
+    /**
+     * 這個畫面自己送出、還在等結果的要求 [ask] 的結果（只從 [azuOnSystemResult] 進來）：收授權、存設定、回覆。
+     * 每一條路都會回覆，取授權出錯也算沒拿到、不會當掉。
+     */
+    private fun azuApplySystemResult(
+        ask: org.fossify.commons.helpers.AzuSystemAsk.Ask,
+        screen: org.fossify.commons.helpers.AzuAskCode.Screen,
+        requestCode: Int,
+        resultCode: Int,
+        resultData: Intent?,
+        picked: Uri?,
+    ) {
+        val id = ask.id
         val yes = org.fossify.commons.helpers.AzuSystemAsk.Answer.YES
         val no = org.fossify.commons.helpers.AzuSystemAsk.Answer.NO
-        val ask = org.fossify.commons.helpers.AzuSystemAsk.running(id)?.takeIf { it.owner === this }
         fun reply(answer: org.fossify.commons.helpers.AzuSystemAsk.Answer) {
-            org.fossify.commons.helpers.AzuSystemAsk.result(this, id, answer)
+            org.fossify.commons.helpers.AzuSystemAsk.result(this, id, answer, screen)
         }
         fun relaunch(intent: Intent) {
-            // 選錯資料夾重開選擇畫面：同一個要求（同一個編號）繼續等；重開不了就算這次沒授權。晚到的結果不重開
-            if (ask == null || !org.fossify.commons.helpers.AzuSystemAsk.sending(ask)) return
+            // 選錯資料夾重開選擇畫面：同一個要求（同一個編號）繼續等；重開不了就算這次沒授權
+            if (!org.fossify.commons.helpers.AzuSystemAsk.sending(ask)) return
             try {
                 startActivityForResult(intent, requestCode)
             } catch (e: Exception) {
@@ -479,7 +499,6 @@ abstract class BaseSimpleActivity : EdgeToEdgeActivity() {
             showErrorToast(e)
             false
         }
-        val picked: Uri? = if (resultCode == RESULT_OK) resultData?.data else null
         val partition = try {
             checkedDocumentPath.substring(9, 18)
         } catch (e: Exception) {
@@ -533,15 +552,11 @@ abstract class BaseSimpleActivity : EdgeToEdgeActivity() {
                         }
                     } else {
                         toast(getString(R.string.wrong_folder_selected, createAndroidDataOrObbPath(checkedDocumentPath)))
-                        if (ask == null) {
-                            reply(no)
-                        } else {
-                            relaunch(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
-                                if (isRPlus()) {
-                                    putExtra(DocumentsContract.EXTRA_INITIAL_URI, createAndroidDataOrObbUri(checkedDocumentPath))
-                                }
-                            })
-                        }
+                        relaunch(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+                            if (isRPlus()) {
+                                putExtra(DocumentsContract.EXTRA_INITIAL_URI, createAndroidDataOrObbUri(checkedDocumentPath))
+                            }
+                        })
                     }
                 }
 
@@ -560,7 +575,7 @@ abstract class BaseSimpleActivity : EdgeToEdgeActivity() {
                         }
                     } else {
                         toast(R.string.wrong_root_selected)
-                        if (ask == null) reply(no) else relaunch(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE))
+                        relaunch(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE))
                     }
                 }
 
@@ -581,7 +596,7 @@ abstract class BaseSimpleActivity : EdgeToEdgeActivity() {
                         }
                     } else {
                         toast(R.string.wrong_root_selected_usb)
-                        if (ask == null) reply(no) else relaunch(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE))
+                        relaunch(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE))
                     }
                 }
 

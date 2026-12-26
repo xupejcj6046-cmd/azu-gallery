@@ -48,4 +48,8 @@
     <string name="azu_copy_target_missing">找不到複製過去的檔案</string>
     <string name="azu_move_source_changed">原檔在搬移途中被改過</string>
     <string name="azu_move_date_not_kept">複製過去的檔案保留不了日期</string>
+    <!-- azu27 第八輪（Codex 第 3 項）：Android 11 以上改名改用「複製再刪原檔」時，沒改成的照實際情況說 -->
+    <string name="azu_rename_copy_not_renamed">有 %1$d 個沒有改名，照片都還在原本的名字</string>
+    <string name="azu_rename_copy_both_kept">有 %1$d 個改名沒完成：原檔沒有刪掉，複製出來的那一份也留著，兩份都在</string>
+    <string name="azu_rename_copy_stuck">有 %1$d 個改名到一半，照片還在；下次打開相簿時會自動補完</string>
 </resources>

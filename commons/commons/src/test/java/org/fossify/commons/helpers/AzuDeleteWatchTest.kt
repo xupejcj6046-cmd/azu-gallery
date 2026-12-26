@@ -384,6 +384,57 @@ class AzuDeleteWatchTest {
         assertTrue(d.exists(src(1)))
     }
 
+    // ───────────────────────── 第八輪（Claude 小 4）：重做時不留上一輪記的「跳過」 ─────────────────────────
+
+    /** 照 azuDeleteSDK30Paths 的送出前計畫（有 watch 的那條路；見 realCode_… 釘住的原始碼） */
+    private fun watchPlan(watch: AzuDeleteWatch, requestId: Int, paths: List<String>, rows: () -> List<Pair<String, Long>>): List<String> {
+        watch.retrying(paths)
+        val plan = AzuDeletePlan.plan(
+            paths,
+            pathOf = { it },
+            ids = { wanted -> uniqueRows(rows(), wanted) },
+            verify = { watch.passes(it) },
+            glance = { watch.glances(it) },
+        )
+        return watch.requesting(requestId, plan.map { it.first })
+    }
+
+    @Test
+    fun redoneAfterGivingWay_thePhotoThatPassesThisTimeIsNoLongerMarkedSkipped() {
+        val d = movedDisk(3)
+        val all = (1..3).map { src(it) }
+        val rows = all.mapIndexed { i, p -> p to (i + 1).toLong() }
+        var scanning = true // 第一輪時第 2 張剛好在被掃描：最後一眼不過
+        val watch = AzuDeleteWatch(check = { true }, glance = { path -> !(scanning && path == src(2)) })
+        val confirm = FakeConfirm(screen, d)
+        confirm.whilePlanning = { if (confirm.plans == 1) confirm.switchesAway() } // 第一輪核對完，畫面被切走
+        confirm.request { watchPlan(watch, 1, all, { rows }) }
+        assertTrue("第一輪的清單不送", confirm.sent.isEmpty())
+        assertEquals("第一輪：第 2 張沒過", setOf(src(2)), watch.skipped.toSet())
+
+        scanning = false
+        confirm.comesBack() // 回到前面：整個重做
+        assertEquals(2, confirm.plans)
+        assertEquals(listOf(all), confirm.sent)
+        // 原本：第 2 張這一輪過了、也送出去了，卻還留在 skipped 裡——之後要補刪時會被略過，整批顯示成失敗
+        assertTrue("這一輪通過、送出去的不能還算跳過", watch.skipped.isEmpty())
+        confirm.userAnswers(allow = true)
+        assertTrue(all.none { d.exists(it) })
+    }
+
+    @Test
+    fun retrying_onlyForgetsThePhotosBeingRedone_andThisRoundsFailuresAreRecordedAgain() {
+        val watch = AzuDeleteWatch(check = { it != "/changed.jpg" })
+        assertFalse(watch.passes("/changed.jpg"))
+        watch.skipped.add("/other.jpg") // 不在這一輪重做的（別條路記的）
+        assertEquals(setOf("/changed.jpg", "/other.jpg"), watch.skipped.toSet())
+        watch.retrying(listOf("/changed.jpg", "/fine.jpg"))
+        assertEquals("不在這一輪重做的不動", setOf("/other.jpg"), watch.skipped.toSet())
+        // 這一輪還是不過的，照樣記回去
+        assertFalse(watch.passes("/changed.jpg"))
+        assertEquals(setOf("/other.jpg", "/changed.jpg"), watch.skipped.toSet())
+    }
+
     // ───────────────────────── 真的程式有照這個順序接 ─────────────────────────
 
     @Test
@@ -421,6 +472,11 @@ class AzuDeleteWatchTest {
         assertTrue(request.contains("glance = { watch.glances(it) },"))
         assertTrue(request.contains("val allowed = watch.requesting(requestId, plan.map { it.first })"))
         assertFalse("不再用會退回不分大小寫比對的查法", request.contains("queryMediaStoreIds(this, files.map"))
+        // azu27 第八輪（Claude 小 4）：每一輪開始先忘掉上一輪記的「跳過」，再查、再核對（上面的 watchPlan 照這個順序）
+        val clear = request.indexOf("sent.clear()")
+        val retry = request.indexOf("watch.retrying(files.map { it.path })")
+        assertTrue(clear in 0 until retry)
+        assertTrue(retry in 0 until request.indexOf("org.fossify.commons.helpers.AzuDeletePlan.plan("))
         // 畫面不在前面就讓位、回來整個重做（FakeConfirm 照這個順序）
         val base = code("org/fossify/commons/activities/BaseSimpleActivity.kt")
         val req = base.substringAfter("fun azuDeleteSDK30Request(").substringBefore("\n    @SuppressLint(\"NewApi\")\n    fun trashSDK30Uris(")

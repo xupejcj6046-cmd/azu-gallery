@@ -300,15 +300,28 @@ class AzuCopyMoveTest {
         val drop = create.substringAfter("private fun Context.azuDropCreatedDocument(").substringBefore("\n}\n")
         assertTrue("只收空的", drop.contains("if (size != 0L) return"))
         // 用到的地方：搬移／複製、Android 11 以上用複製改名
+        // azu27 第八輪（Codex 第 3、4 項）：下面這一段換成更嚴的。原本釘的是 copySingleFileSdk30（回傳抄好了沒，呼叫的地方自己接著刪原檔）：
+        //   - 「已經有內容的同名檔不碰」只擋有內容的；任何長度 0 的同名檔（val emptyTemp = target.isFile && target.length() == 0L）
+        //     都當成自己的暫存檔寫進去——別的 App 正在建立、暫時還是空的照片也算。現在要呼叫端明說才算（AzuRenameCopy.mayWriteInto）。
+        //   - 那個函式整個拿掉了：抄好之後的刪原檔、改名字統一走 azuRenameCopyThenDelete（每一步都看結果，見 AzuRenameCopyTest）。
         val sdk30 = src("org/fossify/commons/extensions/Activity-sdk30.kt")
-        val single = sdk30.substringAfter("fun BaseSimpleActivity.copySingleFileSdk30(").substringBefore("\n/** 這次建的、沒抄好的那一份")
+        val single = sdk30.substringAfter("internal fun BaseSimpleActivity.azuCopyForRename(").substringBefore("\n/**\n * azu27 第八輪（Codex 第 3、4 項）：Android 11 以上「改名改用複製」整段")
         assertTrue(single.contains("azuCreateNewFileOutputStreamSync(destination.path, source.path.getMimeType())"))
-        assertTrue("已經有內容的同名檔不碰", single.contains("if (!emptyTemp && getDoesFilePathExist(destination.path)) return false"))
-        assertTrue(single.contains("val emptyTemp = target.isFile && target.length() == 0L"))
-        // 抄完整份讀回來比，再看一次原檔沒被改過，才回報抄好了（呼叫的地方接著就刪原檔）
+        assertTrue("已經在那裡的檔不碰（回報沒抄）", single.contains("if (!emptyTemp && getDoesFilePathExist(destination.path)) return null"))
+        assertTrue(single.contains("val emptyTemp = AzuRenameCopy.mayWriteInto(ownTemp, target.isFile, target.length())"))
+        assertFalse("不能再把任何空檔都當成自己的暫存檔", single.contains("val emptyTemp = target.isFile && target.length() == 0L"))
+        assertEquals("會打開既有檔案的開法只在「自己的暫存檔」那一條", 1, Regex("""azuNewFileOutputStreamSync\(""").findAll(sdk30).count())
+        assertTrue(single.indexOf("if (emptyTemp) {") in 0 until single.indexOf("azuNewFileOutputStreamSync(destination.path, source.path.getMimeType())"))
+        // 抄完整份讀回來比，再看一次原檔沒被改過，才算抄好了；回傳抄的時候原檔的大小、修改時間和內容雜湊（刪原檔之前再比一次）
         assertTrue(single.contains("readBack = { getFileInputStreamSync(destination.path) },"))
-        assertTrue(single.contains("getDoesFilePathExist(destination.path) && (original.length() to original.lastModified()) == before"))
+        assertTrue(single.contains("if (getDoesFilePathExist(destination.path) && (original.length() to original.lastModified()) == before) copiedSha else null"))
+        assertTrue(single.contains("return AzuRenameCopy.Copied(before.first, before.second, sha)"))
         assertTrue(single.contains("azuRemoveOwnPartial(source.path, destination.path, trace)"))
+        // 「抄好就回 true、刪原檔交給呼叫的地方」的舊函式不能再出現在任何地方
+        listOf("org/fossify/commons/extensions/Activity-sdk30.kt", "org/fossify/commons/extensions/Activity.kt",
+            "org/fossify/commons/views/RenamePatternTab.kt", "org/fossify/commons/views/RenameSimpleTab.kt").forEach {
+            assertFalse(it, src(it).contains("copySingleFileSdk30"))
+        }
     }
 
     @Test
@@ -335,14 +348,29 @@ class AzuCopyMoveTest {
         assertEquals(1, Regex("""azuRenameByCopy\(""").findAll(rename).count())
         assertTrue(failed.indexOf("callback?.invoke(false, Android30RenameFormat.SAF)") in 0 until failed.indexOf("azuRenameByCopy("))
         val byCopy = act.substringAfter("private fun BaseSimpleActivity.azuRenameByCopy(").substringBefore("\nfun Activity.createTempFile(")
-        assertEquals(2, Regex("""copySingleFileSdk30\(""").findAll(byCopy).count())
-        // 抄好了才刪原檔
-        assertTrue(byCopy.indexOf("if (copyTempSuccess) {") in 0 until byCopy.indexOf("contentResolver.delete(sourceUri, null)"))
-        assertTrue(byCopy.indexOf("if (copySuccessful) {") in 0 until byCopy.lastIndexOf("contentResolver.delete(sourceUri, null)"))
+        // azu27 第八輪（Codex 第 3 項）：下面換成更嚴的。原本釘的是「抄好了（if (copyTempSuccess)／if (copySuccessful)）才叫
+        // contentResolver.delete(sourceUri, null)」——只管先後，不管刪除前原檔有沒有被改、刪除有沒有成功、暫存名有沒有改成新名字。
+        // 現在兩條路（只改大小寫、一般）都整段交給 azuRenameCopyThenDelete，呼叫端自己不刪原檔；行為在 AzuRenameCopyTest（假的磁碟直接跑）。
+        assertEquals(2, Regex("""azuRenameCopyThenDelete\(""").findAll(byCopy).count())
+        assertFalse("呼叫端不能自己刪原檔", byCopy.contains("contentResolver.delete("))
+        // 改好了（DONE）才更新媒體庫、回報成功；其他結果一律回報沒成功
+        val finish = byCopy.substringAfter("fun finish(result: org.fossify.commons.helpers.AzuRenameCopy.Result) {").substringBefore("\n        }\n")
+        assertTrue(finish.indexOf("if (result == org.fossify.commons.helpers.AzuRenameCopy.Result.DONE) {") in 0 until finish.indexOf("updateInMediaStore(oldPath, newPath)"))
+        assertTrue(finish.indexOf("updateInMediaStore(oldPath, newPath)") in 0 until finish.indexOf("scanPathsRecursively(arrayListOf(newPath)) { done(true) }"))
+        assertTrue(finish.indexOf("} else {") in 0 until finish.indexOf("done(false)"))
+        assertEquals("回報成功只有這一處", 1, Regex("""done\(true\)""").findAll(byCopy).count())
         listOf("org/fossify/commons/views/RenamePatternTab.kt", "org/fossify/commons/views/RenameSimpleTab.kt").forEach { rel ->
             val tab = src(rel).substringAfter("private fun renameAllFiles(")
-            assertTrue(rel, tab.contains("if (success) ensureBackgroundThread {\n                try {\n                    uris.forEachIndexed { index, uri ->"))
-            assertTrue(rel, tab.indexOf("if (activity.copySingleFileSdk30(sourceFile, destinationFile)) {") in 0 until tab.indexOf("activity.contentResolver.delete(uri, null)"))
+            // 這一行多了一句（記每一張的結果）；背景執行這件事沒變
+            assertTrue(rel, tab.contains("if (success) ensureBackgroundThread {\n                // azu27 第八輪（Codex 第 3 項）：改用複製的每一張的結果；沒改成的最後照實際情況合成一句提示\n                val copyResults = ArrayList<AzuRenameCopy.Result>()\n                try {\n                    uris.forEachIndexed { index, uri ->"))
+            assertFalse("$rel 不能自己刪原檔", tab.contains("contentResolver.delete("))
+            val saf = tab.substringAfter("Android30RenameFormat.SAF -> {").substringBefore("Android30RenameFormat.CONTENT_RESOLVER -> {")
+            assertTrue(rel, saf.contains("val result = activity.azuRenameCopyThenDelete(sourceFile, destinationFile, uri)\n                                copyResults.add(result)\n                                if (result == AzuRenameCopy.Result.DONE) {"))
+            // 改好了才更新媒體庫、才通知改名（標籤、收藏跟著搬）
+            val done = saf.substringAfter("if (result == AzuRenameCopy.Result.DONE) {")
+            assertTrue(rel, done.contains("activity.updateInMediaStore(path, newPath)"))
+            assertTrue(rel, done.contains("AzuRenameHooks.renamed(context, path, newPath)"))
+            assertFalse(rel, saf.substringBefore("if (result == AzuRenameCopy.Result.DONE) {").contains("AzuRenameHooks.renamed("))
         }
     }
 }

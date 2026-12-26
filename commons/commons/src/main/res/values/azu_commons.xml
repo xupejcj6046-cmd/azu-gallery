@@ -55,4 +55,8 @@
     <string name="azu_copy_target_missing">the copied file could not be found</string>
     <string name="azu_move_source_changed">the original changed while it was being moved</string>
     <string name="azu_move_date_not_kept">could not keep the date on the copied file</string>
+    <!-- azu27 第八輪（Codex 第 3 項）：Android 11 以上改名改用「複製再刪原檔」時，沒改成的照實際情況說 -->
+    <string name="azu_rename_copy_not_renamed">%1$d item(s) could not be renamed. They are still there under their old names</string>
+    <string name="azu_rename_copy_both_kept">%1$d item(s) were not fully renamed: the original could not be removed, so both the original and the new copy are kept</string>
+    <string name="azu_rename_copy_stuck">%1$d item(s) are only half renamed. The photos are safe, and the rename will be finished the next time you open the app</string>
 </resources>

@@ -64,6 +64,14 @@ class AzuDeleteWatch(
      */
     val deleted: MutableSet<String> = Collections.synchronizedSet(LinkedHashSet())
 
+    /**
+     * azu27 第八輪（Claude 小 4）：送系統確認前的核對要重做了（畫面被切走、讓位之後回來）：這幾張上一輪記的「跳過」先拿掉，
+     * 照這一輪的結果重記。原本上一輪沒過、這一輪過了也送出去的那一張還留在 [skipped] 裡，之後要補刪時會被略過、整批顯示成失敗。
+     */
+    fun retrying(paths: Collection<String>) {
+        skipped.removeAll(paths.toSet())
+    }
+
     /** 這一張現在可以刪嗎（核對出錯、這次刪除已經作廢也算不行）；不行就記進 [skipped] */
     fun passes(path: String): Boolean {
         val ok = !isClosed && try {

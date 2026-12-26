@@ -587,12 +587,23 @@ class AzuSystemAskTest {
     /**
      * 假的說明框，接法照 azuShowAndroidSAFDialog（見下面 androidDataNotice_isWiredLikeTheFakeOne 釘住的原始碼）：
      * 按「打開系統的檔案管理」而且打開了 → 記成已送出；說明框關掉時，沒有打開檔案管理的才算沒拿到授權。
+     *
+     * azu27 第八輪（Codex 第 23 項、Claude 小 3）：這個假說明框原本寫成「launched && sending(ask)」，跟當時的正式程式一樣
+     * 都沒有分清楚先後——正式程式其實是先打開、才問要求還算不算數，逾時之後按下去照樣會開。現在兩邊都走 AzuSystemAsk.sendThenOpen：
+     * 要求還在進行中才去打開（[launches] 記真的去打開了幾次）。另外一顯示就記成「在等使用者按」（askingUser）。
      */
     private class FakeNotice(val ask: AzuSystemAsk.Ask) {
         var opened = false
 
+        /** 真的去打開系統檔案管理的次數 */
+        var launches = 0
+
+        init {
+            AzuSystemAsk.askingUser(ask)
+        }
+
         fun pressOpenFileManager(launched: Boolean = true) {
-            if (launched && AzuSystemAsk.sending(ask)) opened = true
+            if (AzuSystemAsk.sendThenOpen(ask) { launches++; launched }) opened = true
         }
 
         fun dismissed() {
@@ -660,6 +671,8 @@ class AzuSystemAskTest {
         // 之後使用者才按：這個要求已經結束，記不成已送出；關掉也不會再叫一次回呼
         notice.pressOpenFileManager()
         assertFalse(notice.opened)
+        // azu27 第八輪（Codex 第 23 項）：多核對這一條——連檔案管理都不能打開（原本正式程式照樣打開，會跟下一個要求的系統畫面疊在一起）
+        assertEquals("要求已經結束：不能再打開檔案管理", 0, notice.launches)
         notice.dismissed()
         assertEquals(Answer.UNKNOWN, sys.answers["Android/data 說明"])
         assertTrue(AzuSystemAsk.isIdle())
@@ -676,9 +689,343 @@ class AzuSystemAskTest {
         assertTrue(AzuSystemAsk.isIdle())
     }
 
+    // ───────────────────────── 第八輪：App 自己的說明框後面的不計時（Claude 小 3） ─────────────────────────
+
+    @Test
+    fun appNoticeOpen_theAsksBehindItAreNotTimedOut_whileTheUserReadsIt() {
+        val clock = FakeClock().also { it.install() }
+        val sys = FakeSystem()
+        val notice = FakeNotice(sys.submit(activityA, "資料夾授權說明", Kind.SAF, send = false))
+        sys.submit(activityA, "刪除前的核對", send = false) // 輪到之後要先核對一陣子才送出
+        sys.submit(activityA, "寫入A2", Kind.WRITE)
+        // 使用者看說明看了 5 分鐘。原本 2 分鐘一到，後面兩個就被當成結果不明（刪除算沒做、存檔算被拒）
+        repeat(5) {
+            clock.now += 60_000L
+            AzuSystemAsk.tick()
+        }
+        assertTrue("說明框開著的期間，排在後面的不算等太久", sys.answers.isEmpty())
+        assertEquals(listOf("資料夾授權說明"), sys.shown)
+        // 按了取消：說明框那個算沒拿到授權，後面的照順序輪到
+        notice.dismissed()
+        assertEquals(Answer.NO, sys.answers["資料夾授權說明"])
+        assertEquals(listOf("資料夾授權說明", "刪除前的核對"), sys.shown)
+        assertNull(sys.answers["刪除前的核對"])
+        assertNull(sys.answers["寫入A2"])
+        // 說明框關掉之後回到一般的規則：前面那個一直沒送出、也沒回報還在做事，排著的等 2 分鐘就算等太久
+        clock.now += AzuSystemAsk.QUEUE_TIMEOUT_MS - 1_000L
+        AzuSystemAsk.tick()
+        assertNull(sys.answers["寫入A2"])
+        clock.now += 1_000L
+        AzuSystemAsk.tick()
+        assertEquals("說明框關掉之後不能還停著計時", Answer.UNKNOWN, sys.answers["寫入A2"])
+        assertNull("進行中的那個照它自己的 10 分鐘", sys.answers["刪除前的核對"])
+    }
+
+    @Test
+    fun appNoticeOpen_thenThePickerIsSent_theQueueBehindStillWaitsForTheRealAnswer() {
+        val clock = FakeClock().also { it.install() }
+        val sys = FakeSystem()
+        val notice = FakeNotice(sys.submit(activityA, "資料夾授權說明", Kind.SAF, send = false))
+        sys.submit(activityA, "刪除A1")
+        clock.now += 300_000L
+        AzuSystemAsk.tick()
+        // 按了確定：打開系統的資料夾選擇畫面（送出）。之後就不是「在等使用者按說明框」了，照系統畫面的規則
+        assertTrue(AzuSystemAsk.sending(notice.ask))
+        AzuSystemAsk.ownerPaused(activityA)
+        clock.now += 3_600_000L // 系統畫面開著放了一小時
+        AzuSystemAsk.tick()
+        assertTrue("系統畫面開著：排在同一個畫面後面的也跟著等（畫面不在前面不算逾時）", sys.answers.isEmpty())
+        assertTrue(AzuSystemAsk.result(activityA, notice.ask.id, Answer.YES, AzuAskCode.Screen.SD))
+        AzuSystemAsk.ownerResumed(activityA)
+        assertEquals(Answer.YES, sys.answers["資料夾授權說明"])
+        assertEquals(listOf("資料夾授權說明", "刪除A1"), sys.shown)
+    }
+
+    @Test
+    fun appNoticeLeftOpenTooLong_endsTogetherWithWhatWaitedBehindIt_nothingIsSentOverIt() {
+        val clock = FakeClock().also { it.install() }
+        val sys = FakeSystem()
+        FakeNotice(sys.submit(activityA, "資料夾授權說明", Kind.SAF, send = false))
+        clock.now += AzuSystemAsk.STUCK_TIMEOUT_MS - 30_000L
+        sys.submit(activityA, "刪除A1") // 說明框快到期時才排進來的：只等了 30 秒
+        clock.now += 30_000L
+        AzuSystemAsk.tick()
+        assertEquals("說明框自己最久還是 10 分鐘", Answer.UNKNOWN, sys.answers["資料夾授權說明"])
+        // 原本：這個刪除才等了 30 秒，不算逾時，說明框一到期就輪到它——系統的刪除確認疊在還開著的說明框上
+        assertEquals("說明框到期時排在後面的一起結束，不會疊在還開著的說明框上送出", Answer.UNKNOWN, sys.answers["刪除A1"])
+        assertEquals(listOf("資料夾授權說明"), sys.shown)
+        assertTrue(AzuSystemAsk.isIdle())
+    }
+
+    @Test
+    fun appNoticeOnAScreenThatIsNotInFront_doesNotStopTheClockForOthers() {
+        val clock = FakeClock().also { it.install() }
+        val sys = FakeSystem()
+        FakeNotice(sys.submit(activityA, "A 的說明", Kind.SAF, send = false))
+        AzuSystemAsk.ownerPaused(activityA) // A 被 B 蓋住（說明框還開在 A 上）
+        sys.submit(activityB, "B 的工作", send = false) // B 在前面：輪得到，開始了但一直沒送出
+        sys.submit(activityB, "B 的刪除")
+        assertEquals(listOf("A 的說明", "B 的工作"), sys.shown)
+        clock.now += AzuSystemAsk.QUEUE_TIMEOUT_MS
+        AzuSystemAsk.tick()
+        assertEquals("不在前面的說明框不算數：B 排隊的照一般的 2 分鐘", Answer.UNKNOWN, sys.answers["B 的刪除"])
+        assertNull(sys.answers["A 的說明"])
+    }
+
+    @Test
+    fun givingWay_forgetsThatTheNoticeWasWaitingForTheUser() {
+        val clock = FakeClock().also { it.install() }
+        val sys = FakeSystem()
+        val notice = FakeNotice(sys.submit(activityA, "說明", Kind.SAF, send = false))
+        AzuSystemAsk.giveWay(notice.ask) // 畫面不在前面了：讓位（說明框那一輪作廢）
+        AzuSystemAsk.ownerResumed(activityA) // 回到前面：從頭再輪一次（這個假的 start 沒有再顯示說明框）
+        assertEquals(listOf("說明", "說明"), sys.shown)
+        sys.submit(activityA, "刪除")
+        clock.now += AzuSystemAsk.QUEUE_TIMEOUT_MS
+        AzuSystemAsk.tick()
+        assertEquals("讓位之後，上一輪的「在等說明框」不能留著", Answer.UNKNOWN, sys.answers["刪除"])
+        assertNull(sys.answers["說明"])
+    }
+
+    // ───────────────────────── 第八輪：先記送出才打開不會有結果的畫面（Codex 第 23 項） ─────────────────────────
+
+    @Test
+    fun sendThenOpen_opensOnlyWhileTheAskIsStillRunning() {
+        val sys = FakeSystem()
+        val notice = FakeNotice(sys.submit(activityA, "Android/data 說明", Kind.SAF, send = false))
+        sys.submit(activityA, "刪除A1")
+        var tries = 0
+        // 開不起來（回 false、丟例外）：不算送出，要求也不會自己結束（說明框關掉時才結束）
+        assertFalse(AzuSystemAsk.sendThenOpen(notice.ask) { tries++; false })
+        assertFalse(notice.ask.wasSent)
+        assertFalse(AzuSystemAsk.sendThenOpen(notice.ask) { tries++; throw IllegalStateException("沒有檔案管理") })
+        assertFalse(notice.ask.wasSent)
+        assertNull(sys.answers["Android/data 說明"])
+        assertEquals(2, tries)
+        // 打開了：記成已送出，後面的要等使用者回來
+        assertTrue(AzuSystemAsk.sendThenOpen(notice.ask) { tries++; true })
+        assertTrue(notice.ask.wasSent)
+        assertEquals(listOf("Android/data 說明"), sys.shown)
+        // 已經結束的要求：連開都不去開
+        AzuSystemAsk.ownerPaused(activityA)
+        AzuSystemAsk.ownerResumed(activityA)
+        assertEquals(Answer.UNKNOWN, sys.answers["Android/data 說明"])
+        assertFalse(AzuSystemAsk.sendThenOpen(notice.ask) { tries++; true })
+        assertEquals("要求已經結束：不能再打開任何畫面", 3, tries)
+        assertEquals(listOf("Android/data 說明", "刪除A1"), sys.shown)
+    }
+
+    // ───────────────────────── 第八輪：晚到的結果（Codex 第 20、21、24 項） ─────────────────────────
+
+    /** 假的畫面，結果的處理照 BaseSimpleActivity.azuOnSystemResult 的接法（見 systemResult_isOnlyAppliedThroughOnSystemResult 釘住的原始碼） */
+    private class FakeScreen(val name: String) {
+        /** 收下的授權、存進設定的東西（真的程式在 azuApplySystemResult 裡做） */
+        val applied = ArrayList<String>()
+
+        fun onActivityResult(requestCode: Int, ok: Boolean, picked: Boolean): Boolean =
+            AzuSystemAsk.onSystemResult(this, requestCode, ok, picked) { ask, screen ->
+                applied.add(screen.name)
+                AzuSystemAsk.result(this, ask.id, if (ok) Answer.YES else Answer.NO, screen)
+            }
+    }
+
+    /**
+     * Codex 第 21 項：系統的寫入授權框開著的時候轉螢幕，舊畫面被收掉、新畫面建起來，使用者這時才按允許。
+     * 原本：結果進到新畫面、找不到要求，什麼都不說——使用者按了允許，卻什麼事都沒發生。
+     */
+    @Test
+    fun rotatedWhileTheSystemScreenWasOpen_theLateAllowChangesNothing_andTheAppIsTold() {
+        val sys = FakeSystem()
+        val trash = ArrayList<Int>()
+        val told = ArrayList<Pair<AzuAskCode.Screen, Answer>>()
+        AzuSystemAsk.onLate = { id, _ -> trash.add(id) }
+        AzuSystemAsk.onLateOther = { screen, answer -> told.add(screen to answer) }
+        val before = FakeScreen("轉螢幕前")
+        val after = FakeScreen("轉螢幕後")
+        val ask = sys.submit(before, "寫入授權", Kind.WRITE)
+        val code = AzuAskCode.make(ask.id, AzuAskCode.Screen.WRITE)
+        AzuSystemAsk.ownerPaused(before)
+        AzuSystemAsk.ownerGone(before) // 轉螢幕：舊畫面被系統收掉（已經送出的當成結果不明）
+        assertEquals(Answer.UNKNOWN, sys.answers["寫入授權"])
+
+        assertFalse(after.onActivityResult(code, ok = true, picked = false))
+        assertTrue("晚到的結果什麼都不能動", after.applied.isEmpty())
+        assertEquals("原本的回呼不會再叫一次", Answer.UNKNOWN, sys.answers["寫入授權"])
+        assertEquals("使用者按了允許、卻不會接著做：要讓 App 知道", listOf(AzuAskCode.Screen.WRITE to Answer.YES), told)
+        assertTrue("不是刪除確認：不碰回收桶的處理中紀錄", trash.isEmpty())
+        // 按取消的：照樣通知（由 App 決定不用說）
+        assertFalse(after.onActivityResult(code, ok = false, picked = false))
+        assertEquals(AzuAskCode.Screen.WRITE to Answer.NO, told.last())
+    }
+
+    /** Codex 第 24 項：資料夾授權的結果晚到。原本找不到要求也照樣收下授權、寫進設定，核對用的路徑那時已經是下一個要求的 */
+    @Test
+    fun lateFolderPick_isNeitherTakenNorStored_andNeverAnswersTheNextAsk() {
+        val sys = FakeSystem()
+        val told = ArrayList<Pair<AzuAskCode.Screen, Answer>>()
+        AzuSystemAsk.onLateOther = { screen, answer -> told.add(screen to answer) }
+        val screenA = FakeScreen("A")
+        val first = sys.submit(screenA, "記憶卡授權", Kind.SAF)
+        val code = AzuAskCode.make(first.id, AzuAskCode.Screen.SD)
+        AzuSystemAsk.ownerPaused(screenA)
+        AzuSystemAsk.ownerResumed(screenA) // 回來了卻沒有結果：當成結果不明結束
+        assertEquals(Answer.UNKNOWN, sys.answers["記憶卡授權"])
+        val second = sys.submit(screenA, "隨身碟授權", Kind.SAF) // 下一個要求已經在等了
+        AzuSystemAsk.ownerPaused(screenA)
+
+        // 第一個的結果這時才到，使用者真的選了資料夾
+        assertFalse(screenA.onActivityResult(code, ok = true, picked = true))
+        assertTrue("晚到的資料夾授權不能收下、不能寫進設定", screenA.applied.isEmpty())
+        assertNull("也不能算成正在等的那一個的結果", sys.answers["隨身碟授權"])
+        assertEquals(listOf(AzuAskCode.Screen.SD to Answer.YES), told)
+
+        // 正在等的那一個自己的結果照常處理
+        assertTrue(screenA.onActivityResult(AzuAskCode.make(second.id, AzuAskCode.Screen.OTG), ok = true, picked = true))
+        assertEquals(listOf("OTG"), screenA.applied)
+        assertEquals(Answer.YES, sys.answers["隨身碟授權"])
+
+        // 沒選到資料夾、按取消的晚到結果：算沒做
+        told.clear()
+        assertFalse(screenA.onActivityResult(code, ok = true, picked = false))
+        assertFalse(screenA.onActivityResult(code, ok = false, picked = false))
+        assertEquals(listOf(AzuAskCode.Screen.SD to Answer.NO, AzuAskCode.Screen.SD to Answer.NO), told)
+        assertEquals(listOf("OTG"), screenA.applied)
+    }
+
+    /** Codex 第 20 項：編號對、種類不對（很晚才回來的舊授權結果，碰到重用的編號） */
+    @Test
+    fun resultOfAnotherKindWithTheSameId_isNotTheAnswer_andNeverReachesTheTrashRecords() {
+        val sys = FakeSystem()
+        val told = ArrayList<AzuAskCode.Screen>()
+        val trash = ArrayList<Int>()
+        AzuSystemAsk.onLateOther = { screen, _ -> told.add(screen) }
+        AzuSystemAsk.onLate = { id, _ -> trash.add(id) }
+        val screenA = FakeScreen("A")
+        val delete = sys.submit(screenA, "刪除", Kind.DELETE)
+        AzuSystemAsk.ownerPaused(screenA)
+
+        assertNull(AzuSystemAsk.waiting(screenA, delete.id, AzuAskCode.Screen.WRITE))
+        assertFalse(screenA.onActivityResult(AzuAskCode.make(delete.id, AzuAskCode.Screen.WRITE), ok = true, picked = false))
+        assertFalse(AzuSystemAsk.result(screenA, delete.id, Answer.YES, AzuAskCode.Screen.TREE_SDK30))
+        assertNull("種類不對的結果不能讓刪除確認結案", sys.answers["刪除"])
+        assertTrue(screenA.applied.isEmpty())
+        assertTrue("編號一樣也不能通知回收桶的紀錄", trash.isEmpty())
+        assertEquals(listOf(AzuAskCode.Screen.WRITE, AzuAskCode.Screen.TREE_SDK30), told)
+
+        // 種類對的才算
+        assertTrue(AzuSystemAsk.waiting(screenA, delete.id, AzuAskCode.Screen.DELETE) === delete)
+        assertTrue(screenA.onActivityResult(AzuAskCode.make(delete.id, AzuAskCode.Screen.DELETE), ok = true, picked = false))
+        assertEquals(Answer.YES, sys.answers["刪除"])
+        // 刪除確認自己晚到的結果照舊照編號通知回收桶的紀錄
+        assertFalse(screenA.onActivityResult(AzuAskCode.make(delete.id, AzuAskCode.Screen.DELETE), ok = true, picked = false))
+        assertEquals(listOf(delete.id), trash)
+        assertEquals(2, told.size)
+    }
+
+    @Test
+    fun waiting_isOnlyTheOwnersOwnSentAsk() {
+        val sys = FakeSystem()
+        val ask = sys.submit(activityA, "還在核對", Kind.DELETE, send = false)
+        val delete = AzuAskCode.Screen.DELETE
+        assertNull("還沒送出的不算", AzuSystemAsk.waiting(activityA, ask.id, delete))
+        AzuSystemAsk.markSent(ask)
+        assertTrue(AzuSystemAsk.waiting(activityA, ask.id, delete) === ask)
+        assertNull("別的畫面收到的不算", AzuSystemAsk.waiting(activityB, ask.id, delete))
+        assertNull(AzuSystemAsk.waiting(activityA, ask.id + 1, delete))
+        AzuSystemAsk.finish(ask, Answer.NO)
+        assertNull("結束了的不算", AzuSystemAsk.waiting(activityA, ask.id, delete))
+        // 不是排隊的請求碼：不處理，也不當成晚到的結果
+        var late = 0
+        AzuSystemAsk.onLate = { _, _ -> late++ }
+        AzuSystemAsk.onLateOther = { _, _ -> late++ }
+        assertFalse(AzuSystemAsk.onSystemResult(activityA, 1005, ok = true, picked = true) { _, _ -> throw AssertionError("不該處理") })
+        assertEquals(0, late)
+    }
+
+    @Test
+    fun lateResults_areSplitByKind_andABrokenListenerBreaksNothing() {
+        val trash = ArrayList<Pair<Int, Answer>>()
+        val other = ArrayList<Pair<AzuAskCode.Screen, Answer>>()
+        AzuSystemAsk.onLate = { id, answer -> trash.add(id to answer) }
+        AzuSystemAsk.onLateOther = { screen, answer -> other.add(screen to answer) }
+        for (screen in AzuAskCode.Screen.values()) {
+            trash.clear()
+            other.clear()
+            AzuSystemAsk.late(9, Answer.YES, screen)
+            if (screen == AzuAskCode.Screen.DELETE) {
+                assertEquals(listOf(9 to Answer.YES), trash)
+                assertTrue(other.isEmpty())
+            } else {
+                assertTrue("${screen.name} 的結果不能進回收桶的紀錄", trash.isEmpty())
+                assertEquals(listOf(screen to Answer.YES), other)
+            }
+        }
+        AzuSystemAsk.onLateOther = { _, _ -> throw IllegalStateException("App 那邊出錯") }
+        AzuSystemAsk.late(9, Answer.YES, AzuAskCode.Screen.WRITE) // 不能往外丟
+    }
+
+    @Test
+    fun everyScreenBelongsToOneKind_andLateAnswersFollowWhatTheUserDid() {
+        val expected = mapOf(
+            AzuAskCode.Screen.SD to Kind.SAF, AzuAskCode.Screen.OTG to Kind.SAF, AzuAskCode.Screen.ANDROID_DIR to Kind.SAF, AzuAskCode.Screen.TREE_SDK30 to Kind.SAF_SDK30, AzuAskCode.Screen.CREATE_SDK30 to Kind.CREATE_DOCUMENT,
+            AzuAskCode.Screen.DELETE to Kind.DELETE, AzuAskCode.Screen.TRASH to Kind.TRASH, AzuAskCode.Screen.WRITE to Kind.WRITE, AzuAskCode.Screen.RECOVERABLE to Kind.RECOVERABLE, AzuAskCode.Screen.MANAGE_MEDIA to Kind.MANAGE_MEDIA,
+        )
+        assertEquals(expected, AzuAskCode.Screen.values().associateWith { AzuAskCode.kindOf(it) })
+        assertEquals("每一種要求都有對應的畫面", Kind.values().toSet(), expected.values.toSet())
+        // 選資料夾、建立文件：結果碼是 OK 而且真的帶回選到的東西才算允許
+        for (screen in listOf(AzuAskCode.Screen.SD, AzuAskCode.Screen.OTG, AzuAskCode.Screen.ANDROID_DIR, AzuAskCode.Screen.TREE_SDK30, AzuAskCode.Screen.CREATE_SDK30)) {
+            assertEquals(Answer.YES, AzuAskCode.lateAnswer(screen, ok = true, picked = true))
+            assertEquals(Answer.NO, AzuAskCode.lateAnswer(screen, ok = true, picked = false))
+            assertEquals(Answer.NO, AzuAskCode.lateAnswer(screen, ok = false, picked = true))
+        }
+        for (screen in listOf(AzuAskCode.Screen.DELETE, AzuAskCode.Screen.TRASH, AzuAskCode.Screen.WRITE, AzuAskCode.Screen.RECOVERABLE)) {
+            assertEquals(Answer.YES, AzuAskCode.lateAnswer(screen, ok = true, picked = false))
+            assertEquals(Answer.NO, AzuAskCode.lateAnswer(screen, ok = false, picked = false))
+        }
+        assertEquals("設定頁不回傳結果碼：不算允許", Answer.NO, AzuAskCode.lateAnswer(AzuAskCode.Screen.MANAGE_MEDIA, ok = true, picked = false))
+    }
+
     private fun code(rel: String): String =
         listOf(File("src/main/kotlin/$rel"), File("commons/src/main/kotlin/$rel"), File("commons/commons/src/main/kotlin/$rel"))
             .first { it.isFile }.readText().replace("\r\n", "\n")
+
+    @Test
+    fun systemResult_isOnlyAppliedThroughOnSystemResult() {
+        val base = code("org/fossify/commons/activities/BaseSimpleActivity.kt")
+        // 結果進來只有一條路：交給 AzuSystemAsk.onSystemResult 判斷（上面的假畫面照這個接）
+        val entry = base.substringAfter("    private fun azuOnSystemResult(").substringBefore("\n    /**")
+        assertTrue(entry.contains("org.fossify.commons.helpers.AzuSystemAsk.onSystemResult(this, requestCode, resultCode == RESULT_OK, picked != null) { ask, screen ->\n            azuApplySystemResult(ask, screen, requestCode, resultCode, resultData, picked)\n        }"))
+        assertFalse(entry.contains("takePersistableUriPermission"))
+        assertFalse(entry.contains("baseConfig."))
+        // 收授權、改設定的程式只在 azuApplySystemResult 裡，而它只從上面那一處進去（定義一次、呼叫一次）
+        assertEquals(2, Regex("""azuApplySystemResult\(""").findAll(base).count())
+        val apply = base.substringAfter("    private fun azuApplySystemResult(").substringBefore("\n    private fun isProperSDRootFolder(")
+        listOf("takePersistableUriPermission(", "baseConfig.sdTreeUri = ", "baseConfig.OTGTreeUri = ", "baseConfig.OTGPartition = ", "storeAndroidTreeUri(").forEach { change ->
+            assertEquals(change, 1, Regex(Regex.escape(change)).findAll(apply).count())
+            assertEquals("$change 只能在對得上的要求裡做", 1, Regex(Regex.escape(change)).findAll(base).count())
+        }
+        assertFalse("不再自己找進行中的要求（少比了種類和送出狀態）", base.contains("AzuSystemAsk.running("))
+        assertFalse(apply.contains("ask == null"))
+        assertTrue("回覆帶著是哪一種畫面", apply.contains("org.fossify.commons.helpers.AzuSystemAsk.result(this, id, answer, screen)"))
+        assertEquals(1, Regex("""AzuSystemAsk\.result\(""").findAll(base).count())
+    }
+
+    @Test
+    fun appNotices_tellTheQueueTheyAreWaitingForTheUser() {
+        val act = code("org/fossify/commons/extensions/Activity.kt")
+        // 每一個會先顯示 App 自己說明框的要求：顯示之前記成「在等使用者按」
+        listOf(
+            "internal fun BaseSimpleActivity.azuShowSAFDialog(" to "WritePermissionDialog(this, WritePermissionDialogMode.SdCard",
+            "internal fun BaseSimpleActivity.azuShowSAFDialogSdk30(" to "WritePermissionDialog(this, WritePermissionDialogMode.OpenDocumentTreeSDK30(",
+            "internal fun BaseSimpleActivity.azuShowCreateDocumentDialogSdk30(" to "WritePermissionDialog(this, WritePermissionDialogMode.CreateDocumentSDK30",
+            "internal fun BaseSimpleActivity.azuShowOTGPermissionDialog(" to "WritePermissionDialog(this, WritePermissionDialogMode.Otg",
+            "internal fun BaseSimpleActivity.azuShowAndroidSAFDialog(" to "ConfirmationDialog(",
+        ).forEach { (function, dialog) ->
+            val body = act.substringAfter(function).substringBefore("\n}\n")
+            assertTrue(function, body.indexOf("org.fossify.commons.helpers.AzuSystemAsk.askingUser(ask)") in 0 until body.indexOf(dialog))
+        }
+        assertEquals(5, Regex("""AzuSystemAsk\.askingUser\(ask\)""").findAll(act).count())
+    }
 
     @Test
     fun androidDataNotice_isWiredLikeTheFakeOne() {
@@ -694,9 +1041,16 @@ class AzuSystemAskTest {
         // 關掉時：沒有打開檔案管理的才算沒拿到授權；兩種說明框都接
         assertTrue(notice.contains("val closed = { if (!opened) azuPickerFailed(ask) }"))
         assertEquals(2, Regex("""\.onDismiss\(closed\)""").findAll(notice).count())
-        // 真的打開了、這個要求還在進行中，才記成已送出
-        assertTrue(notice.contains("if (launchSystemFileManager(uri) && org.fossify.commons.helpers.AzuSystemAsk.sending(ask)) opened = true"))
+        // azu27 第八輪（Codex 第 23 項）：這一條換成更嚴的。原本釘的是
+        //   if (launchSystemFileManager(uri) && AzuSystemAsk.sending(ask)) opened = true
+        // ——先打開、才問這個要求還算不算數；說明框放到逾時之後再按，照樣會打開。
+        // 現在：畫面還在前面（azuMaySend）、要求還在進行中並記成已送出（sendThenOpen）之後才打開；檔案管理只能從 sendThenOpen 裡面打開
+        assertTrue(notice.contains("val launched = azuMaySend(ask) && org.fossify.commons.helpers.AzuSystemAsk.sendThenOpen(ask) {\n                    launchSystemFileManager(createAndroidDataOrObbUri(path))\n                }\n                if (launched) opened = true"))
+        assertEquals("檔案管理只有這一處打開", 1, Regex("""launchSystemFileManager\(""").findAll(notice).count())
+        assertFalse("不能再用「先打開才記送出」的寫法", notice.contains("AzuSystemAsk.sending(ask)"))
         assertEquals(1, Regex("""opened = true""").findAll(notice).count())
+        // 說明框一顯示就記成「在等使用者按」（Claude 小 3）
+        assertTrue(notice.indexOf("org.fossify.commons.helpers.AzuSystemAsk.askingUser(ask)") in 0 until notice.indexOf("ConfirmationDialog("))
         // 這個函式自己不直接結束要求（只在關掉時）
         assertFalse(notice.contains("AzuSystemAsk.finish("))
         assertEquals(1, Regex("""azuPickerFailed\(ask\)""").findAll(notice).count())

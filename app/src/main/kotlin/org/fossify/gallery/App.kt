@@ -44,6 +44,9 @@ class App : FossifyApp() {
         org.fossify.gallery.azu.AzuTaskWatch.register(this)
         org.fossify.commons.helpers.AzuSystemAsk.reserved = { org.fossify.gallery.azu.AzuTrashJournal.reservedRequest(it) }
         org.fossify.commons.helpers.AzuSystemAsk.onLate = { id, answer -> org.fossify.gallery.azu.AzuTrashReconcile.lateResult(this, id, answer) }
+        // azu27 第八輪（Codex 第 20、21 項）：刪除確認以外的系統畫面（寫入授權、資料夾授權）晚到的結果——送出它的畫面被系統重建（轉螢幕）、
+        // 或 App 被系統收掉之後才回來的。原本要接著做的事已經不會做了：使用者按了允許的話跟他說一聲，請他再做一次
+        org.fossify.commons.helpers.AzuSystemAsk.onLateOther = { screen, answer -> org.fossify.gallery.azu.AzuLateAsk.tell(this, screen, answer) }
         // Azu 相簿：改名改到一半被關掉的檔案（停在 temp… 暫時檔名）修好，做了什麼記在 azu_rename_recovery.log。
         // 紀錄裡有檔名，放在不會被系統雲端備份帶走的地方
         org.fossify.commons.helpers.AzuRenameJournal.init(noBackupFilesDir)

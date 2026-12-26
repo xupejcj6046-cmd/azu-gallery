@@ -402,6 +402,8 @@
     <string name="azu_bin_why_unseen">The gallery cannot tell whether the originals of %1$d item(s) still exist (it does not have full access to photos, or the SD card is not inserted), so they cannot be restored or deleted permanently yet. Allow access to all photos and videos in the system settings, or insert the SD card, then try again.</string>
     <string name="azu_bin_why_damaged">The originals of %1$d item(s) are gone, but the copy in the recycle bin differs from what was moved in (it may be damaged). These can only be restored, not deleted permanently.</string>
     <string name="azu_bin_why_soon">%1$d item(s) are being sorted out. Try again in a few seconds.</string>
+    <!-- azu27 第八輪（Codex 第 21 項）：系統的確認畫面開著時畫面被重建，使用者之後按了允許，可是原本的操作已經不會接著做 -->
+    <string name="azu_ask_interrupted">The last action was not completed: the gallery screen was reloaded (for example, the device was rotated) while the system prompt was open. Please do it again.</string>
     <string name="azu_restore_need_permission">%1$d item(s) were not put back yet: storage access is needed. Allow it, then tap Restore again</string>
     <string name="azu_restore_trash_left">%1$d item(s) were put back, but their copies in the recycle bin could not be deleted. You can remove them from the recycle bin later</string>
     <string name="azu_empty_bin_partial_not_disabled">%1$d item(s) could not be deleted, so the recycle bin stays on (turning it off would hide them)</string>
