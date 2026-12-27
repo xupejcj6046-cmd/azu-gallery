@@ -338,7 +338,12 @@ object AzuDirectRecover {
         settleItems(
             app,
             settled.mapNotNull { s ->
-                pathOf(s.entry)?.let { Item(it, times[s.entry.op] ?: 0L, planFor(s, mayWrite), seenOf(File(it)), s.taken != AzuDirectJournal.NO_TAKEN) }
+                pathOf(s.entry)?.let {
+                    Item(
+                        it, times[s.entry.op] ?: 0L, planFor(s, mayWrite), seenOf(File(it)), s.taken != AzuDirectJournal.NO_TAKEN,
+                        AzuSafeWrite.writeGen(it), AzuTakenKeep.fileId(it),
+                    )
+                }
             },
         )
     }
@@ -346,9 +351,37 @@ object AzuDirectRecover {
     /**
      * 一個路徑的媒體庫收尾（[settleItems]）。[time]：媒體庫的修改時間該是多少（0＝不補）；[plan]：拍攝時間怎麼對；
      * [seen]：救回剛做完的那一刻檔案的樣子（掃描是之後才回來的，那時候要對一下還是不是這一份）；
-     * [confirmed]：確認過留著的是哪一份內容（同一個路徑有兩筆時留這種的）
+     * [confirmed]：確認過留著的是哪一份內容（同一個路徑有兩筆時留這種的）；
+     * [gen]、[id]（azu27 第十一輪，Codex 抽查 A-4）：救回剛做完、這張照片的操作鎖還拿著的那一刻，App 寫過這個路徑幾次
+     * （AzuSafeWrite.writeGen）、檔案的身分（拿不到是 null）。沒有預設值：建這一筆的地方都要在鎖裡量好交進來
      */
-    internal class Item(val path: String, val time: Long, val plan: Plan, val seen: Seen, val confirmed: Boolean)
+    internal class Item(
+        val path: String, val time: Long, val plan: Plan, val seen: Seen, val confirmed: Boolean,
+        val gen: Long, val id: AzuTakenKeep.FileId?,
+    )
+
+    /**
+     * [item] 的路徑現在還是救回當下那一份嗎（azu27 第十一輪，Codex 抽查 A-4）。登記的拍攝時間每次要用之前、
+     * 掃描完要動媒體庫之前都問這個：
+     * - 檔案的樣子（修改時間、大小）沒變，而且還在（[unchanged]，第八輪就有的）；
+     * - App 這段時間沒有再寫過它（[Item.gen]）——存回一樣大小、時間又改回去的也算變了；
+     * - 檔案身分沒換（同一個路徑刪掉再放、換上別張）。救回當下拿不到身分的不比這一項；當下拿得到、現在拿不到算換了。
+     */
+    internal fun stillRecovered(item: Item, seenNow: Seen, genNow: Long, idNow: AzuTakenKeep.FileId?): Boolean {
+        if (!sameSeen(item.seen, seenNow)) return false
+        if (item.gen != genNow) return false
+        return item.id == null || item.id == idNow
+    }
+
+    /**
+     * 重新掃描之前登記每一筆該放回的拍攝時間（azu27 第十一輪，Codex 抽查 A-4）。
+     * 綁的是救回當下、操作鎖裡看到的那一份：身分用 [Item.id]（不是登記這一刻才去看的），外加一個每次要用之前都再問一次的條件
+     * [stillOf]（[stillRecovered]）。原本登記時才去看檔案身分、也沒有條件：救回之後到登記之前這個路徑又被存進別張的話，
+     * 舊的拍攝時間就綁到新的那一份上，掃描完被寫進它的媒體庫紀錄
+     */
+    internal fun registerForScan(scans: List<Item>, stillOf: (Item) -> (() -> Boolean)) {
+        scans.forEach { item -> item.plan.keep?.let { AzuTakenKeep.keepCommitted(item.path, it, id = item.id, still = stillOf(item)) } }
+    }
 
     /**
      * 記憶卡交換救回之後（AzuSafeWrite.recoverSaf）一個路徑要對媒體庫做什麼（azu27 第十輪，Codex 抽查 A4、(b)）。
@@ -378,6 +411,10 @@ object AzuDirectRecover {
             if (count > 0) AzuNotice.postImportant(app.getString(org.fossify.gallery.R.string.azu_direct_recovered_taken, count))
         }
         try {
+            // azu27 第十一輪（Codex 抽查 A-4）：這個路徑現在還是救回當下那一份嗎。登記的值每次要用之前、掃描完要動媒體庫之前都問
+            val still: (Item) -> Boolean = {
+                stillRecovered(it, seenOf(File(it.path)), AzuSafeWrite.writeGen(it.path), AzuTakenKeep.fileId(it.path))
+            }
             // 不重新掃描的：拿記下的值對一次，不一樣就放回
             var differs = 0
             for (item in items) {
@@ -385,7 +422,9 @@ object AzuDirectRecover {
                 val taken = item.plan.check ?: continue
                 try {
                     val action = AzuTakenKeep.decide(taken, AzuTakenKeep.stored(app, item.path))
-                    if (action !is AzuTakenKeep.Action.None && !AzuTakenKeep.write(app, item.path, action)) differs++
+                    if (action !is AzuTakenKeep.Action.None &&
+                        !AzuTakenKeep.write(app, item.path, action, expectId = item.id, still = { still(item) })
+                    ) differs++
                 } catch (ignored: Exception) {
                 }
             }
@@ -394,15 +433,16 @@ object AzuDirectRecover {
                 tell(differs)
                 return
             }
-            scans.forEach { item -> item.plan.keep?.let { AzuTakenKeep.keepCommitted(item.path, it) } }
+            registerForScan(scans) { item -> { still(item) } }
             val byPath = scans.associateBy { it.path }
             val late = java.util.concurrent.atomic.AtomicInteger(differs)
             val left = java.util.concurrent.atomic.AtomicInteger(scans.size)
             AzuTakenKeep.scanFiles(app, scans.map { it.path }) { path ->
                 try {
                     // 掃描完才回來（這時候操作鎖已經放掉了）：檔案已經不是救回當下那一份（使用者又編輯過、換過）就不碰它的媒體庫紀錄，
-                    // 也不拿舊的拍攝時間去比（azu27 第八輪，Codex 第 16 項：原本會把救回那一份該有的修改時間寫到新的那一份上）
-                    val item = byPath[path]?.takeIf { unchanged(it.seen, File(path)) }
+                    // 也不拿舊的拍攝時間去比（azu27 第八輪，Codex 第 16 項：原本會把救回那一份該有的修改時間寫到新的那一份上）。
+                    // azu27 第十一輪（A-4）：除了檔案的樣子，App 有沒有再寫過、檔案身分也一起看（[stillRecovered]）
+                    val item = byPath[path]?.takeIf(still)
                     if (item != null) {
                         // 檔案時間改不回去的（掃描會拿現在的時間登記），把媒體庫的修改時間改回該有的
                         AzuKeepDates.afterRescan(app, path, item.time)
@@ -539,10 +579,10 @@ object AzuDirectRecover {
     }
 
     /** [f] 還是 [seen] 那時候的那一份（修改時間、大小都沒變，而且還在） */
-    internal fun unchanged(seen: Seen, f: File): Boolean {
-        val now = seenOf(f)
-        return seen.size >= 0L && now.size == seen.size && now.time == seen.time
-    }
+    internal fun unchanged(seen: Seen, f: File): Boolean = sameSeen(seen, seenOf(f))
+
+    /** [now] 跟 [seen] 是同一個樣子（修改時間、大小都沒變），而且 [seen] 那時候檔案在 */
+    internal fun sameSeen(seen: Seen, now: Seen): Boolean = seen.size >= 0L && now.size == seen.size && now.time == seen.time
 
     /**
      * 目標檔現在的修改時間 [targetTime] 落在「那次寫入還在寫的那段時間」裡：不早於開始寫（[startedAt]，紀錄寫好的時間）、

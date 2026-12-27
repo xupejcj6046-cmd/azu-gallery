@@ -150,6 +150,11 @@ object AzuTakenKeep {
          * 只在寫完之前（還沒 [commit]）有人看；commit、用掉之後重建的那一筆不帶（回到 false）
          */
         val own: Boolean = false,
+        /**
+         * 登記的人附的條件（azu27 第十一輪，Codex 抽查 A-4）：每次要用這一筆之前都再問一次，不成立就作廢（[live]、[holds]）。
+         * 開 App 的救回用：登記的值只屬於救回當下那一份檔（身分、版本），之後這個路徑又被存進別的內容就不能再拿來放回
+         */
+        val still: (() -> Boolean)? = null,
     )
 
     private val lock = Any()
@@ -173,18 +178,33 @@ object AzuTakenKeep {
         }
     }
 
-    /** 動作真的寫完了：記下檔案現在的身分。不是同一次操作記的不算 */
-    fun commit(path: String, op: Long, id: FileId? = fileId(path), now: Long = System.currentTimeMillis()): Boolean = synchronized(lock) {
+    /**
+     * 動作真的寫完了：記下檔案現在的身分。不是同一次操作記的不算。
+     * [still]（azu27 第十一輪，Codex 抽查 A-4）：這一筆之後每次要用之前都要再成立的條件（見 [holds]）；沒有就不多問
+     */
+    fun commit(
+        path: String, op: Long, id: FileId? = fileId(path), now: Long = System.currentTimeMillis(), still: (() -> Boolean)? = null,
+    ): Boolean = synchronized(lock) {
         val e = entries[path] ?: return@synchronized false
         if (e.op != op) return@synchronized false
-        entries[path] = Entry(e.op, e.taken, e.source, e.at, now, id)
+        entries[path] = Entry(e.op, e.taken, e.source, e.at, now, id, still = still)
         true
     }
 
-    /** 動作已經做完才查到原本的值（複製、搬移、改名、還原）：記下並馬上 commit */
-    fun keepCommitted(path: String, taken: Taken, source: String? = null, op: Long = newOp(), id: FileId? = fileId(path), now: Long = System.currentTimeMillis()) {
+    /** 動作已經做完才查到原本的值（複製、搬移、改名、還原）：記下並馬上 commit。[still] 見 [commit] */
+    fun keepCommitted(
+        path: String, taken: Taken, source: String? = null, op: Long = newOp(), id: FileId? = fileId(path),
+        now: Long = System.currentTimeMillis(), still: (() -> Boolean)? = null,
+    ) {
         keep(path, taken, op, source, now)
-        commit(path, op, id, now)
+        commit(path, op, id, now, still)
+    }
+
+    /** 登記時附的條件 [still] 現在還成立嗎：沒附就是成立；問的時候出錯算不成立（azu27 第十一輪，Codex 抽查 A-4） */
+    fun holds(still: (() -> Boolean)?): Boolean = still == null || try {
+        still()
+    } catch (e: Throwable) {
+        false
     }
 
     /** 不要再放回這些路徑記的值（使用者手動修正拍攝日期）。動作失敗要拿掉自己登記的用 [forget]（帶操作編號的那個） */
@@ -227,11 +247,13 @@ object AzuTakenKeep {
      * [path] 上一個動作登記、已經寫完（commit）的「原本的拍攝時間」：還在保留時間內、檔案還是 commit 時那一個、
      * 而且是知道的值（有值或 NULL）才回傳，不然 null。只看不動（不算用掉）。見 [before]
      */
-    fun pendingOriginal(path: String, now: Long = System.currentTimeMillis(), currentId: FileId? = fileId(path)): Taken? = synchronized(lock) {
-        val e = entries[path] ?: return@synchronized null
-        if (e.committedAt == null || e.id == null || e.id != currentId) return@synchronized null
-        if (now < e.at || now - e.at > KEEP_MS) return@synchronized null
-        if (e.taken is Taken.Value || e.taken is Taken.Null) e.taken else null
+    fun pendingOriginal(path: String, now: Long = System.currentTimeMillis(), currentId: FileId? = fileId(path)): Taken? {
+        val e = synchronized(lock) {
+            entries[path]?.takeIf { it.committedAt != null && it.id != null && it.id == currentId && now >= it.at && now - it.at <= KEEP_MS }
+        } ?: return null
+        // azu27 第十一輪（Codex 抽查 A-4）：登記時附了條件的，現在不成立就不算（那一筆說的已經不是現在這份檔）。條件在鎖外面問
+        if (!holds(e.still)) return null
+        return if (e.taken is Taken.Value || e.taken is Taken.Null) e.taken else null
     }
 
     /**
@@ -258,9 +280,11 @@ object AzuTakenKeep {
     }
 
     /** 複製、搬移出來的檔的來源（App 自己的日期表要跟著抄）；檔案換過就查不到 */
-    fun sourceOf(path: String, now: Long = System.currentTimeMillis(), currentId: FileId? = fileId(path)): String? = synchronized(lock) {
-        val e = entries[path] ?: return@synchronized null
-        if (!usable(e.at, e.committedAt, e.id, currentId, e.usedAt, now)) null else e.source
+    fun sourceOf(path: String, now: Long = System.currentTimeMillis(), currentId: FileId? = fileId(path)): String? {
+        val e = synchronized(lock) {
+            entries[path]?.takeIf { usable(it.at, it.committedAt, it.id, currentId, it.usedAt, now) }
+        } ?: return null
+        return if (holds(e.still)) e.source else null
     }
 
     private fun bump(path: String) {
@@ -276,8 +300,19 @@ object AzuTakenKeep {
             if (e.committedAt != null || now - e.at > KEEP_MS || now < e.at) entries.remove(path)
             return@synchronized null
         }
-        if (consume && e.usedAt == null) entries[path] = Entry(e.op, e.taken, e.source, e.at, e.committedAt, e.id, now)
+        if (consume && e.usedAt == null) entries[path] = Entry(e.op, e.taken, e.source, e.at, e.committedAt, e.id, now, still = e.still)
         e
+    }
+
+    /**
+     * [take]，再看這一筆登記時附的條件（azu27 第十一輪，Codex 抽查 A-4）：不成立就作廢這一筆、回傳 null。
+     * 條件在鎖外面問（它會去看檔案）；作廢時只拿掉問的那一筆（帶操作編號的 [forget]）——這段時間別的操作新登記的不受影響
+     */
+    private fun live(path: String, consume: Boolean, now: Long, currentId: FileId?): Entry? {
+        val e = take(path, consume, now, currentId) ?: return null
+        if (holds(e.still)) return e
+        forget(path, e.op)
+        return null
     }
 
     private fun trim(now: Long) {
@@ -435,8 +470,11 @@ object AzuTakenKeep {
      * azu27 審查：Android 11 以上不送出寫入請求（[mayWriteTaken]，Codex 第 2 項）；
      * [expectId] 是掃描前記的檔案身分，寫之前再核對一次，換過檔就不寫（Codex 第 8 項）。
      * azu27 第五輪（Codex 第 9 項）：[expectRowId] 是掃描後查到的那一筆的 _ID；查完、送出之前再核對一次（見 [stillSame]）。
+     * azu27 第十一輪（Codex 抽查 A-4）：[still] 是登記時附的條件（[commit]），送出之前也再問一次。
      */
-    fun write(context: Context, path: String, action: Action, expectId: FileId? = null, expectRowId: Long? = null): Boolean {
+    fun write(
+        context: Context, path: String, action: Action, expectId: FileId? = null, expectRowId: Long? = null, still: (() -> Boolean)? = null,
+    ): Boolean {
         if (action is Action.None) return true
         if (!mayWriteTaken()) {
             Log.i(TAG, "不寫：Android ${android.os.Build.VERSION.SDK_INT} 不改媒體庫的拍攝時間，$path 維持系統的值（只記錄，想要 $action）")
@@ -453,6 +491,10 @@ object AzuTakenKeep {
         }
         if (!stillSame(expectId, fileId(path), expectRowId, row.id)) {
             Log.w(TAG, "不寫：$path 查詢期間換了檔或換了那一筆（_ID ${row.id}，預期 $expectRowId；$action）")
+            return false
+        }
+        if (!holds(still)) {
+            Log.w(TAG, "不寫：$path 已經不是登記時那一份（$action）")
             return false
         }
         val values = ContentValues().apply {
@@ -522,7 +564,8 @@ object AzuTakenKeep {
                 val afterTaken = after.taken(path)
                 if (afterTaken is Taken.Failed || afterTaken is Taken.Absent) continue // 記的值留著給下一次掃描
                 val id = fileId(path)
-                val entry = take(path, consume = true, now = now, currentId = id)
+                // azu27 第十一輪（Codex 抽查 A-4）：登記時附了條件的（開 App 的救回），先問條件還成不成立，不成立的那一筆作廢、不放回
+                val entry = live(path, consume = true, now = now, currentId = id)
                 val wanted = entry?.taken ?: snapshot.taken(path, id)
                 val action = decide(wanted, afterTaken)
                 if (action is Action.None) continue
@@ -533,10 +576,10 @@ object AzuTakenKeep {
                     continue
                 }
                 val rowId = after.rows[path]?.id
-                val ok = write(context, path, action, expectId = id, expectRowId = rowId)
+                val ok = write(context, path, action, expectId = id, expectRowId = rowId, still = entry?.still)
                 result[path] = ok
-                // 防晚到的掃描蓋掉：3 秒後再看一次（檔案身分、媒體庫那一筆都要還是同一個）
-                scheduleRecheck(context, path, wanted, id, rowId)
+                // 防晚到的掃描蓋掉：3 秒後再看一次（檔案身分、媒體庫那一筆都要還是同一個；登記時附的條件也要還成立）
+                scheduleRecheck(context, path, wanted, id, rowId, entry?.still)
             }
         } catch (e: Exception) {
             Log.w(TAG, "掃描後寫回出錯", e)
@@ -545,7 +588,7 @@ object AzuTakenKeep {
     }
 
     /** 晚到的掃描（例如 Android 11 以上寫檔當下系統自己的掃描）可能蓋掉剛寫回的值：3 秒後再看一次 */
-    private fun scheduleRecheck(context: Context, path: String, wanted: Taken, id: FileId?, rowId: Long?) {
+    private fun scheduleRecheck(context: Context, path: String, wanted: Taken, id: FileId?, rowId: Long?, still: (() -> Boolean)? = null) {
         // azu27 審查（Codex 第 8 項）：拿不到檔案身分就不排（3 秒後沒辦法確認還是同一個檔）
         if (id == null) return
         val app = context.applicationContext
@@ -555,10 +598,11 @@ object AzuTakenKeep {
                 ensureBackgroundThread {
                     if (generation(path) != gen) return@ensureBackgroundThread // 之後又記了新的、或使用者手動修正過
                     if (!sameFile(id, fileId(path))) return@ensureBackgroundThread // 檔案換過了（外部檔案管理員換檔也算）
+                    if (!holds(still)) return@ensureBackgroundThread // 已經不是登記時那一份（azu27 第十一輪 A-4）
                     val action = decide(wanted, stored(app, path))
                     if (action is Action.None) return@ensureBackgroundThread
                     Log.i(TAG, "延遲檢查：$path 又被改掉，補寫（$action）")
-                    write(app, path, action, expectId = id, expectRowId = rowId)
+                    write(app, path, action, expectId = id, expectRowId = rowId, still = still)
                 }
             }, RECHECK_MS)
         } catch (ignored: Exception) {
@@ -597,12 +641,12 @@ object AzuTakenKeep {
 
     /** 跟 [afterScan] 一樣「用掉」記的值；回傳（有沒有可用的記錄, 記的值） */
     fun takeForTest(path: String, now: Long, currentId: FileId?): Pair<Boolean, Taken?> {
-        val e = take(path, consume = true, now = now, currentId = currentId)
+        val e = live(path, consume = true, now = now, currentId = currentId)
         return (e != null) to e?.taken
     }
 
     fun peekForTest(path: String, now: Long, currentId: FileId?): Pair<Boolean, Taken?> {
-        val e = take(path, consume = false, now = now, currentId = currentId)
+        val e = live(path, consume = false, now = now, currentId = currentId)
         return (e != null) to e?.taken
     }
 

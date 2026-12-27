@@ -1682,17 +1682,25 @@ class AzuDirectProofTest {
         pins(
             settle,
             "看系統版本" to "val mayWrite = AzuTakenKeep.mayWriteTaken()",
+            // azu27 第十一輪（Codex 抽查 A-4）：每一筆多記鎖裡看到的寫入次數和檔案身分，這一行跟著換成更嚴的
             "每一筆交給 planFor" to
-                "pathOf(s.entry)?.let { Item(it, times[s.entry.op] ?: 0L, planFor(s, mayWrite), seenOf(File(it)), s.taken != AzuDirectJournal.NO_TAKEN) }",
+                "it, times[s.entry.op] ?: 0L, planFor(s, mayWrite), seenOf(File(it)), s.taken != AzuDirectJournal.NO_TAKEN,\n" +
+                "                        AzuSafeWrite.writeGen(it), AzuTakenKeep.fileId(it),",
             "一個路徑一筆" to "val items = onePerPath(",
             "確認過內容的優先" to "pathOf = { it.path }, confirmed = { it.confirmed },",
             // 不重掃的：只對一次；要重掃的：先登記、掃完補媒體庫的修改時間、再比
             "不重掃的只對一次" to "if (item.plan.scan) continue\n                val taken = item.plan.check ?: continue",
             "對一次的寫法" to "val action = AzuTakenKeep.decide(taken, AzuTakenKeep.stored(app, item.path))",
             "要重掃的清單" to "val scans = items.filter { it.plan.scan }",
-            "重掃前先登記" to "scans.forEach { item -> item.plan.keep?.let { AzuTakenKeep.keepCommitted(item.path, it) } }",
+            // azu27 第十一輪（A-4）：登記綁救回當下的身分、附「還是不是那一份」的條件；掃完認的也從「修改時間、大小」
+            // 換成更嚴的（多看 App 有沒有再寫過、檔案身分），下面三行跟著換、多釘兩行
+            "重掃前先登記" to "registerForScan(scans) { item -> { still(item) } }",
+            "登記綁鎖裡看到的身分、附條件" to
+                "scans.forEach { item -> item.plan.keep?.let { AzuTakenKeep.keepCommitted(item.path, it, id = item.id, still = stillOf(item)) } }",
             "只掃要重掃的" to "AzuTakenKeep.scanFiles(app, scans.map { it.path }) { path ->",
-            "掃完先看還是不是那一份" to "val item = byPath[path]?.takeIf { unchanged(it.seen, File(path)) }",
+            "掃完先看還是不是那一份" to "val item = byPath[path]?.takeIf(still)",
+            "認的內容" to "stillRecovered(it, seenOf(File(it.path)), AzuSafeWrite.writeGen(it.path), AzuTakenKeep.fileId(it.path))",
+            "檔案的樣子那一項還在" to "if (!sameSeen(item.seen, seenNow)) return false",
             "掃完補媒體庫的修改時間" to "AzuKeepDates.afterRescan(app, path, item.time)",
             "掃完比對" to "if (taken != null && !AzuTakenKeep.settled(app, path, taken)) late.incrementAndGet()",
         )

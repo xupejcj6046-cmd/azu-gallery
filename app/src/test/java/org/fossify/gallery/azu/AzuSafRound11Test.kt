@@ -31,6 +31,10 @@ import java.io.OutputStream
  * 暫存檔又不在的，原檔直接被當成「換下來的舊檔」刪掉。現在先認內容（[AzuDocSwap.Proof]）：證明得了才換上、才刪；
  * 證明不了的一個都不刪，改成看得到的名字留著並告訴使用者。
  *
+ * A-4：救回只拿寫入鎖，而且全部紀錄做完、鎖都放掉之後才對媒體庫收尾（登記拍攝時間、重新掃描）。等的那段時間同一個路徑
+ * 又被存進別張的話，舊的拍攝時間會登記到新的那一份上。現在一筆紀錄在那張照片的操作鎖裡做完、在鎖裡收尾；
+ * 登記綁的是鎖裡看到的那一份（檔案身分、寫入次數、修改時間和大小），之後每次要用之前都再認一次。
+ *
  * 寫法照第十輪：拿真的資料夾當記憶卡整段跑（[AzuSafeWrite.replaceInDocs]、[AzuSafeWrite.recoverSafIn]），一項測試只看一件事。
  */
 class AzuSafRound11Test {
@@ -713,6 +717,311 @@ class AzuSafRound11Test {
                 else if (listOf("%1\$s", "%2\$s", "%3\$s").any { !line.contains(it) }) wrong.add("$file 的 $name 少了檔名或資料夾")
             }
         }
+        assertTrue("正式程式的接線少了：" + wrong.joinToString("、"), wrong.isEmpty())
+    }
+
+    // ================================================================ A-4：在這張照片的操作鎖裡救回、收尾
+
+    /** 重開 App；[settle]：每一筆紀錄交出來收尾的那一刻（還在鎖裡）叫 */
+    private fun relaunchSettling(
+        docs: DirDocs = DirDocs(card),
+        idOf: (String) -> AzuTakenKeep.FileId? = { null },
+        settle: (List<AzuDirectRecover.Item>) -> Unit,
+    ): List<AzuDirectRecover.Item> {
+        records().forEach { it.setLastModified(System.currentTimeMillis() - 120_000L) }
+        AzuTakenKeep.clearForTest()
+        AzuDirectJournal.resetForTest(journalDir)
+        return AzuSafeWrite.recoverSafIn({ if (File(it) == card) docs else null }, mayWrite = true, idOf = idOf, settle = settle)
+    }
+
+    private fun halfSwapped(name: String = "乙.jpg"): File {
+        val f = photo(name)
+        savingAOverB(f)
+        killedAtRename(f, 2)
+        return f
+    }
+
+    @Test
+    fun settle_runsWhileTheOperationLockOfThatPhotoIsHeld() {
+        val f = halfSwapped()
+        val held = ArrayList<Boolean>()
+        relaunchSettling { items -> held.add(AzuPhotoOp.holds(items.map { it.path })) }
+        assertEquals(listOf(true), held)
+        assertFalse("做完就放掉", AzuPhotoOp.holds(listOf(f.path)))
+    }
+
+    @Test
+    fun settle_getsThePathsThatRecordTouched() {
+        val f = halfSwapped()
+        val got = ArrayList<List<AzuDirectRecover.Item>>()
+        val all = relaunchSettling { got.add(it) }
+        assertEquals(listOf(f), got.single().map { File(it.path) })
+        assertEquals("回傳的清單就是交出去收尾的那幾筆", all, got.single())
+    }
+
+    @Test
+    fun settle_alsoGetsTheFilesThatWereRenamedAndKept() {
+        val f = halfSwapped()
+        tmpFile().writeBytes(damaged)
+        val got = ArrayList<List<AzuDirectRecover.Item>>()
+        relaunchSettling { got.add(it) }
+        assertEquals(setOf(f.name, asideDamaged), got.single().map { File(it.path).name }.toSet())
+    }
+
+    @Test
+    fun settle_isNotCalled_whenTheRecoveryTouchedNothing() {
+        halfSwapped()
+        val got = ArrayList<List<AzuDirectRecover.Item>>()
+        relaunchSettling(DirDocs(card).apply { unseen = { it == "乙.jpg" } }) { got.add(it) }
+        assertTrue(got.isEmpty())
+    }
+
+    @Test
+    fun settle_stillRuns_whenTheContentCannotBeConfirmedYet() {
+        // 換上了但讀不到（紀錄留著下次再看）：這一次動過的路徑照樣要在鎖裡交出去重新掃描
+        val f = halfSwapped()
+        val got = ArrayList<List<AzuDirectRecover.Item>>()
+        relaunchSettling(DirDocs(card).apply { unreadable = { it == "乙.jpg" } }) { got.add(it) }
+        assertEquals(listOf(f), got.single().map { File(it.path) })
+        assertEquals(1, records().size)
+    }
+
+    @Test
+    fun settle_thatFails_doesNotStopTheRecovery() {
+        val f = halfSwapped()
+        relaunchSettling { throw IllegalStateException("媒體庫查不到") }
+        assertArrayEquals(new, f.readBytes())
+        assertTrue(records().isEmpty())
+    }
+
+    @Test
+    fun eachRecord_isSettledBeforeTheNextOneIsTouched() {
+        halfSwapped("乙.jpg")
+        halfSwapped("丙.jpg")
+        assertEquals("兩張都停在換到一半", 4, card.list()!!.size)
+        val hiddenLeft = ArrayList<Int>()
+        relaunchSettling { hiddenLeft.add(card.list()!!.count { it.endsWith(".tmp") }) }
+        assertEquals("第一張收尾的時候，第二張還沒開始修", listOf(2, 0), hiddenLeft)
+    }
+
+    @Test
+    fun eachRecord_settlesOnlyItsOwnPaths() {
+        // 每一筆在自己那張照片的鎖裡收尾：交出去的只能是這一筆動到的路徑（別筆的鎖這時候沒拿著）
+        val b = halfSwapped("乙.jpg")
+        val c = halfSwapped("丙.jpg")
+        val got = ArrayList<List<File>>()
+        relaunchSettling { items -> got.add(items.map { File(it.path) }) }
+        assertEquals(setOf(listOf(b), listOf(c)), got.toSet())
+        assertEquals(2, got.size)
+    }
+
+    /** 收尾的時候另一個執行緒做 [other]；回傳兩件事發生的順序 */
+    private fun orderWhenSomethingElseStartsDuringSettle(other: (File) -> Unit): List<String> {
+        val f = halfSwapped()
+        val order = java.util.Collections.synchronizedList(ArrayList<String>())
+        var thread: Thread? = null
+        relaunchSettling {
+            thread = Thread {
+                other(f)
+                order.add("另一次操作")
+            }.apply { start() }
+            thread!!.join(300)
+            order.add("收尾")
+        }
+        thread!!.join(5000)
+        return order.toList()
+    }
+
+    @Test
+    fun anotherOperationOnTheSamePhoto_cannotStartUntilTheRecoveryHasSettled() {
+        // 例如使用者這時候又編輯、旋轉了同一張：要等救回收尾完
+        assertEquals(listOf("收尾", "另一次操作"), orderWhenSomethingElseStartsDuringSettle { f -> AzuPhotoOp.run(f.path) { } })
+    }
+
+    @Test
+    fun anotherWriteToTheSamePhoto_cannotStartUntilTheRecoveryHasSettled() {
+        // 寫入鎖也還拿著（restamp 會拿同一把寫入鎖）
+        val stamp = AzuSafeWrite.Stamp().apply {
+            time = 1L
+            key = "x"
+        }
+        assertEquals(listOf("收尾", "另一次操作"), orderWhenSomethingElseStartsDuringSettle { f -> AzuSafeWrite.restamp(f.path, stamp) { } })
+    }
+
+    @Test
+    fun items_carryTheFileIdentitySeenInsideTheLock() {
+        val f = halfSwapped()
+        val given = HashMap<String, AzuTakenKeep.FileId>()
+        var heldWhenAsked = false
+        val items = relaunchSettling(idOf = { p ->
+            heldWhenAsked = AzuPhotoOp.holds(listOf(p))
+            AzuTakenKeep.FileId(7L, given.size + 1L, File(p).length()).also { given[p] = it }
+        }) { }
+        val item = items.single()
+        assertEquals(given[item.path], item.id)
+        assertEquals("量的時候新內容已經換上了", new.size.toLong(), item.id!!.size)
+        assertTrue("是在鎖裡量的", heldWhenAsked)
+        assertEquals(f, File(item.path))
+    }
+
+    @Test
+    fun items_carryTheWriteCountSeenInsideTheLock_soALaterSaveShows() {
+        val f = halfSwapped()
+        val item = relaunchSettling { }.single()
+        assertEquals(AzuSafeWrite.writeGen(f.path), item.gen)
+        assertEquals(AzuSafeWrite.Result.OK, save(DirDocs(card), f, "第三份".toByteArray()))
+        assertNotEquals("之後又存了一次：寫入次數變了", item.gen, AzuSafeWrite.writeGen(f.path))
+    }
+
+    // ================================================================ A-4：還是不是救回當下那一份（stillRecovered）
+
+    private val idA = AzuTakenKeep.FileId(7L, 100L, 5000L)
+    private val idB = AzuTakenKeep.FileId(7L, 200L, 5000L)
+    private val seenThen = AzuDirectRecover.Seen(t0 + 1000L, 5000L)
+
+    private fun recovered(
+        id: AzuTakenKeep.FileId? = idA,
+        seen: AzuDirectRecover.Seen = seenThen,
+        keep: Taken? = valueA,
+        path: String = "/sdcard/DCIM/azu27g_a4.jpg",
+    ) = AzuDirectRecover.Item(path, t0 + 1000L, AzuDirectRecover.Plan(keep, true, keep), seen, true, 5L, id)
+
+    @Test
+    fun stillRecovered_nothingChanged_isTheSameFile() {
+        assertTrue(AzuDirectRecover.stillRecovered(recovered(), AzuDirectRecover.Seen(t0 + 1000L, 5000L), 5L, idA))
+    }
+
+    @Test
+    fun stillRecovered_theAppWroteItAgain_isNot_evenWithTheSameSizeAndTime() {
+        assertFalse(AzuDirectRecover.stillRecovered(recovered(), AzuDirectRecover.Seen(t0 + 1000L, 5000L), 6L, idA))
+    }
+
+    @Test
+    fun stillRecovered_aDifferentModifiedTime_isNot() {
+        assertFalse(AzuDirectRecover.stillRecovered(recovered(), AzuDirectRecover.Seen(t0 + 2000L, 5000L), 5L, idA))
+    }
+
+    @Test
+    fun stillRecovered_aDifferentSize_isNot() {
+        assertFalse(AzuDirectRecover.stillRecovered(recovered(), AzuDirectRecover.Seen(t0 + 1000L, 4999L), 5L, idA))
+    }
+
+    @Test
+    fun stillRecovered_aFileThatWasNotThereAtRecovery_isNeverTheSame() {
+        val gone = AzuDirectRecover.Seen(0L, -1L)
+        assertFalse(AzuDirectRecover.stillRecovered(recovered(seen = gone), gone, 5L, idA))
+    }
+
+    @Test
+    fun stillRecovered_anotherFileAtTheSamePath_isNot_evenWithTheSameSizeAndTime() {
+        assertFalse(AzuDirectRecover.stillRecovered(recovered(), AzuDirectRecover.Seen(t0 + 1000L, 5000L), 5L, idB))
+    }
+
+    @Test
+    fun stillRecovered_anIdentityThatCannotBeReadNow_isNot() {
+        assertFalse(AzuDirectRecover.stillRecovered(recovered(), AzuDirectRecover.Seen(t0 + 1000L, 5000L), 5L, null))
+    }
+
+    @Test
+    fun stillRecovered_withoutAnIdentityAtRecovery_goesByTheRest() {
+        assertTrue(AzuDirectRecover.stillRecovered(recovered(id = null), AzuDirectRecover.Seen(t0 + 1000L, 5000L), 5L, idB))
+        assertFalse(AzuDirectRecover.stillRecovered(recovered(id = null), AzuDirectRecover.Seen(t0 + 1000L, 5000L), 6L, idB))
+    }
+
+    // ================================================================ A-4：登記綁的是鎖裡看到的那一份（registerForScan）
+
+    private val nowMs get() = System.currentTimeMillis()
+
+    @Test
+    fun registerForScan_theDateIsUsable_forTheFileSeenInTheLock() {
+        val item = recovered()
+        AzuDirectRecover.registerForScan(listOf(item)) { { true } }
+        assertEquals(true to valueA, AzuTakenKeep.peekForTest(item.path, nowMs, idA))
+    }
+
+    @Test
+    fun registerForScan_theDateIsNotUsable_forAnotherFileAtThatPath() {
+        // 登記綁的是救回當下的身分；單元測試裡「登記那一刻去看檔案」拿不到身分，原本的寫法就會變成不比身分
+        val item = recovered()
+        AzuDirectRecover.registerForScan(listOf(item)) { { true } }
+        assertEquals(false to null, AzuTakenKeep.peekForTest(item.path, nowMs, idB))
+    }
+
+    @Test
+    fun registerForScan_theDateIsDropped_onceTheFileIsNoLongerTheRecoveredOne() {
+        val item = recovered()
+        var same = true
+        AzuDirectRecover.registerForScan(listOf(item)) { { same } }
+        same = false
+        assertEquals(false to null, AzuTakenKeep.peekForTest(item.path, nowMs, idA))
+        assertNull(AzuTakenKeep.entryForTest(item.path))
+    }
+
+    @Test
+    fun registerForScan_asksTheConditionOfThatItem() {
+        val a = recovered(path = "/sdcard/DCIM/azu27g_a4_1.jpg")
+        val b = recovered(path = "/sdcard/DCIM/azu27g_a4_2.jpg")
+        AzuDirectRecover.registerForScan(listOf(a, b)) { item -> { item === a } }
+        assertEquals(true to valueA, AzuTakenKeep.peekForTest(a.path, nowMs, idA))
+        assertEquals(false to null, AzuTakenKeep.peekForTest(b.path, nowMs, idA))
+    }
+
+    @Test
+    fun registerForScan_registersNothing_whenThePlanKeepsNothing() {
+        val item = recovered(keep = null)
+        AzuDirectRecover.registerForScan(listOf(item)) { { true } }
+        assertNull(AzuTakenKeep.entryForTest(item.path))
+    }
+
+    // ================================================================ A-4：接線
+
+    @Test
+    fun app_settlesEachRecordInsideTheLocks_andRegistersWhatWasSeenThere() {
+        val wrong = ArrayList<String>()
+        fun pin(text: String, what: String, wanted: String) {
+            if (!text.contains(wanted)) wrong.add(what)
+        }
+        val safe = code("azu/AzuSafeWrite.kt")
+        val recoverIn = safe.substringAfter("    internal fun recoverSafIn(").substringBefore("    /** 資料夾裡這個檔現在的大小和雜湊")
+        pin(recoverIn, "救回：每一筆記下鎖裡看到的寫入次數和檔案身分", "            writeGen(path), idOf(path),\n        )")
+        pin(
+            recoverIn, "救回：操作鎖在外、寫入鎖在裡",
+            "fun locked(path: String, block: () -> Unit) = AzuPhotoOp.run(path) {\n            synchronized(lockFor(path)) {\n                val from = out.size\n",
+        )
+        pin(
+            recoverIn, "救回：放掉鎖之前把這一筆動到的路徑交給收尾",
+            "                } finally {\n                    val mine = out.subList(from, out.size).toList()\n                    if (mine.isNotEmpty()) {\n" +
+                "                        try {\n                            settle(mine)\n",
+        )
+        pin(recoverIn, "救回：一筆紀錄整段在鎖裡", "locked(path) one@{\n                        val proof = AzuDocSwap.Proof(meta) { name -> hashOfDoc(docs, name) }\n")
+        if (recoverIn.contains("return@forEach\n                        }") || recoverIn.contains("warn = true)\n                            return@forEach")) {
+            wrong.add("救回：鎖裡面不能直接跳到下一筆（收尾會被跳過）")
+        }
+        val recover = safe.substringAfter("    internal fun recoverSaf(").substringBefore("    internal fun recoverSafIn(")
+        pin(recover, "開 App 那一層：收尾沒有預設值", "        settle: (List<AzuDirectRecover.Item>) -> Unit,\n")
+        pin(recover, "開 App 那一層：把收尾接下去", "settle = settle, editedAside = editedAside, setAside = setAside,")
+        val temp = code("azu/AzuTempFiles.kt")
+        pin(temp, "開 App：收尾交給跟直接寫救回同一段", "settle = { items -> AzuDirectRecover.settleItems(app, items) },")
+        if (temp.contains("AzuDirectRecover.settleItems(app, fixed)")) wrong.add("開 App：還在全部做完之後才收尾")
+        val rec = code("azu/AzuDirectRecover.kt")
+        val settle = rec.substringAfter("    internal fun settleItems(app: Context, all: List<Item>) {").substringBefore("    fun recover(")
+        pin(
+            settle, "收尾：認的是檔案的樣子、寫入次數、身分",
+            "val still: (Item) -> Boolean = {\n                stillRecovered(it, seenOf(File(it.path)), AzuSafeWrite.writeGen(it.path), AzuTakenKeep.fileId(it.path))\n            }",
+        )
+        pin(settle, "收尾：登記時綁身分、附條件", "registerForScan(scans) { item -> { still(item) } }")
+        pin(settle, "收尾：掃完先認還是不是那一份", "val item = byPath[path]?.takeIf(still)")
+        pin(settle, "收尾：不重掃的直接寫也要認", "!AzuTakenKeep.write(app, item.path, action, expectId = item.id, still = { still(item) })")
+        if (settle.contains("AzuTakenKeep.keepCommitted(")) wrong.add("收尾：還在自己登記（沒綁鎖裡看到的身分）")
+        pin(
+            rec, "登記：身分用救回當下的、附上條件",
+            "scans.forEach { item -> item.plan.keep?.let { AzuTakenKeep.keepCommitted(item.path, it, id = item.id, still = stillOf(item)) } }",
+        )
+        pin(
+            rec, "直接寫的救回：每一筆也記鎖裡看到的寫入次數和身分",
+            "                        it, times[s.entry.op] ?: 0L, planFor(s, mayWrite), seenOf(File(it)), s.taken != AzuDirectJournal.NO_TAKEN,\n" +
+                "                        AzuSafeWrite.writeGen(it), AzuTakenKeep.fileId(it),\n",
+        )
         assertTrue("正式程式的接線少了：" + wrong.joinToString("、"), wrong.isEmpty())
     }
 }

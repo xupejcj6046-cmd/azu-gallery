@@ -167,8 +167,13 @@ object AzuTempFiles {
                 // azu27 第八輪（Codex 第 17 項）：原本的位置後來有了別的檔——原檔和那次編輯的結果改成看得到的名字留著，要告訴使用者
                 // azu27 第十一輪（Codex 抽查 A-1）：證明不了那次編輯的結果是完整的（沒換上）、或原檔已經不在了，
                 // 那次編輯的結果改成看得到的名字留著——也要說
-                val fixed = AzuSafeWrite.recoverSaf(
+                // azu27 第十輪（Codex 抽查 A4、(b)）：不只重新掃描——換上新內容的補媒體庫的修改時間（原本的 + 1 秒），
+                // 拍攝時間照紀錄裡記的對（新內容的、原檔的各一個）；舊紀錄沒記的照舊只掃描。跟直接寫救回之後的收尾走同一段。
+                // azu27 第十一輪（Codex 抽查 A-4）：每一筆紀錄在它那張照片的操作鎖裡就收尾（settle）——
+                // 原本全部紀錄做完、鎖都放掉之後才一起收，中間同一個路徑又被存進別張的話，舊的拍攝時間會登記到新的那一份上
+                AzuSafeWrite.recoverSaf(
                     context.applicationContext,
+                    settle = { items -> AzuDirectRecover.settleItems(app, items) },
                     editedAside = { dir, target, edited, originalGone ->
                         val text = if (originalGone) R.string.azu_direct_saf_edited_only else R.string.azu_direct_saf_edited_aside
                         AzuNotice.postImportant(app.getString(text, target, edited, dir))
@@ -178,10 +183,6 @@ object AzuTempFiles {
                         if (edited != null) "\n" + app.getString(R.string.azu_direct_saf_set_aside_edited, edited) else ""
                     AzuNotice.postImportant(text)
                 }
-                // azu27 第十輪（Codex 抽查 A4、(b)）：不只重新掃描——換上新內容的補媒體庫的修改時間（原本的 + 1 秒），
-                // 拍攝時間照紀錄裡記的對（新內容的、原檔的各一個）；舊紀錄沒記的照舊只掃描。
-                // 跟直接寫救回之後的收尾走同一段（原本這裡是 AzuTakenKeep.scanFiles(context, fixed.toList())）
-                if (fixed.isNotEmpty()) AzuDirectRecover.settleItems(app, fixed)
             } catch (ignored: Exception) {
             }
             // 看漫畫壓縮檔時解出來的圖：沒解完的殘留、太久沒看的、佔太多的清掉

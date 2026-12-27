@@ -312,10 +312,16 @@ class AzuTakenKeepTest {
         assertTrue(rescan.indexOf("AzuTakenKeep.afterScan(") in 0 until rescan.indexOf("callback?.invoke()\n            }"))
     }
 
+    // azu27 第十一輪（Codex 抽查 A-4）：write 多了一個參數（登記時附的條件，送出之前再問一次），下面四項釘的那一行跟著換；
+    // 掃描後、延遲檢查叫 write 的那兩行也換成更嚴的——除了檔案身分、媒體庫那一筆的 _ID，還要把條件帶進去
+    // （條件本身的行為見 AzuTakenStillTest）
+    private val WRITE_SIGNATURE = "    fun write(\n        context: Context, path: String, action: Action, expectId: FileId? = null, expectRowId: Long? = null, " +
+        "still: (() -> Boolean)? = null,\n    ): Boolean {"
+
     @Test
     fun writesAreVerified() {
         val keep = src("org/fossify/commons/helpers/AzuTakenKeep.kt")
-        val write = keep.substringAfter("fun write(context: Context, path: String, action: Action, expectId: FileId? = null, expectRowId: Long? = null): Boolean {").substringBefore("\n    fun ")
+        val write = keep.substringAfter(WRITE_SIGNATURE).substringBefore("\n    fun ")
         assertTrue(write.length > 200)
         // 用那一筆的 item URI 更新、檢查筆數、讀回比對 _ID 和值，失敗記 log；不准刪掉再新增
         assertTrue(write.contains("contentResolver.update(itemUri(row), values, null, null)"))
@@ -344,14 +350,14 @@ class AzuTakenKeepTest {
         assertFalse(AzuTakenKeep.stillSame(null, null, 7L, 9L))
         // write() 裡：查完媒體庫、送出 update 之前核對；掃描後、延遲檢查都帶掃描後那一筆的 _ID
         val keep = src("org/fossify/commons/helpers/AzuTakenKeep.kt")
-        val write = keep.substringAfter("fun write(context: Context, path: String, action: Action, expectId: FileId? = null, expectRowId: Long? = null): Boolean {").substringBefore("\n    fun ")
+        val write = keep.substringAfter(WRITE_SIGNATURE).substringBefore("\n    fun ")
         val query = write.indexOf("queryRows(context, listOf(path)).rows[path]")
         val check = write.indexOf("if (!stillSame(expectId, fileId(path), expectRowId, row.id)) {")
         assertTrue(query in 0 until check)
         assertTrue(check < write.indexOf("contentResolver.update("))
         val after = keep.substringAfter("fun afterScan(").substringBefore("\n    /** 晚到的掃描")
-        assertTrue(after.contains("write(context, path, action, expectId = id, expectRowId = rowId)"))
-        assertTrue(keep.substringAfter("private fun scheduleRecheck(").contains("write(app, path, action, expectId = id, expectRowId = rowId)"))
+        assertTrue(after.contains("write(context, path, action, expectId = id, expectRowId = rowId, still = entry?.still)"))
+        assertTrue(keep.substringAfter("private fun scheduleRecheck(").contains("write(app, path, action, expectId = id, expectRowId = rowId, still = still)"))
     }
 
     @Test
@@ -362,14 +368,14 @@ class AzuTakenKeepTest {
         assertFalse(AzuTakenKeep.mayWriteTaken(30))
         assertFalse(AzuTakenKeep.mayWriteTaken(36))
         val keep = src("org/fossify/commons/helpers/AzuTakenKeep.kt")
-        val write = keep.substringAfter("fun write(context: Context, path: String, action: Action, expectId: FileId? = null, expectRowId: Long? = null): Boolean {").substringBefore("\n    fun ")
+        val write = keep.substringAfter(WRITE_SIGNATURE).substringBefore("\n    fun ")
         // 判斷在送出 update 之前（原本是 update 回 0 筆才發現）
         assertTrue(write.indexOf("if (!mayWriteTaken()) {") in 0 until write.indexOf("contentResolver.update("))
         val gate = write.substringAfter("if (!mayWriteTaken()) {").substringBefore("\n        }")
         assertTrue(gate.contains("return false"))
         // 掃描後也是先判斷、只記 log，不叫 write
         val after = keep.substringAfter("fun afterScan(").substringBefore("\n    /** 晚到的掃描")
-        assertTrue(after.indexOf("if (!mayWriteTaken()) {") in 0 until after.indexOf("write(context, path, action, expectId = id, expectRowId = rowId)"))
+        assertTrue(after.indexOf("if (!mayWriteTaken()) {") in 0 until after.indexOf("write(context, path, action, expectId = id, expectRowId = rowId, still = entry?.still)"))
         assertTrue(after.substringAfter("if (!mayWriteTaken()) {").substringBefore("\n                }").contains("continue"))
         // 整個檔案裡會改 DATE_TAKEN 的只有 write() 那一份 ContentValues
         assertEquals(1, Regex("""put\(MediaStore\.Images\.ImageColumns\.DATE_TAKEN""").findAll(keep).count())
@@ -479,15 +485,15 @@ class AzuTakenKeepTest {
         assertTrue(keep.contains("val ids = paths.associateWith { fileId(it) }"))
         val after = keep.substringAfter("fun afterScan(").substringBefore("\n    /** 晚到的掃描")
         assertTrue(after.contains("snapshot.taken(path, id)"))
-        assertTrue(after.contains("write(context, path, action, expectId = id, expectRowId = rowId)"))
+        assertTrue(after.contains("write(context, path, action, expectId = id, expectRowId = rowId, still = entry?.still)"))
         // 寫之前再核對一次
-        val write = keep.substringAfter("fun write(context: Context, path: String, action: Action, expectId: FileId? = null, expectRowId: Long? = null): Boolean {").substringBefore("\n    fun ")
+        val write = keep.substringAfter(WRITE_SIGNATURE).substringBefore("\n    fun ")
         assertTrue(write.indexOf("if (expectId != null && !sameFile(expectId, fileId(path))) {") in 0 until write.indexOf("contentResolver.update("))
         // 延遲檢查：一律核對身分（原本只有操作紀錄的才核對），拿不到身分就不排
         val recheck = keep.substringAfter("private fun scheduleRecheck(").substringBefore("\n    /**")
         assertTrue(recheck.contains("if (id == null) return"))
         assertTrue(recheck.contains("if (!sameFile(id, fileId(path))) return@ensureBackgroundThread"))
-        assertTrue(recheck.contains("write(app, path, action, expectId = id, expectRowId = rowId)"))
+        assertTrue(recheck.contains("write(app, path, action, expectId = id, expectRowId = rowId, still = still)"))
         assertFalse(recheck.contains("fromEntry"))
     }
 

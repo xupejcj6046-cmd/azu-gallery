@@ -1293,22 +1293,34 @@ class AzuSafRound10Test {
         pin(
             recover, "救回：用正式的資料夾、照系統版本",
             "recoverSafIn(\n        { SafDocs.of(context, it) }, org.fossify.commons.helpers.AzuTakenKeep.mayWriteTaken(),\n" +
-                "        editedAside = editedAside, setAside = setAside,\n    )",
+                "        settle = settle, editedAside = editedAside, setAside = setAside,\n    )",
         )
         val recoverIn = safe.substringAfter("    internal fun recoverSafIn(").substringBefore("    /** 資料夾裡這個檔現在的大小和雜湊")
-        // azu27 第十一輪（A-1）：鎖裡第一件事是準備認內容（照紀錄記的雜湊、真的去讀），再交給 recover——這一行跟著換成更嚴的
+        // azu27 第十一輪（A-1）：鎖裡第一件事是準備認內容（照紀錄記的雜湊、真的去讀），再交給 recover——這一行跟著換成更嚴的。
+        // azu27 第十一輪（A-4）：鎖從「只有寫入鎖」換成「操作鎖在外、寫入鎖在裡」（locked），兩樣都釘
         pin(
-            recoverIn, "救回：一筆紀錄在目標檔的寫入鎖裡做，先認內容",
-            "synchronized(lockFor(path)) {\n                        val proof = AzuDocSwap.Proof(meta) { name -> hashOfDoc(docs, name) }\n" +
+            recoverIn, "救回：一筆紀錄在這張照片的操作鎖、寫入鎖裡做",
+            "fun locked(path: String, block: () -> Unit) = AzuPhotoOp.run(path) {\n            synchronized(lockFor(path)) {",
+        )
+        pin(
+            recoverIn, "救回：一筆紀錄整段在鎖裡，先認內容",
+            "locked(path) one@{\n                        val proof = AzuDocSwap.Proof(meta) { name -> hashOfDoc(docs, name) }\n" +
                 "                        val did = AzuDocSwap.recover(\n                            docs, names, proof,",
         )
         val temp = code("azu/AzuTempFiles.kt")
-        pin(temp, "開 App：救回的清單交給收尾那一段", "if (fixed.isNotEmpty()) AzuDirectRecover.settleItems(app, fixed)")
+        // azu27 第十一輪（A-4）：原本釘的是「全部做完之後把清單交給收尾」，換成更嚴的——每一筆在鎖裡就交給同一段收尾，而且不能再有鎖外面那一次
+        pin(temp, "開 App：每一筆在鎖裡交給收尾那一段", "settle = { items -> AzuDirectRecover.settleItems(app, items) },")
+        if (temp.contains("AzuDirectRecover.settleItems(app, fixed)")) wrong.add("開 App：還在全部做完之後才收尾")
         if (temp.contains("if (fixed.isNotEmpty()) org.fossify.commons.helpers.AzuTakenKeep.scanFiles(")) wrong.add("開 App：還在只重新掃描")
         // 收尾那一段：每一筆照自己的 Plan 做（直接寫的救回、記憶卡交換的救回共用）
         val settle = code("azu/AzuDirectRecover.kt").substringAfter("    internal fun settleItems(app: Context, all: List<Item>) {").substringBefore("    fun recover(")
         pin(settle, "收尾：一個路徑一筆", "val items = onePerPath(\n            all,\n            pathOf = { it.path }, confirmed = { it.confirmed },\n        )")
-        pin(settle, "收尾：重掃前先登記", "scans.forEach { item -> item.plan.keep?.let { AzuTakenKeep.keepCommitted(item.path, it) } }")
+        // azu27 第十一輪（A-4）：登記那一行換成更嚴的——身分用救回當下鎖裡看到的、外加之後每次要用都再認一次的條件
+        pin(settle, "收尾：重掃前先登記", "registerForScan(scans) { item -> { still(item) } }")
+        pin(
+            code("azu/AzuDirectRecover.kt"), "收尾：登記綁鎖裡看到的身分、附條件",
+            "scans.forEach { item -> item.plan.keep?.let { AzuTakenKeep.keepCommitted(item.path, it, id = item.id, still = stillOf(item)) } }",
+        )
         pin(settle, "收尾：掃完補媒體庫的修改時間", "AzuKeepDates.afterRescan(app, path, item.time)")
         pin(settle, "收尾：掃完比對", "if (taken != null && !AzuTakenKeep.settled(app, path, taken)) late.incrementAndGet()")
         assertTrue("正式程式的接線少了：" + wrong.joinToString("、"), wrong.isEmpty())

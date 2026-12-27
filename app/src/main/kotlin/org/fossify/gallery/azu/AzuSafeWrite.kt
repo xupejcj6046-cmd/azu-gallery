@@ -1812,15 +1812,17 @@ object AzuSafeWrite {
      * [setAside]（azu27 第八輪，Codex 第 17 項）：原本的位置後來有了別的檔（第十一輪起：或證明不了那個位置現在的檔就是那次存的新內容）、
      * 原檔改成看得到的名字留著的時候叫（資料夾、原本的檔名、原檔現在的名字、那次編輯的結果現在的名字——沒改成是 null），拿來告訴使用者。
      * [editedAside]（azu27 第十一輪，Codex 抽查 A-1）：那次編輯的結果沒有換上、改成看得到的名字留著的時候叫
-     * （資料夾、原本的檔名、它現在的名字、原檔是不是已經不在了）
+     * （資料夾、原本的檔名、它現在的名字、原檔是不是已經不在了）。
+     * [settle]（azu27 第十一輪，Codex 抽查 A-4）：一筆紀錄動到的路徑，在那張照片的操作鎖裡就交給它對媒體庫（沒有預設值，見 [recoverSafIn]）
      */
     internal fun recoverSaf(
         context: android.content.Context,
+        settle: (List<AzuDirectRecover.Item>) -> Unit,
         editedAside: (dir: String, target: String, edited: String, originalGone: Boolean) -> Unit = { _, _, _, _ -> },
         setAside: (dir: String, target: String, original: String, edited: String?) -> Unit = { _, _, _, _ -> },
     ): List<AzuDirectRecover.Item> = recoverSafIn(
         { SafDocs.of(context, it) }, org.fossify.commons.helpers.AzuTakenKeep.mayWriteTaken(),
-        editedAside = editedAside, setAside = setAside,
+        settle = settle, editedAside = editedAside, setAside = setAside,
     )
 
     /**
@@ -1835,12 +1837,19 @@ object AzuSafeWrite {
      * - 原檔放回去了：拍攝時間照原檔的對。
      * - 舊紀錄沒記這些、認不出是哪一份：照舊只重新掃描。
      * 原本救回之後一律只重新掃描。
+     *
+     * azu27 第十一輪（Codex 抽查 A-4）：一筆紀錄從頭到尾在那張照片的操作鎖（[AzuPhotoOp]，跟編輯、旋轉、復原同一把）和寫入鎖裡做，
+     * 它動到的路徑在鎖裡就交給 [settle] 對媒體庫（登記拍攝時間、開始重新掃描；回傳值照舊是全部的清單，給測試看）。
+     * 原本只拿寫入鎖，而且全部紀錄都做完、鎖都放掉之後才一起收尾：等其他紀錄的那段時間同一個路徑又被存進別張的話，
+     * 舊的拍攝時間會被登記到新的那一份上。每一筆也多記鎖裡看到的檔案身分（[idOf]）和寫入次數，收尾時拿來認還是不是那一份。
      */
     internal fun recoverSafIn(
         docsOf: (String) -> AzuDocSwap.Docs?,
         mayWrite: Boolean,
         now: Long = System.currentTimeMillis(),
         fileOf: (String) -> File = { File(it) },
+        idOf: (String) -> org.fossify.commons.helpers.AzuTakenKeep.FileId? = { org.fossify.commons.helpers.AzuTakenKeep.fileId(it) },
+        settle: (List<AzuDirectRecover.Item>) -> Unit = {},
         editedAside: (dir: String, target: String, edited: String, originalGone: Boolean) -> Unit = { _, _, _, _ -> },
         setAside: (dir: String, target: String, original: String, edited: String?) -> Unit = { _, _, _, _ -> },
     ): List<AzuDirectRecover.Item> {
@@ -1849,7 +1858,26 @@ object AzuSafeWrite {
         // 一個要重新掃描的路徑。[time]：媒體庫的修改時間該是多少（0＝不補）；[code]：拍攝時間該照哪個值（null＝不登記、不比）
         fun item(path: String, time: Long = 0L, code: String? = null, fresh: Boolean = false) = AzuDirectRecover.Item(
             path, time, AzuDirectRecover.planForSwap(code, fresh, mayWrite), AzuDirectRecover.seenOf(fileOf(path)), code != null,
+            writeGen(path), idOf(path),
         )
+
+        // 一筆紀錄：在 [path] 這張照片的操作鎖、寫入鎖裡做 [block]；[block] 加進 out 的路徑，放掉鎖之前就交給收尾
+        fun locked(path: String, block: () -> Unit) = AzuPhotoOp.run(path) {
+            synchronized(lockFor(path)) {
+                val from = out.size
+                try {
+                    block()
+                } finally {
+                    val mine = out.subList(from, out.size).toList()
+                    if (mine.isNotEmpty()) {
+                        try {
+                            settle(mine)
+                        } catch (_: Exception) {
+                        }
+                    }
+                }
+            }
+        }
         safJournalDir()?.listFiles()?.forEach { entry ->
             // 剛寫的紀錄可能是現在正在存的那張，不碰（跟 cleanupLeftovers 一樣等 60 秒）
             if (now - entry.lastModified() < 60_000L) return@forEach
@@ -1872,8 +1900,9 @@ object AzuSafeWrite {
                     val path = "$parentPath/${names.target}"
                     // azu27 第十輪（Codex 抽查 A4）：一筆紀錄從頭到尾在目標檔的寫入鎖裡做——救回之後補修改時間，跟正常存檔一樣要在鎖裡改；
                     // 這一張剛好有另一次存檔正在做的話，等它做完。
-                    // azu27 第十一輪（Codex 抽查 A-1）：要換上、要刪原檔之前先認內容——紀錄記的新內容雜湊，對資料夾裡那個名字現在讀到的
-                    synchronized(lockFor(path)) {
+                    // azu27 第十一輪（Codex 抽查 A-1）：要換上、要刪原檔之前先認內容——紀錄記的新內容雜湊，對資料夾裡那個名字現在讀到的。
+                    // azu27 第十一輪（Codex 抽查 A-4）：連這張照片的操作鎖一起拿，動到的路徑在鎖裡就收尾（locked，見上面）
+                    locked(path) one@{
                         val proof = AzuDocSwap.Proof(meta) { name -> hashOfDoc(docs, name) }
                         val did = AzuDocSwap.recover(
                             docs, names, proof,
@@ -1898,7 +1927,7 @@ object AzuSafeWrite {
                             // azu27 第十一輪（Codex 抽查 A-2）：看不出來就整筆留到下次，不能再走到最下面收紀錄那一行——它只看暫存檔和舊檔，
                             // 新內容已經換上、只是目標那一問沒有回答的時候兩個都不在，紀錄一收，修改時間和拍攝時間就再也沒有人補
                             logSaf("記憶卡存檔修復：$did，下次再試 ${names.target}", warn = true)
-                            return@forEach
+                            return@one
                         } else {
                             if (did.isNotEmpty()) logSaf("記憶卡存檔修復：$did ${names.target}")
                             val left = AzuDocSwap.leftAfter(
@@ -1919,7 +1948,7 @@ object AzuSafeWrite {
                             // 這次確認不了留著的是不是新內容（讀不到）：紀錄留著，下次開 App 再看（收掉的話就再也補不到時間了）
                             if (left == AzuDocSwap.Left.RETRY) {
                                 logSaf("記憶卡存檔修復：現在確認不了內容，下次再看 ${names.target}", warn = true)
-                                return@forEach
+                                return@one
                             }
                         }
                         // azu27 第九輪（Codex 抽查第 6 項）：暫存檔、換下來的原檔都「確定不在」才收紀錄（原本查詢失敗也算不在）
