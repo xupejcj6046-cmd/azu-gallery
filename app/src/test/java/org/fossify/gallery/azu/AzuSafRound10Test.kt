@@ -197,6 +197,14 @@ class AzuSafRound10Test {
 
     private fun cursorDocs(vararg files: Pair<String, ByteArray>) = CursorDocs().apply { files.forEach { this.files[it.first] = it.second } }
 
+    /**
+     * azu27 第十一輪（Codex 抽查 A-1）：救回要先認內容才換上、才刪原檔，[AzuDocSwap.recover] 多了一個沒有預設值的參數。
+     * 這裡那次存檔確認過的新內容是 [new]；資料夾裡的檔照實讀
+     */
+    private fun proofOf(d: AzuDocSwap.Docs) = AzuDocSwap.Proof(AzuDocSwap.Meta(1000L, 2000L, "-", "-", new.size.toLong(), AzuHash.sha256(new))) { name ->
+        d.open(name)?.use { it.readBytes() }?.let { AzuHash.Copied(it.size.toLong(), AzuHash.sha256(it)) }
+    }
+
     @Test
     fun recover_whenAQueryGetsNoAnswer_touchesNothing_andTheRecordStays() {
         // 換到一半被砍掉之後可能留下的樣子 × 三個名字裡哪一個的查詢沒有回答：都不刪、不改名，紀錄留著
@@ -211,7 +219,9 @@ class AzuSafRound10Test {
             for (quiet in listOf(names.target, names.tmp, names.old)) {
                 val d = make().apply { silent.add(quiet) }
                 val before = d.files.mapValues { it.value.toList() }
-                val did = AzuDocSwap.recover(d, names) { _, _ -> throw AssertionError("$label：不該改名") }
+                val did = AzuDocSwap.recover(d, names, proofOf(d), kept = { _, _ -> throw AssertionError("$label：不該改名") }) { _, _ ->
+                    throw AssertionError("$label：不該改名")
+                }
                 val what = "$label／$quiet 的查詢沒有回答"
                 assertEquals(what, AzuDocSwap.UNSURE, did)
                 assertEquals("$what：一個都沒刪、沒改名", before, d.files.mapValues { it.value.toList() })
@@ -226,13 +236,13 @@ class AzuSafRound10Test {
         // 原檔已經改成舊檔名、新內容還在暫存檔名時被砍掉；重開 App 時查舊檔名的那一問沒有回答。
         // 原本：舊檔名「不在」→ 看到的是「只有暫存檔」→ 當成沒存完的新檔刪掉，紀錄也收掉：原檔從此停在看不到的舊檔名上，那次編輯的結果也沒了
         val d = cursorDocs(names.tmp to new, names.old to old).apply { silent.add(names.old) }
-        assertEquals(AzuDocSwap.UNSURE, AzuDocSwap.recover(d, names))
+        assertEquals(AzuDocSwap.UNSURE, AzuDocSwap.recover(d, names, proofOf(d)))
         assertArrayEquals("新內容沒被刪", new, d.files[names.tmp])
         assertArrayEquals(old, d.files[names.old])
         assertFalse(AzuDocSwap.settled(d, names))
         // 下次開 App 答得出來了：照原本的規則換上新內容，紀錄才收得掉
         d.silent.clear()
-        assertEquals("換上新內容", AzuDocSwap.recover(d, names))
+        assertEquals("換上新內容", AzuDocSwap.recover(d, names, proofOf(d)))
         assertArrayEquals(new, d.files["a.jpg"])
         assertEquals(setOf("a.jpg"), d.files.keys)
         assertTrue(AzuDocSwap.settled(d, names))
@@ -687,11 +697,12 @@ class AzuSafRound10Test {
         docs: DirDocs = DirDocs(card),
         fileOf: (String) -> File = { File(it) },
         aside: (String, String, String, String?) -> Unit = { _, _, _, _ -> },
+        edited: (String, String, String, Boolean) -> Unit = { _, _, _, _ -> },
     ): List<AzuDirectRecover.Item> {
         records().forEach { it.setLastModified(System.currentTimeMillis() - 120_000L) }
         AzuTakenKeep.clearForTest()
         AzuDirectJournal.resetForTest(journalDir)
-        return AzuSafeWrite.recoverSafIn({ if (File(it) == card) docs else null }, mayWrite, fileOf = fileOf, setAside = aside)
+        return AzuSafeWrite.recoverSafIn({ if (File(it) == card) docs else null }, mayWrite, fileOf = fileOf, editedAside = edited, setAside = aside)
     }
 
     /** 存到一半、第 [n] 次改名的時候被砍掉（那一次還沒改） */
@@ -1062,7 +1073,11 @@ class AzuSafRound10Test {
     }
 
     /** 舊版留下的紀錄（四行）：原檔已經改成舊檔名、新內容還在暫存檔名 */
-    private fun recoveredFromAnOldRecord(t9: Long): Pair<File, List<AzuDirectRecover.Item>> {
+    private fun recoveredFromAnOldRecord(
+        t9: Long,
+        docs: DirDocs = DirDocs(card),
+        told: MutableList<List<Any>> = ArrayList(),
+    ): Pair<File, List<AzuDirectRecover.Item>> {
         File(card, names.tmp).apply {
             writeBytes(new)
             setLastModified(t9)
@@ -1072,31 +1087,46 @@ class AzuSafRound10Test {
             setLastModified(t0)
         }
         assertTrue(AzuSafeWrite.writeSafRecord(File(safDir(), "1a.txt"), card.path + "\n" + names.encode()))
-        return File(card, "a.jpg") to relaunch()
+        return File(card, "a.jpg") to relaunch(docs = docs, edited = { dir, target, edited, gone -> told.add(listOf(dir, target, edited, gone)) })
     }
 
     @Test
-    fun oldRecordWithoutTheExtraLine_isRecoveredAsBefore_nothingIsForced() {
-        // 照舊換上新內容、重新掃描；沒有記修改時間、拍攝時間，就不補、不登記
+    fun oldRecordWithoutTheExtraLine_cannotProveTheNewContent_theOriginalGoesBack_theEditIsKept_nothingIsForced() {
+        // azu27 第十一輪（Codex 抽查 A-1）：換掉原本的 oldRecordWithoutTheExtraLine_isRecoveredAsBefore_nothingIsForced，換成更嚴的。
+        // 原本釘的是「照舊換上新內容」——換上之後原檔跟著刪掉。舊紀錄沒記新內容的雜湊，證明不了暫存檔就是那次確認過的內容，
+        // 現在一個都不刪：原檔放回原位（內容、修改時間都沒動），那次編輯的結果改成看得到的名字留著，並告訴使用者。
+        // 原本的另一半「沒有記修改時間、拍攝時間，就不補、不登記」照樣釘著，而且兩個檔都要
         val t9 = t0 + 86_400_000L
-        val (f, items) = recoveredFromAnOldRecord(t9)
-        assertArrayEquals(new, f.readBytes())
-        assertEquals(setOf("a.jpg"), card.list()!!.toSet())
-        assertEquals("修改時間沒有被改", t9, f.lastModified())
-        val item = items.single()
-        assertEquals(f, File(item.path))
-        assertEquals(0L, item.time)
-        assertNull(item.plan.keep)
-        assertTrue(item.plan.scan)
-        assertNull(item.plan.check)
+        val docs = DirDocs(card)
+        val told = ArrayList<List<Any>>()
+        val (f, items) = recoveredFromAnOldRecord(t9, docs, told)
+        assertArrayEquals("原檔放回原位", old, f.readBytes())
+        assertEquals("原檔的修改時間沒有被改", t0, f.lastModified())
+        val kept = File(card, "a-編輯後-可能不完整.jpg")
+        assertArrayEquals("那次編輯的結果還在", new, kept.readBytes())
+        assertEquals("它的修改時間也沒有被改", t9, kept.lastModified())
+        assertEquals(setOf("a.jpg", kept.name), card.list()!!.toSet())
+        assertTrue("一個都沒刪", docs.deleted.isEmpty())
+        assertEquals("要告訴使用者", listOf(listOf<Any>(card.path, "a.jpg", kept.name, false)), told)
+        assertEquals(setOf(f, kept), items.map { File(it.path) }.toSet())
+        assertEquals(2, items.size)
+        for (item in items) {
+            assertEquals(item.path, 0L, item.time)
+            assertNull(item.path, item.plan.keep)
+            assertTrue(item.path, item.plan.scan)
+            assertNull(item.path, item.plan.check)
+        }
         assertTrue(records().isEmpty())
         assertTrue(AzuDirectJournal.all().isEmpty())
     }
 
     @Test
-    fun oldRecordWithoutTheExtraLine_isNotMarkedAsConfirmedContent() {
+    fun oldRecordWithoutTheExtraLine_nothingIsMarkedAsConfirmedContent() {
+        // azu27 第十一輪：換掉原本的 oldRecordWithoutTheExtraLine_isNotMarkedAsConfirmedContent（原本救回的清單只有一筆）。
+        // 現在有兩筆（放回去的原檔、改名留著的編輯結果），兩筆都不能標成確認過的內容
         val (_, items) = recoveredFromAnOldRecord(t0 + 86_400_000L)
-        assertFalse(items.single().confirmed)
+        assertEquals(2, items.size)
+        assertTrue(items.none { it.confirmed })
     }
 
     @Test
@@ -1259,14 +1289,18 @@ class AzuSafRound10Test {
         )
         pin(viaSaf, "存檔：整段在目標檔的寫入鎖裡", "): Result = synchronized(lockFor(target.absolutePath)) {")
         val recover = safe.substringAfter("    internal fun recoverSaf(").substringBefore("    internal fun recoverSafIn(")
+        // azu27 第十一輪（A-1）：多接一條「那次編輯的結果改名留著」的通知，這一行跟著換（原本只接 setAside）
         pin(
             recover, "救回：用正式的資料夾、照系統版本",
-            "recoverSafIn({ SafDocs.of(context, it) }, org.fossify.commons.helpers.AzuTakenKeep.mayWriteTaken(), setAside = setAside)",
+            "recoverSafIn(\n        { SafDocs.of(context, it) }, org.fossify.commons.helpers.AzuTakenKeep.mayWriteTaken(),\n" +
+                "        editedAside = editedAside, setAside = setAside,\n    )",
         )
         val recoverIn = safe.substringAfter("    internal fun recoverSafIn(").substringBefore("    /** 資料夾裡這個檔現在的大小和雜湊")
+        // azu27 第十一輪（A-1）：鎖裡第一件事是準備認內容（照紀錄記的雜湊、真的去讀），再交給 recover——這一行跟著換成更嚴的
         pin(
-            recoverIn, "救回：一筆紀錄在目標檔的寫入鎖裡做",
-            "synchronized(lockFor(path)) {\n                        val did = AzuDocSwap.recover(docs, names) { original, edited ->",
+            recoverIn, "救回：一筆紀錄在目標檔的寫入鎖裡做，先認內容",
+            "synchronized(lockFor(path)) {\n                        val proof = AzuDocSwap.Proof(meta) { name -> hashOfDoc(docs, name) }\n" +
+                "                        val did = AzuDocSwap.recover(\n                            docs, names, proof,",
         )
         val temp = code("azu/AzuTempFiles.kt")
         pin(temp, "開 App：救回的清單交給收尾那一段", "if (fixed.isNotEmpty()) AzuDirectRecover.settleItems(app, fixed)")

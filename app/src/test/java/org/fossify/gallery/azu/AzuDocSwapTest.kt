@@ -1,5 +1,6 @@
 package org.fossify.gallery.azu
 
+import org.fossify.commons.helpers.AzuHash
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -52,6 +53,17 @@ class AzuDocSwapTest {
     private val good: (AzuDocSwap.Docs, String) -> Boolean = { d, n -> (d.open(n)?.use { it.readBytes() }?.size ?: 0) > 0 }
 
     private fun write(bytes: ByteArray): (OutputStream) -> Boolean = { it.write(bytes); true }
+
+    /**
+     * azu27 第十一輪（Codex 抽查 A-1）：救回要先認內容才換上、才刪原檔，[AzuDocSwap.recover] 多了一個沒有預設值的參數。
+     * 這個檔的情境裡，那次存檔確認過的新內容都是 "new"；資料夾裡的檔照實讀。[hadTarget]：紀錄記著這個位置原本有沒有檔
+     */
+    private fun proofOf(d: AzuDocSwap.Docs, hadTarget: Boolean = true): AzuDocSwap.Proof {
+        val recorded = "new".toByteArray()
+        return AzuDocSwap.Proof(AzuDocSwap.Meta(if (hadTarget) 1000L else 0L, 2000L, "-", "-", recorded.size.toLong(), AzuHash.sha256(recorded))) { name ->
+            d.open(name)?.use { it.readBytes() }?.let { AzuHash.Copied(it.size.toLong(), AzuHash.sha256(it)) }
+        }
+    }
 
     @Test
     fun swapsInNewContent() {
@@ -107,7 +119,7 @@ class AzuDocSwapTest {
         }
         assertFalse(docs.exists("a.jpg"))
         docs.killAtRename = -1
-        AzuDocSwap.recover(docs, names)
+        AzuDocSwap.recover(docs, names, proofOf(docs))
         assertArrayEquals("new".toByteArray(), docs.files["a.jpg"])
         assertEquals(setOf("a.jpg"), docs.files.keys)
     }
@@ -119,7 +131,7 @@ class AzuDocSwapTest {
             AzuDocSwap.replace(docs, names, good, { true }, write("new".toByteArray()))
         } catch (e: Killed) {
         }
-        AzuDocSwap.recover(docs, names)
+        AzuDocSwap.recover(docs, names, proofOf(docs))
         assertArrayEquals("old".toByteArray(), docs.files["a.jpg"])
         assertEquals(setOf("a.jpg"), docs.files.keys)
     }
@@ -128,7 +140,7 @@ class AzuDocSwapTest {
     fun killedWithOnlyOldLeft_recoveryPutsOriginalBack() {
         // 暫存檔不見了（例如被別的 App 清掉），只剩改了名的原檔：放回原名
         val docs = FakeDocs().apply { files[names.old] = "old".toByteArray() }
-        AzuDocSwap.recover(docs, names)
+        AzuDocSwap.recover(docs, names, proofOf(docs))
         assertArrayEquals("old".toByteArray(), docs.files["a.jpg"])
         assertTrue(docs.files.keys == setOf("a.jpg"))
     }
@@ -137,7 +149,7 @@ class AzuDocSwapTest {
     fun killedWhileSavingANewFile_recoveryRemovesUnfinishedTemp() {
         // 另存成新檔名（原本沒有這個檔）時被砍：暫存檔一定是沒完成的新檔，刪掉
         val docs = FakeDocs().apply { files[names.tmp] = "half".toByteArray() }
-        AzuDocSwap.recover(docs, names)
+        AzuDocSwap.recover(docs, names, proofOf(docs, hadTarget = false))
         assertTrue(docs.files.isEmpty())
     }
 
@@ -195,7 +207,7 @@ class AzuDocSwapTest {
         docs.killAtRename = -1
         docs.files["a.jpg"] = "someone else's".toByteArray()
         val aside = ArrayList<Pair<String, String?>>()
-        val did = AzuDocSwap.recover(docs, names) { original, edited -> aside.add(original to edited) }
+        val did = AzuDocSwap.recover(docs, names, proofOf(docs)) { original, edited -> aside.add(original to edited) }
         // 原本：走到「已經換上了，只剩舊的沒刪」，把原檔和新內容都刪掉——原本那張照片就沒了
         assertArrayEquals("別人放的不動", "someone else's".toByteArray(), docs.files["a.jpg"])
         assertArrayEquals("原檔還在，改成看得到的名字", "old".toByteArray(), docs.files["a-原圖.jpg"])
@@ -205,7 +217,7 @@ class AzuDocSwapTest {
         assertTrue(did.isNotEmpty())
         // 兩個暫存檔名都不在了，紀錄可以收掉（AzuSafeWrite.recoverSaf 看這兩個）；再跑一次也不會再動
         assertFalse(docs.exists(names.tmp) || docs.exists(names.old))
-        assertEquals("", AzuDocSwap.recover(docs, names) { _, _ -> throw AssertionError("不該再叫") })
+        assertEquals("", AzuDocSwap.recover(docs, names, proofOf(docs)) { _, _ -> throw AssertionError("不該再叫") })
         assertEquals(3, docs.files.size)
     }
 
@@ -218,7 +230,7 @@ class AzuDocSwapTest {
             files["a-原圖.jpg"] = "user's own".toByteArray()
         }
         val aside = ArrayList<Pair<String, String?>>()
-        AzuDocSwap.recover(docs, names) { original, edited -> aside.add(original to edited) }
+        AzuDocSwap.recover(docs, names, proofOf(docs)) { original, edited -> aside.add(original to edited) }
         assertArrayEquals("原本就叫這個名字的不能被蓋掉", "user's own".toByteArray(), docs.files["a-原圖.jpg"])
         assertArrayEquals("old".toByteArray(), docs.files["a-原圖(1).jpg"])
         assertArrayEquals("new".toByteArray(), docs.files["a-編輯後.jpg"])
@@ -234,14 +246,14 @@ class AzuDocSwapTest {
             files[names.old] = "old".toByteArray()
         }
         var told = false
-        AzuDocSwap.recover(docs, names) { _, _ -> told = true }
+        AzuDocSwap.recover(docs, names, proofOf(docs)) { _, _ -> told = true }
         assertEquals(setOf("a.jpg", names.tmp, names.old), docs.files.keys)
         assertArrayEquals("old".toByteArray(), docs.files[names.old])
         assertArrayEquals("new".toByteArray(), docs.files[names.tmp])
         assertFalse("沒改成就不能說改好了", told)
         // 兩個暫存檔名都還在：紀錄會留著，下次開 App 再試。這次改得了名了
         docs.canRename = true
-        AzuDocSwap.recover(docs, names) { _, _ -> told = true }
+        AzuDocSwap.recover(docs, names, proofOf(docs)) { _, _ -> told = true }
         assertTrue(told)
         assertEquals(setOf("a.jpg", "a-原圖.jpg", "a-編輯後.jpg"), docs.files.keys)
     }
@@ -257,11 +269,11 @@ class AzuDocSwapTest {
             refuse = { it == names.old }
         }
         var told = false
-        AzuDocSwap.recover(docs, names) { _, _ -> told = true }
+        AzuDocSwap.recover(docs, names, proofOf(docs)) { _, _ -> told = true }
         assertEquals("原檔沒改成名字，新內容也留在原地", setOf("a.jpg", names.tmp, names.old), docs.files.keys)
         assertFalse("沒改成就不能說改好了", told)
         // 下次再開（原檔還是改不了名）：一樣一個都不刪
-        AzuDocSwap.recover(docs, names) { _, _ -> told = true }
+        AzuDocSwap.recover(docs, names, proofOf(docs)) { _, _ -> told = true }
         assertEquals(setOf("a.jpg", names.tmp, names.old), docs.files.keys)
         assertArrayEquals("原檔還在", "old".toByteArray(), docs.files[names.old])
         assertArrayEquals("new".toByteArray(), docs.files[names.tmp])
@@ -269,7 +281,7 @@ class AzuDocSwapTest {
         assertFalse(told)
         // 改得了名了：兩份都改成看得到的名字
         docs.refuse = { false }
-        AzuDocSwap.recover(docs, names) { _, _ -> told = true }
+        AzuDocSwap.recover(docs, names, proofOf(docs)) { _, _ -> told = true }
         assertTrue(told)
         assertEquals(setOf("a.jpg", "a-原圖.jpg", "a-編輯後.jpg"), docs.files.keys)
         assertArrayEquals("old".toByteArray(), docs.files["a-原圖.jpg"])
@@ -288,7 +300,7 @@ class AzuDocSwapTest {
             files["a-編輯後.jpg"] = "user's own edit".toByteArray()
         }
         val aside = ArrayList<Pair<String, String?>>()
-        AzuDocSwap.recover(docs, names) { original, edited -> aside.add(original to edited) }
+        AzuDocSwap.recover(docs, names, proofOf(docs)) { original, edited -> aside.add(original to edited) }
         assertArrayEquals("原本就叫這個名字的不能被蓋掉", "user's own".toByteArray(), docs.files["a-原圖.jpg"])
         assertArrayEquals("原本就叫這個名字的不能被蓋掉", "user's own edit".toByteArray(), docs.files["a-編輯後.jpg"])
         assertArrayEquals("old".toByteArray(), docs.files["a-原圖(1).jpg"])
@@ -308,7 +320,7 @@ class AzuDocSwapTest {
             refuse = { it == names.tmp }
         }
         val aside = ArrayList<Pair<String, String?>>()
-        AzuDocSwap.recover(docs, names) { original, edited -> aside.add(original to edited) }
+        AzuDocSwap.recover(docs, names, proofOf(docs)) { original, edited -> aside.add(original to edited) }
         assertArrayEquals("old".toByteArray(), docs.files["a-原圖.jpg"])
         assertEquals(listOf<Pair<String, String?>>("a-原圖.jpg" to null), aside)
         assertArrayEquals("別人放的不動", "someone else's".toByteArray(), docs.files["a.jpg"])
@@ -322,7 +334,7 @@ class AzuDocSwapTest {
             files["a.jpg"] = "new".toByteArray()
             files[names.old] = "old".toByteArray()
         }
-        AzuDocSwap.recover(docs, names) { _, _ -> throw AssertionError("不該叫") }
+        AzuDocSwap.recover(docs, names, proofOf(docs)) { _, _ -> throw AssertionError("不該叫") }
         assertEquals(setOf("a.jpg"), docs.files.keys)
         assertArrayEquals("new".toByteArray(), docs.files["a.jpg"])
     }

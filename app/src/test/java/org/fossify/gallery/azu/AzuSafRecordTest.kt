@@ -91,7 +91,10 @@ class AzuSafRecordTest {
         val read = recover.indexOf("val lines = entry.readText()")
         assertTrue(part in 0 until read)
         // 原本的位置有了別的檔：改了名字的那兩份要重新掃描、要告訴使用者
-        assertTrue(recover.contains("val did = AzuDocSwap.recover(docs, names) { original, edited ->"))
+        // azu27 第十一輪（Codex 抽查 A-1）：recover 多了「認內容」的參數，這一行跟著換成更嚴的——除了原本的回呼，還要真的把認內容的交進去
+        assertTrue(recover.contains("val proof = AzuDocSwap.Proof(meta) { name -> hashOfDoc(docs, name) }"))
+        assertTrue(recover.contains("val did = AzuDocSwap.recover(\n                            docs, names, proof,"))
+        assertTrue(recover.contains("                        ) { original, edited ->\n                            // 改了名字的那兩份也要讓相簿看得到"))
         // azu27 第十輪：救回回傳的不再只是路徑，每個路徑連「媒體庫怎麼收尾」一起回傳，這一行跟著換成更嚴的——
         // 原檔、那次編輯的結果兩個改了名字的都要在清單裡（原本只釘原檔那一個），而且只重新掃描、不帶任何時間和拍攝時間
         // （AzuSafRound10Test 的 placeTakenByAnotherFile… 拿真的資料夾整段跑過：三個路徑都在、都沒有強制寫任何值）
@@ -100,7 +103,10 @@ class AzuSafRecordTest {
         assertTrue(recover.contains("fun item(path: String, time: Long = 0L, code: String? = null, fresh: Boolean = false) = AzuDirectRecover.Item("))
         assertTrue(recover.contains("setAside(parentPath, names.target, original, edited)"))
         val temp = code("azu/AzuTempFiles.kt")
-        val told = temp.substringAfter("AzuSafeWrite.recoverSaf(context.applicationContext) { dir, target, original, edited ->").substringBefore("if (fixed.isNotEmpty())")
+        // azu27 第十一輪（Codex 抽查 A-1）：呼叫多了一個回呼（那次編輯的結果改名留著時叫的），原本拿整行開頭去切的那一段切不到了。
+        // 換成：從這個呼叫切到它的 catch；原檔改名留著的回呼還是最後那一個（下面三句話都在它裡面），多釘它的開頭
+        val told = temp.substringAfter("AzuSafeWrite.recoverSaf(").substringBefore("} catch (ignored: Exception) {")
+        assertTrue(told.contains(") { dir, target, original, edited ->\n"))
         assertTrue(told.contains("app.getString(R.string.azu_direct_saf_set_aside, target, original, dir)"))
         assertTrue(told.contains("app.getString(R.string.azu_direct_saf_set_aside_edited, edited)"))
         assertTrue(told.contains("AzuNotice.postImportant(text)"))

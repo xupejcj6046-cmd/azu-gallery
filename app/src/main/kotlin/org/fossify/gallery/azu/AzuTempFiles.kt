@@ -165,7 +165,15 @@ object AzuTempFiles {
             // 記憶卡上「先寫好再換上」換到一半被砍掉的：照紀錄換好或放回原檔
             try {
                 // azu27 第八輪（Codex 第 17 項）：原本的位置後來有了別的檔——原檔和那次編輯的結果改成看得到的名字留著，要告訴使用者
-                val fixed = AzuSafeWrite.recoverSaf(context.applicationContext) { dir, target, original, edited ->
+                // azu27 第十一輪（Codex 抽查 A-1）：證明不了那次編輯的結果是完整的（沒換上）、或原檔已經不在了，
+                // 那次編輯的結果改成看得到的名字留著——也要說
+                val fixed = AzuSafeWrite.recoverSaf(
+                    context.applicationContext,
+                    editedAside = { dir, target, edited, originalGone ->
+                        val text = if (originalGone) R.string.azu_direct_saf_edited_only else R.string.azu_direct_saf_edited_aside
+                        AzuNotice.postImportant(app.getString(text, target, edited, dir))
+                    },
+                ) { dir, target, original, edited ->
                     val text = app.getString(R.string.azu_direct_saf_set_aside, target, original, dir) +
                         if (edited != null) "\n" + app.getString(R.string.azu_direct_saf_set_aside_edited, edited) else ""
                     AzuNotice.postImportant(text)

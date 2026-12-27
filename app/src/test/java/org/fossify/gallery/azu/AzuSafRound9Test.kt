@@ -1,5 +1,6 @@
 package org.fossify.gallery.azu
 
+import org.fossify.commons.helpers.AzuHash
 import org.fossify.gallery.azu.AzuDocSwap.Seen
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -275,6 +276,8 @@ class AzuSafRound9Test {
     // ---------------------------------------------------------------- 開 App 的救回：有一個查不出來就什麼都不做
 
     /** 換到一半被砍掉之後可能留下的樣子 */
+    private val ONLY_TMP_OF_A_PHOTO = "只剩暫存檔（紀錄記著原本有檔）"
+
     private fun leftovers(): Map<String, () -> FakeDocs> = linkedMapOf(
         "原檔已經改成舊檔名、新內容還在暫存檔名" to { docs(names.tmp to new, names.old to old) },
         "已經換上、舊檔還沒刪" to { docs(names.target to new, names.old to old) },
@@ -282,7 +285,21 @@ class AzuSafRound9Test {
         "三個都在（原本的位置後來有了別的檔）" to { docs(names.target to theirs, names.tmp to new, names.old to old) },
         "只剩舊檔名的原檔" to { docs(names.old to old) },
         "只剩暫存檔" to { docs(names.tmp to new) },
+        // azu27 第十一輪（Codex 抽查 A-1）多一種：一樣只剩暫存檔，但紀錄記著這個位置原本有檔（原檔兩個名字都不在了）
+        ONLY_TMP_OF_A_PHOTO to { docs(names.tmp to new) },
     )
+
+    /**
+     * azu27 第十一輪（Codex 抽查 A-1）：救回要先認內容才換上、才刪原檔，[AzuDocSwap.recover] 多了一個沒有預設值的參數。
+     * 這個檔的情境裡，那次存檔確認過的新內容都是 [new]；資料夾裡的檔照實讀。
+     * [label]：[leftovers] 的哪一種——只有「只剩暫存檔」是另存成新檔名（紀錄記的是原本沒有檔），其餘都記著原本有檔
+     */
+    private fun proofOf(d: AzuDocSwap.Docs, label: String = ""): AzuDocSwap.Proof {
+        val hadTarget = label != "只剩暫存檔"
+        return AzuDocSwap.Proof(AzuDocSwap.Meta(if (hadTarget) 1000L else 0L, 2000L, "-", "-", new.size.toLong(), AzuHash.sha256(new))) { name ->
+            d.open(name)?.use { it.readBytes() }?.let { AzuHash.Copied(it.size.toLong(), AzuHash.sha256(it)) }
+        }
+    }
 
     @Test
     fun recover_whenAnyOfTheThreeCannotBeSeen_touchesNothing_andTheRecordStays() {
@@ -294,7 +311,9 @@ class AzuSafRound9Test {
                         this.throws = throws
                     }
                     val before = snapshot(d)
-                    val did = AzuDocSwap.recover(d, names) { _, _ -> throw AssertionError("$label：不該改名") }
+                    val did = AzuDocSwap.recover(d, names, proofOf(d, label), kept = { _, _ -> throw AssertionError("$label：不該改名") }) { _, _ ->
+                        throw AssertionError("$label：不該改名")
+                    }
                     val what = "$label／查不到 $unseen／丟例外=$throws"
                     assertEquals(what, AzuDocSwap.UNSURE, did)
                     assertEquals("$what：一個都沒刪、沒改名", before, snapshot(d))
@@ -312,13 +331,13 @@ class AzuSafRound9Test {
         // 原檔從此停在看不到的舊檔名上，那次編輯的結果也沒了
         val d = docs(names.tmp to new, names.old to old).apply { blind = { it == names.old } }
         assertTrue("舊的問法這時候回的是「不在」", !d.exists(names.old))
-        assertEquals(AzuDocSwap.UNSURE, AzuDocSwap.recover(d, names))
+        assertEquals(AzuDocSwap.UNSURE, AzuDocSwap.recover(d, names, proofOf(d)))
         assertArrayEquals("新內容沒被刪", new, d.files[names.tmp])
         assertArrayEquals(old, d.files[names.old])
         assertFalse(AzuDocSwap.settled(d, names))
         // 下次開 App 查得到了：照原本的規則換上新內容，紀錄才收得掉
         d.blind = { false }
-        assertEquals("換上新內容", AzuDocSwap.recover(d, names))
+        assertEquals("換上新內容", AzuDocSwap.recover(d, names, proofOf(d)))
         assertArrayEquals(new, d.files["a.jpg"])
         assertEquals(setOf("a.jpg"), d.files.keys)
         assertTrue(AzuDocSwap.settled(d, names))
@@ -363,7 +382,7 @@ class AzuSafRound9Test {
             replacesOnRename = true
         }
         val aside = ArrayList<Pair<String, String?>>()
-        AzuDocSwap.recover(d, names) { original, edited -> aside.add(original to edited) }
+        AzuDocSwap.recover(d, names, proofOf(d)) { original, edited -> aside.add(original to edited) }
         assertArrayEquals("查不出來的名字沒有被拿來用", "user's own".toByteArray(), d.files["a-原圖.jpg"])
         assertArrayEquals(old, d.files["a-原圖(1).jpg"])
         assertArrayEquals(new, d.files["a-編輯後.jpg"])
@@ -460,7 +479,7 @@ class AzuSafRound9Test {
         assertFalse(AzuDocSwap.settled(d, names))
         // 下次開 App 查得到了：照紀錄把沒用到的暫存檔收掉，原檔沒動，紀錄才收
         d.blind = { false }
-        assertEquals("刪掉沒用到的暫存檔", AzuDocSwap.recover(d, names))
+        assertEquals("刪掉沒用到的暫存檔", AzuDocSwap.recover(d, names, proofOf(d)))
         assertEquals(mapOf("a.jpg" to old.toList()), snapshot(d))
         assertTrue(AzuDocSwap.settled(d, names))
     }
@@ -481,11 +500,12 @@ class AzuSafRound9Test {
             "還沒開始換、多了暫存檔" to ("刪掉沒用到的暫存檔" to mapOf("a.jpg" to old.toList())),
             "只剩舊檔名的原檔" to ("放回原檔" to mapOf("a.jpg" to old.toList())),
             "只剩暫存檔" to ("刪掉沒存完的新檔" to emptyMap()),
+            ONLY_TMP_OF_A_PHOTO to ("原檔不在了，那次編輯的結果改名留著" to mapOf("a-編輯後.jpg" to new.toList())),
         )
         for ((label, make) in leftovers()) {
             val want = expected[label] ?: continue
             val d = make()
-            assertEquals(label, want.first, AzuDocSwap.recover(d, names))
+            assertEquals(label, want.first, AzuDocSwap.recover(d, names, proofOf(d, label)))
             assertEquals(label, want.second, snapshot(d))
             assertTrue("$label：做完之後紀錄可以收", AzuDocSwap.settled(d, names))
         }
@@ -528,12 +548,13 @@ class AzuSafRound9Test {
                 ("原本的位置有別的檔，原檔改名留著" to mapOf("a.jpg" to theirs.toList(), "a-原圖.jpg" to old.toList(), "a-編輯後.jpg" to new.toList())),
             "只剩舊檔名的原檔" to ("放回原檔" to mapOf("a.jpg" to old.toList())),
             "只剩暫存檔" to ("刪掉沒存完的新檔" to emptyMap()),
+            ONLY_TMP_OF_A_PHOTO to ("原檔不在了，那次編輯的結果改名留著" to mapOf("a-編輯後.jpg" to new.toList())),
         )
         assertEquals("每一種殘留都要有答案", leftovers().keys, expected.keys)
         for ((label, make) in leftovers()) {
             val want = expected.getValue(label)
             val d = make().apply { real = true }
-            assertEquals(label, want.first, AzuDocSwap.recover(d, names))
+            assertEquals(label, want.first, AzuDocSwap.recover(d, names, proofOf(d, label)))
             assertEquals(label, want.second, snapshot(d))
             assertTrue("$label：做完之後紀錄可以收", AzuDocSwap.settled(d, names))
         }
@@ -548,13 +569,18 @@ class AzuSafRound9Test {
                 mounted = false
             }
             val before = d.files.mapValues { it.value.toList() }
-            assertEquals(label, AzuDocSwap.UNSURE, AzuDocSwap.recover(d, names) { _, _ -> throw AssertionError("$label：不該改名") })
+            assertEquals(
+                label, AzuDocSwap.UNSURE,
+                AzuDocSwap.recover(d, names, proofOf(d, label), kept = { _, _ -> throw AssertionError("$label：不該改名") }) { _, _ ->
+                    throw AssertionError("$label：不該改名")
+                },
+            )
             assertFalse("$label：紀錄不能收", AzuDocSwap.settled(d, names))
             assertEquals("$label：一個都沒刪、沒改名", before, snapshot(d))
             assertTrue(label, d.renamed.isEmpty() && d.deleted.isEmpty())
             // 卡掛回來：照常修好，紀錄收得掉
             d.mounted = true
-            assertTrue(label, AzuDocSwap.recover(d, names) != AzuDocSwap.UNSURE)
+            assertTrue(label, AzuDocSwap.recover(d, names, proofOf(d, label)) != AzuDocSwap.UNSURE)
             assertTrue("$label：掛回來之後紀錄可以收", AzuDocSwap.settled(d, names))
         }
         // 存檔當下卡不在：不開始、不留紀錄、目標沒動

@@ -1809,14 +1809,19 @@ object AzuSafeWrite {
     /**
      * 開 App 時（背景）：記憶卡上換到一半被砍掉的照紀錄修好；回傳要重新掃描的路徑，連每個路徑的媒體庫該怎麼收尾
      * （交給 [AzuDirectRecover.settleItems]）。
-     * [setAside]（azu27 第八輪，Codex 第 17 項）：原本的位置後來有了別的檔、原檔改成看得到的名字留著的時候叫
-     * （資料夾、原本的檔名、原檔現在的名字、那次編輯的結果現在的名字——沒改成是 null），拿來告訴使用者
+     * [setAside]（azu27 第八輪，Codex 第 17 項）：原本的位置後來有了別的檔（第十一輪起：或證明不了那個位置現在的檔就是那次存的新內容）、
+     * 原檔改成看得到的名字留著的時候叫（資料夾、原本的檔名、原檔現在的名字、那次編輯的結果現在的名字——沒改成是 null），拿來告訴使用者。
+     * [editedAside]（azu27 第十一輪，Codex 抽查 A-1）：那次編輯的結果沒有換上、改成看得到的名字留著的時候叫
+     * （資料夾、原本的檔名、它現在的名字、原檔是不是已經不在了）
      */
     internal fun recoverSaf(
         context: android.content.Context,
+        editedAside: (dir: String, target: String, edited: String, originalGone: Boolean) -> Unit = { _, _, _, _ -> },
         setAside: (dir: String, target: String, original: String, edited: String?) -> Unit = { _, _, _, _ -> },
-    ): List<AzuDirectRecover.Item> =
-        recoverSafIn({ SafDocs.of(context, it) }, org.fossify.commons.helpers.AzuTakenKeep.mayWriteTaken(), setAside = setAside)
+    ): List<AzuDirectRecover.Item> = recoverSafIn(
+        { SafDocs.of(context, it) }, org.fossify.commons.helpers.AzuTakenKeep.mayWriteTaken(),
+        editedAside = editedAside, setAside = setAside,
+    )
 
     /**
      * [recoverSaf] 拿資料夾以外的部分（azu27 第十輪抽出來：資料夾的操作走 [docsOf] 給的，單元測試拿假的資料夾直接跑整段）。
@@ -1836,6 +1841,7 @@ object AzuSafeWrite {
         mayWrite: Boolean,
         now: Long = System.currentTimeMillis(),
         fileOf: (String) -> File = { File(it) },
+        editedAside: (dir: String, target: String, edited: String, originalGone: Boolean) -> Unit = { _, _, _, _ -> },
         setAside: (dir: String, target: String, original: String, edited: String?) -> Unit = { _, _, _, _ -> },
     ): List<AzuDirectRecover.Item> {
         val out = ArrayList<AzuDirectRecover.Item>()
@@ -1865,9 +1871,21 @@ object AzuSafeWrite {
                 } else if (docs != null) {
                     val path = "$parentPath/${names.target}"
                     // azu27 第十輪（Codex 抽查 A4）：一筆紀錄從頭到尾在目標檔的寫入鎖裡做——救回之後補修改時間，跟正常存檔一樣要在鎖裡改；
-                    // 這一張剛好有另一次存檔正在做的話，等它做完
+                    // 這一張剛好有另一次存檔正在做的話，等它做完。
+                    // azu27 第十一輪（Codex 抽查 A-1）：要換上、要刪原檔之前先認內容——紀錄記的新內容雜湊，對資料夾裡那個名字現在讀到的
                     synchronized(lockFor(path)) {
-                        val did = AzuDocSwap.recover(docs, names) { original, edited ->
+                        val proof = AzuDocSwap.Proof(meta) { name -> hashOfDoc(docs, name) }
+                        val did = AzuDocSwap.recover(
+                            docs, names, proof,
+                            kept = { edited, originalGone ->
+                                // 沒換上、改了名字留著的那次編輯結果：也要讓相簿看得到，並告訴使用者
+                                out.add(item("$parentPath/$edited"))
+                                try {
+                                    editedAside(parentPath, names.target, edited, originalGone)
+                                } catch (_: Exception) {
+                                }
+                            },
+                        ) { original, edited ->
                             // 改了名字的那兩份也要讓相簿看得到
                             out.add(item("$parentPath/$original"))
                             if (edited != null) out.add(item("$parentPath/$edited"))

@@ -204,11 +204,62 @@ object AzuDocSwap {
         return AzuSafeWrite.Result.OK
     }
 
+    /** [Proof.of] 的回答 */
+    enum class Match {
+        /** 就是紀錄記的那份新內容（大小、雜湊都一樣） */
+        YES,
+
+        /** 讀得到，不是那一份 */
+        NO,
+
+        /** 紀錄沒記那份新內容的雜湊（舊紀錄、還沒記到就被砍掉）：怎麼讀都證明不了 */
+        NOT_RECORDED,
+
+        /** 現在讀不到 */
+        UNREADABLE,
+    }
+
+    /**
+     * 救回時拿來認「這個名字現在的內容，是不是那次存檔確認過的新內容」（azu27 第十一輪，Codex 抽查 A-1）。
+     * [meta]：紀錄多記的那一行（舊紀錄是 null）；[content]：資料夾裡這個名字現在的大小和雜湊（打不開、讀不到是 null）。
+     * 沒有預設值：每個叫 [recover] 的地方都要交代拿什麼認——漏了就等於沒驗
+     */
+    class Proof(val meta: Meta?, val content: (String) -> AzuHash.Copied?) {
+        fun of(name: String): Match {
+            val m = meta?.takeIf { it.hasContent } ?: return Match.NOT_RECORDED
+            val now = try {
+                content(name)
+            } catch (e: Exception) {
+                null
+            } ?: return Match.UNREADABLE
+            return if (now.size == m.newSize && now.sha == m.newSha) Match.YES else Match.NO
+        }
+
+        /** 紀錄記著這個位置在那次存檔之前就有檔（[Meta.beforeTime]；舊紀錄沒記，算不知道＝false） */
+        val hadTarget: Boolean get() = (meta?.beforeTime ?: 0L) > 0L
+    }
+
+    /** 那次編輯的結果改成看得到的名字時用的檔名：證明得了是確認過的那一份叫「-編輯後」，證明不了的再加「-可能不完整」 */
+    fun editedAsideName(target: String, match: Match): String =
+        AzuRescueCopy.editedName(target).let { if (match == Match.YES) it else AzuRescueCopy.damagedName(it) }
+
     /**
      * 下次開 App 照紀錄修：回傳做了什麼（給紀錄用）。
-     * [setAside]：原本的位置有了別的檔、原檔改成看得到的名字留著的時候叫（原檔現在的名字、新內容現在的名字——沒改成是 null）
+     * [setAside]：原檔改成看得到的名字留著的時候叫（原檔現在的名字、新內容現在的名字——沒改成、沒有這一份是 null）：
+     * 原本的位置有了別的檔，或證明不了那個位置現在的檔就是那次存的新內容。
+     * [kept]（azu27 第十一輪）：那次編輯的結果沒有換上、改成看得到的名字留著的時候叫（它現在的名字、原檔是不是已經不在了）。
+     *
+     * azu27 第十一輪（Codex 抽查 A-1）：要刪原檔、要拿暫存檔換上之前，先用 [proof] 證明那一份就是紀錄記的新內容。
+     * 原本先換、先刪，之後才比雜湊（[leftAfter]）：暫存檔在中斷之後壞掉的會被換上、原檔跟著刪掉；
+     * 原本的位置後來被放了別的檔、暫存檔又不在的，原檔直接被當成「換下來的舊檔」刪掉——比出來不對也來不及了。
      */
-    fun recover(docs: Docs, names: Names, setAside: (original: String, edited: String?) -> Unit = { _, _ -> }): String {
+    fun recover(
+        docs: Docs,
+        names: Names,
+        proof: Proof,
+        kept: (edited: String, originalGone: Boolean) -> Unit = { _, _ -> },
+        setAside: (original: String, edited: String?) -> Unit = { _, _ -> },
+    ): String {
         val target = seenOf(docs, names.target)
         val tmp = seenOf(docs, names.tmp)
         val old = seenOf(docs, names.old)
@@ -229,29 +280,60 @@ object AzuDocSwap {
                 if (original == null) {
                     "原本的位置有別的檔，這次沒動"
                 } else {
-                    val edited = moveAside(docs, names.tmp, AzuRescueCopy.editedName(names.target))
+                    // azu27 第十一輪：那次編輯的結果證明得了是確認過的那一份才叫「-編輯後」，證明不了的檔名多標「-可能不完整」
+                    val edited = moveAside(docs, names.tmp, editedAsideName(names.target, proof.of(names.tmp)))
                     setAside(original, edited)
                     "原本的位置有別的檔，原檔改名留著"
                 }
             }
             !hasTarget && hasTmp && hasOld -> {
-                if (docs.rename(names.tmp, names.target)) {
-                    docs.delete(names.old)
-                    "換上新內容"
+                // 原檔已經改成舊檔名、新內容還在暫存檔名。暫存檔證明得了就是那次確認過的新內容，才換上、才刪原檔
+                val match = proof.of(names.tmp)
+                if (match == Match.YES) {
+                    if (docs.rename(names.tmp, names.target)) {
+                        docs.delete(names.old)
+                        "換上新內容"
+                    } else if (docs.rename(names.old, names.target)) {
+                        DID_PUT_BACK
+                    } else "看不懂，沒動"
                 } else if (docs.rename(names.old, names.target)) {
+                    // 證明不了（對不上＝中斷之後壞了、現在讀不到、舊紀錄沒記）：原檔放回原位；暫存檔不刪，改成看得到的名字留著
+                    moveAside(docs, names.tmp, editedAsideName(names.target, match))?.let { kept(it, false) }
                     DID_PUT_BACK
                 } else "看不懂，沒動"
             }
             !hasTarget && hasOld -> if (docs.rename(names.old, names.target)) DID_PUT_BACK else "看不懂，沒動"
-            hasTarget && hasOld -> {
-                // 已經換上了，只剩舊的沒刪
-                docs.delete(names.old)
-                if (hasTmp) docs.delete(names.tmp)
-                "刪掉換下來的舊檔"
+            // 目標在、舊檔也在（暫存檔不在）：看起來是「已經換上了，只剩舊的沒刪」——要證明得了目標就是那次的新內容才刪舊檔
+            hasTarget && hasOld -> when (proof.of(names.target)) {
+                Match.YES -> {
+                    docs.delete(names.old)
+                    "刪掉換下來的舊檔"
+                }
+                // 確定不是那一份（中斷之後別人放進來的檔）、舊紀錄沒記、現在讀不到：舊檔可能是原本那張照片唯一的一份，不刪，
+                // 改成看得到的名字留著。讀不到的也不等下次——目標一直讀不到的話，原檔就會一直藏在看不到的檔名上
+                Match.NO, Match.NOT_RECORDED, Match.UNREADABLE -> {
+                    val original = moveAside(docs, names.old, AzuRescueCopy.originalName(names.target))
+                    if (original == null) {
+                        "證明不了換上的是新內容，這次沒動"
+                    } else {
+                        setAside(original, null)
+                        "證明不了換上的是新內容，原檔改名留著"
+                    }
+                }
             }
             hasTarget && hasTmp -> {
                 docs.delete(names.tmp)
                 "刪掉沒用到的暫存檔"
+            }
+            // 只剩暫存檔，而紀錄記著這個位置原本有檔：原檔（兩個名字都）不在了，暫存檔可能是唯一剩下的一份——不刪，改成看得到的名字留著
+            hasTmp && proof.hadTarget -> {
+                val edited = moveAside(docs, names.tmp, editedAsideName(names.target, proof.of(names.tmp)))
+                if (edited == null) {
+                    "原檔不在了，暫存檔這次沒動"
+                } else {
+                    kept(edited, true)
+                    "原檔不在了，那次編輯的結果改名留著"
+                }
             }
             // 原本沒有這個檔（另存成新檔名）時被砍：暫存檔是沒完成的新檔
             hasTmp -> {
