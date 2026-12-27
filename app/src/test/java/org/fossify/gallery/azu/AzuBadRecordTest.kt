@@ -883,4 +883,134 @@ class AzuBadRecordTest {
         }
         assertEquals(emptyList<String>(), wrong)
     }
+
+    // ================================================================ azu27 第十一輪（Codex 抽查 A-5）：暫存檔紀錄有一筆讀不出來
+
+    /**
+     * 照片資料夾裡留一個暫存檔（那次編輯的結果），記著它的那筆小紀錄現在讀不出來
+     * （用「那個位置上是一個資料夾」模擬讀取失敗：readText 會丟例外）。回傳（暫存檔, 紀錄的位置）
+     */
+    private fun tmpWhoseRecordCannotBeRead(): Pair<File, File> {
+        val (left, entry) = photoFolderTmp()
+        assertTrue(entry.delete())
+        assertTrue(entry.mkdirs())
+        entry.setLastModified(System.currentTimeMillis() - 2 * day)
+        try {
+            entry.readText()
+            throw AssertionError("這筆紀錄應該讀不出來")
+        } catch (e: java.io.IOException) {
+        }
+        return left to entry
+    }
+
+    /** 那筆紀錄之後又讀得出來了 */
+    private fun readableAgain(left: File, entry: File) {
+        assertTrue(entry.delete())
+        entry.writeText(left.absolutePath)
+        entry.setLastModified(System.currentTimeMillis() - 2 * day)
+    }
+
+    @Test
+    fun leftoverTmps_aRecordThatCannotBeRead_meansTheListIsNotComplete() {
+        tmpWhoseRecordCannotBeRead()
+        photoFolderTmp(name = ".IMG_A.jpg.2.azusave.tmp", entryName = "t2.txt")
+        assertNull("有一筆讀不出來：它記著哪個暫存檔不知道，不能只回傳讀得到的那幾筆", AzuSafeWrite.leftoverTmps())
+    }
+
+    @Test
+    fun sweep_aTmpRecordThatCannotBeRead_keepsTheUnreadableRecordPending() {
+        tmpWhoseRecordCannotBeRead()
+        val bad = badLeftEarlier()
+        AzuDirectJournal.resetForTest(journalDir)
+        val r = sweep(System.currentTimeMillis())
+        assertEquals("沒盤點完：算還有 1 個沒處理，不收", 1 to false, r.left to r.cleared)
+        assertTrue(AzuDirectJournal.pendingBad() && bad.isFile)
+    }
+
+    @Test
+    fun tmpRecordThatCannotBeReadAtFirst_theEditIsNotDeletedByTheCleanupThatFollows() {
+        // Codex 的情境：有讀不懂的直接寫紀錄；照片資料夾暫存檔的那筆紀錄，收拾的時候讀失敗，接著清理的時候又讀得出來。
+        // 原本：收拾以為都處理完了、把讀不懂的紀錄收掉，清理就把這個暫存檔當一般殘留刪掉
+        val (left, entry) = tmpWhoseRecordCannotBeRead()
+        badLeftEarlier()
+        AzuDirectJournal.resetForTest(journalDir)
+        sweep(System.currentTimeMillis())
+        readableAgain(left, entry)
+        AzuSafeWrite.cleanupLeftovers()
+        assertTrue("那次編輯唯一的一份還在", left.isFile)
+        assertArrayEquals(edited, left.readBytes())
+    }
+
+    @Test
+    fun tmpRecordThatCannotBeReadAtFirst_isSavedOutOnTheNextLaunch() {
+        val (left, entry) = tmpWhoseRecordCannotBeRead()
+        badLeftEarlier()
+        AzuDirectJournal.resetForTest(journalDir)
+        sweep(System.currentTimeMillis())
+        readableAgain(left, entry)
+        AzuSafeWrite.cleanupLeftovers()
+        assertTrue("記著它的那筆也還在", entry.isFile)
+        // 下一次開 App
+        AzuDirectJournal.resetForTest(journalDir)
+        val r = sweep(System.currentTimeMillis())
+        assertEquals(listOf(1, 0, true), listOf(r.exported, r.left, r.cleared))
+        assertArrayEquals("交到使用者手上", edited, exportedFiles().single().readBytes())
+        assertFalse("另存好了才收掉暫存檔和記著它的那筆", left.exists() || entry.exists())
+    }
+
+    @Test
+    fun cleanup_aTmpRecordThatCannotBeRead_isKept_notDropped() {
+        // 清理的時候讀失敗：這筆紀錄記著哪個暫存檔不知道，刪掉的話那個暫存檔就再也沒有人記得（也不會被另存出去）
+        val (left, entry) = tmpWhoseRecordCannotBeRead()
+        AzuDirectJournal.resetForTest(journalDir)
+        AzuSafeWrite.cleanupLeftovers()
+        assertTrue("紀錄留著，下次再讀", entry.exists())
+        assertTrue(left.isFile)
+    }
+
+    @Test
+    fun cleanup_onceTheTmpRecordCanBeReadAgain_worksAsBefore() {
+        // 對照組：沒有讀不懂的直接寫紀錄時，讀得出來之後照常清（上一項不是靠「永遠不清」過的）
+        val (left, entry) = tmpWhoseRecordCannotBeRead()
+        AzuDirectJournal.resetForTest(journalDir)
+        AzuSafeWrite.cleanupLeftovers()
+        readableAgain(left, entry)
+        AzuSafeWrite.cleanupLeftovers()
+        assertFalse(left.exists() || entry.exists())
+    }
+
+    // ---------------------------------------------------------------- 舊版留下的「抄進原檔」紀錄讀不出來
+
+    /** [left] 這個暫存檔等著抄進 [target] 的那筆紀錄的位置 */
+    private fun copyRecordOf(left: File) = File(appFiles, "azu_safe_write_copy/" + Integer.toHexString(left.absolutePath.hashCode()) + ".txt")
+
+    @Test
+    fun cleanup_aCopyRecordThatCannotBeRead_isKept_andTheEditItNamesIsNotDeleted() {
+        // 「抄進原檔抄到一半」的紀錄現在讀不出來（那個位置上是一個資料夾）：不能當成壞掉的紀錄刪掉——
+        // 刪了，抄到一半的照片沒有人補，那次編輯的結果（暫存檔）下一步也被當成一般殘留清掉
+        photo()
+        val (left, _) = photoFolderTmp()
+        val record = copyRecordOf(left).apply {
+            assertTrue(mkdirs())
+            setLastModified(System.currentTimeMillis() - 2 * day)
+        }
+        AzuSafeWrite.cleanupLeftovers()
+        assertTrue("紀錄留著，下次開 App 再讀", record.exists())
+        assertTrue("那次編輯的結果還在", left.isFile)
+        assertArrayEquals(edited, left.readBytes())
+    }
+
+    @Test
+    fun cleanup_aCopyRecordThatReadsButIsNotARecord_isDroppedAsBefore() {
+        // 對照組：讀得出來、但內容不是紀錄的照舊收掉（上一項不是靠「一律不刪」過的）
+        photo()
+        val (left, _) = photoFolderTmp()
+        val record = copyRecordOf(left).apply {
+            parentFile!!.mkdirs()
+            writeText("這不是紀錄")
+            setLastModified(System.currentTimeMillis() - 2 * day)
+        }
+        AzuSafeWrite.cleanupLeftovers()
+        assertFalse(record.exists())
+    }
 }

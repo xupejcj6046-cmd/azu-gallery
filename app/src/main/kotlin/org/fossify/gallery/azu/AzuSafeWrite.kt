@@ -353,8 +353,15 @@ object AzuSafeWrite {
                 if (now - entry.lastModified() > 60_000L) entry.delete()
                 return@forEach
             }
+            // azu27 第十一輪（Codex 抽查 A-5）：讀不出來不等於壞掉的紀錄——留著，下次開 App 再讀（它記著的暫存檔因為這筆還在，
+            // 下面那段也不會刪）。原本讀失敗跟解不開一樣直接刪掉這筆：抄到一半的照片就沒有人補，那次編輯的結果（暫存檔）接著也被清掉
+            val text = try {
+                entry.readText()
+            } catch (_: Exception) {
+                return@forEach
+            }
             val rec = try {
-                CopyRecord.decode(entry.readText())
+                CopyRecord.decode(text)
             } catch (_: Exception) {
                 null
             }
@@ -384,6 +391,9 @@ object AzuSafeWrite {
                 if (isOurTmp(tmp) && !waiting) tmp.delete()
                 if (keepsTmpEntry(tmp, copying)) return@forEach
             } catch (_: Exception) {
+                // azu27 第十一輪（Codex 抽查 A-5）：這筆紀錄讀不出來（或處理到一半出錯）——它記著哪個暫存檔不知道，
+                // 不能當成沒事把紀錄刪掉（原本照刪：照片資料夾裡那個暫存檔就再也沒有人記得，也不會被另存出去）。留著，下次開 App 再讀
+                return@forEach
             }
             entry.delete()
         }
@@ -405,18 +415,22 @@ object AzuSafeWrite {
     /**
      * 暫存檔紀錄還記著、而且還在的照片資料夾暫存檔，連記著它的那筆紀錄：（暫存檔, 紀錄）。等著抄進原檔的不算（有自己的紀錄、自己的救回）。
      * 紀錄資料夾在、卻列不出來回傳 null（不知道有哪些）。
-     * azu27 第十輪（Codex 抽查 A5）：直接寫的紀錄有讀不懂的時候，[AzuBadRecords.sweep] 把這些另存出去才刪
+     * azu27 第十輪（Codex 抽查 A5）：直接寫的紀錄有讀不懂的時候，[AzuBadRecords.sweep] 把這些另存出去才刪。
+     * azu27 第十一輪（Codex 抽查 A-5）：有任何一筆紀錄讀不出來也回傳 null——它記著哪個暫存檔不知道，就是沒盤點完。
+     * 原本讀失敗的那一筆直接略過、照樣回傳其他的：呼叫的人以為都處理完了，把讀不懂的直接寫紀錄收掉、清理恢復平常的樣子，
+     * 等那筆紀錄又讀得出來，它記著的暫存檔（可能是那次編輯唯一的一份）就被當成一般殘留刪掉
      */
     internal fun leftoverTmps(): List<Pair<File, File>>? {
         val dir = journalDir ?: return emptyList()
         val list = dir.listFiles() ?: return if (dir.exists()) null else emptyList()
         val out = ArrayList<Pair<File, File>>()
         list.forEach { entry ->
-            try {
-                val tmp = File(entry.readText().trim())
-                if (isOurTmp(tmp) && tmp.isFile && copyJournalFor(tmp)?.exists() != true) out.add(tmp to entry)
+            val tmp = try {
+                File(entry.readText().trim())
             } catch (_: Exception) {
+                return null
             }
+            if (isOurTmp(tmp) && tmp.isFile && copyJournalFor(tmp)?.exists() != true) out.add(tmp to entry)
         }
         return out
     }
