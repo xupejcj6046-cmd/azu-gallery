@@ -506,6 +506,23 @@ class AzuBadRecordTest {
     }
 
     @Test
+    fun tmpRecord_pointingAtAPhoto_neverDeletesThePhoto() {
+        // azu27 第十二輪：清理改成「先看在不在、看得到的才刪」之後補的對照組。上一項有讀不懂的紀錄擋著（清理本來就暫停）；
+        // 這一項什麼都沒擋：紀錄裡寫的如果是照片本身（不是 App 自己的暫存檔），照樣絕對不能刪
+        val f = photo()
+        val entry = File(tmpRecords(), "t9.txt").apply {
+            parentFile!!.mkdirs()
+            writeText(f.absolutePath)
+            setLastModified(System.currentTimeMillis() - 2 * day)
+        }
+        AzuDirectJournal.resetForTest(journalDir)
+        AzuSafeWrite.cleanupLeftovers()
+        assertTrue("照片還在", f.isFile)
+        assertArrayEquals(original, f.readBytes())
+        assertFalse("指著的不是暫存檔：這筆收掉", entry.exists())
+    }
+
+    @Test
     fun tmpRecord_whoseTmpIsGone_isDroppedAsBefore() {
         val (left, entry) = photoFolderTmp()
         assertTrue(left.delete())
@@ -952,16 +969,22 @@ class AzuBadRecordTest {
         if (!temp.contains("            val mayHoldWrites = name in WRITE_DIRS\n")) wrong.add("照資料夾分")
         if (!temp.contains("                if (now - entry.lastModified() > DAY_MS) removeUnlessInUse(entry, mayHoldWrites)\n")) wrong.add("傳給清理")
         if (!temp.contains("            children.forEach { if (!removeUnlessInUse(it, mayHoldWrites)) all = false }\n")) wrong.add("資料夾裡面那一層")
+        // azu27 第十二輪（Codex 抽查 A-5）：原本釘的是「不是還要用的就 tmp.delete()、照 File.exists 決定紀錄留不留」那四行。
+        // 換成更嚴的：照舊問 uses()，而且「在不在」要用分三種的 tmpSeen（看得到的才刪、刪成了才算不在），結果交給 keepsTmpEntry；
+        // 這幾行裡不准再直接問 File.isFile／exists（行為在最下面「暫存檔一時看不到」那幾項）
         val leftovers = safe.substringAfter("    fun cleanupLeftovers(").substringBefore("    private fun keepsTmpEntry(")
-        if (!leftovers.contains(
-                "                val copying = copyJournalFor(tmp)?.exists() == true\n" +
-                    "                val waiting = copying || AzuDirectJournal.uses(tmp)\n" +
-                    "                if (isOurTmp(tmp) && !waiting) tmp.delete()\n" +
-                    "                if (keepsTmpEntry(tmp, copying)) return@forEach\n",
-            )
-        ) {
-            wrong.add("照片資料夾的暫存檔")
-        }
+        val asks = leftovers.indexOf(
+            "                val copying = copyJournalFor(tmp)?.exists() == true\n" +
+                "                val waiting = copying || AzuDirectJournal.uses(tmp)\n",
+        )
+        val acts = leftovers.indexOf(
+            "                var seen = if (isOurTmp(tmp)) tmpSeen(tmp) else AzuDocSwap.Seen.NO\n" +
+                "                if (seen == AzuDocSwap.Seen.YES && !waiting && tmp.delete()) seen = AzuDocSwap.Seen.NO\n" +
+                "                if (keepsTmpEntry(tmp, copying, seen)) return@forEach\n",
+        )
+        if (asks < 0 || acts < asks) wrong.add("照片資料夾的暫存檔")
+        val tmpLines = leftovers.substringAfter("journalDir?.listFiles()?.forEach")
+        if (tmpLines.contains("tmp.isFile") || tmpLines.contains("tmp.exists()")) wrong.add("照片資料夾的暫存檔：直接問檔案在不在")
         assertEquals("清理的接線", emptyList<String>(), wrong)
     }
 
@@ -1108,5 +1131,442 @@ class AzuBadRecordTest {
         }
         AzuSafeWrite.cleanupLeftovers()
         assertFalse(record.exists())
+    }
+
+    // ================================================================ azu27 第十二輪（Codex 抽查 A-5）：暫存檔一時看不到
+    //
+    // 原本問的是 File.isFile／exists：記憶卡、資料夾當下讀不到的時候也回答「不在」，跟真的不在分不出來。
+    // 盤點（leftoverTmps）略過它 → 收拾（sweep）以為都處理完、把讀不懂的紀錄收掉 → 等它又看得到，清理就把它當一般殘留刪掉；
+    // 清理的時候看不到 → 記著它的那筆紀錄被收掉，之後再也沒有人記得它。
+    // 現在分三種（AzuSafeWrite.tmpSeen）：在／確定不在／無法確認；無法確認的不刪、紀錄留著、盤點算沒做完。
+
+    private val seenYes = AzuDocSwap.Seen.YES
+    private val seenNo = AzuDocSwap.Seen.NO
+    private val seenUnknown = AzuDocSwap.Seen.UNKNOWN
+
+    private fun openedSize(f: File): Long? = try {
+        java.io.RandomAccessFile(f, "r").use { it.length() }
+    } catch (e: Exception) {
+        null
+    }
+
+    /**
+     * 假的記憶卡：真的資料夾（[dir]）。拔掉（[eject]）＝整個資料夾搬到別的名字去：卡上的路徑全部看不到、列不出來，
+     * 上一層列得出來、裡面卻沒有這張卡——真的機器上 /storage 就是這樣。[insert] 再搬回來，檔案一個都沒少。
+     * 「儲存空間掛著嗎」照真的機器回答：卡上的資料夾＝掛著；卡的上一層（等於 /storage 那一層）系統不認得是哪個儲存空間＝沒掛著
+     */
+    private inner class Card {
+        val dir = File(tmp.root, "card").apply { mkdirs() }
+        private val away = File(tmp.root, "拔掉的卡")
+
+        init {
+            AzuSafeWrite.probe = AzuSafeWrite.Probe(mounted = { it.absolutePath != tmp.root.absolutePath })
+        }
+
+        fun eject() = assertTrue(dir.renameTo(away))
+
+        fun insert() = assertTrue(away.renameTo(dir))
+    }
+
+    /** 記憶卡的照片資料夾裡留一個暫存檔（那次編輯的結果），連記著它的那筆小紀錄，都是 2 天前的。回傳（暫存檔, 紀錄） */
+    private fun cardTmp(card: Card, name: String = ".IMG_K.jpg.1.azusave.tmp", bytes: ByteArray = edited, entryName: String = "c1.txt"): Pair<File, File> {
+        val at = System.currentTimeMillis() - 2 * day
+        val folder = File(card.dir, "DCIM").apply { mkdirs() }
+        val left = File(folder, name).apply {
+            writeBytes(bytes)
+            setLastModified(at)
+        }
+        val entry = File(tmpRecords(), entryName).apply {
+            parentFile!!.mkdirs()
+            writeText(left.absolutePath)
+            setLastModified(at)
+        }
+        return left to entry
+    }
+
+    // ---------------------------------------------------------------- tmpSeen：在／確定不在／無法確認
+
+    @Test
+    fun tmpSeen_aFileThatIsThere_isYes() {
+        val (left, _) = photoFolderTmp()
+        assertEquals(seenYes, AzuSafeWrite.tmpSeen(left))
+    }
+
+    @Test
+    fun tmpSeen_notInAFolderThatLists_onMountedStorage_isNo() {
+        val (left, _) = photoFolderTmp()
+        assertTrue(left.delete())
+        assertEquals("資料夾列得出來、裡面沒有它、儲存空間掛著：確定不在", seenNo, AzuSafeWrite.tmpSeen(left))
+    }
+
+    @Test
+    fun tmpSeen_notInAFolderThatLists_butTheStorageIsNotMounted_isUnknown() {
+        val (left, _) = photoFolderTmp()
+        assertTrue(left.delete())
+        AzuSafeWrite.probe = AzuSafeWrite.Probe(mounted = { false })
+        assertEquals("列不到不算數：那一層不是掛著的儲存空間", seenUnknown, AzuSafeWrite.tmpSeen(left))
+    }
+
+    @Test
+    fun tmpSeen_theWholeFolderIsGone_onMountedStorage_isNo() {
+        // 整個相簿資料夾被刪掉了（連裡面的暫存檔）：往上一層列得出來、沒有那個資料夾——確定不在，不會永遠卡著
+        val card = Card()
+        val (left, _) = cardTmp(card)
+        assertTrue(left.delete())
+        assertTrue(left.parentFile!!.delete())
+        assertEquals(seenNo, AzuSafeWrite.tmpSeen(left))
+    }
+
+    @Test
+    fun tmpSeen_theCardIsOut_isUnknown_notGone() {
+        // 記憶卡拔掉：往上找到列得出來的那一層（/storage）裡沒有這張卡，但那一層不是掛著的儲存空間——不能說「確定不在」
+        val card = Card()
+        val (left, _) = cardTmp(card)
+        card.eject()
+        assertFalse("這時候直接問檔案系統，答案是「不在」", left.exists())
+        assertEquals(seenUnknown, AzuSafeWrite.tmpSeen(left))
+        card.insert()
+        assertEquals("插回來就看得到了", seenYes, AzuSafeWrite.tmpSeen(left))
+    }
+
+    @Test
+    fun tmpSeen_asksAboutTheStorage_ofTheFolderItCouldList() {
+        // 問「掛著嗎」的對象是列得出來的那個資料夾（不是暫存檔自己、也不是列不出來的那幾層）
+        val card = Card()
+        val (left, _) = cardTmp(card)
+        val asked = ArrayList<String>()
+        AzuSafeWrite.probe = AzuSafeWrite.Probe(mounted = { asked.add(it.absolutePath); true })
+        assertTrue(left.delete())
+        AzuSafeWrite.tmpSeen(left)
+        assertTrue(left.parentFile!!.delete())
+        AzuSafeWrite.tmpSeen(left)
+        assertEquals(listOf(left.parentFile!!.absolutePath, card.dir.absolutePath), asked)
+    }
+
+    @Test
+    fun tmpSeen_aFolderThatCannotBeListed_butIsStillThere_isUnknown() {
+        // 資料夾自己列不出來（讀取出錯），上一層列得出來、而且看得到這個資料夾的名字：東西可能還在裡面
+        val (left, _) = photoFolderTmp()
+        val folder = left.parentFile!!
+        AzuSafeWrite.probe = AzuSafeWrite.Probe(
+            isFile = { false },
+            list = { if (it.absolutePath == folder.absolutePath) null else it.list() },
+            mounted = { true },
+        )
+        assertEquals(seenUnknown, AzuSafeWrite.tmpSeen(left))
+    }
+
+    @Test
+    fun tmpSeen_nothingListsAllTheWayUp_isUnknown() {
+        val (left, _) = photoFolderTmp()
+        assertTrue(left.delete())
+        AzuSafeWrite.probe = AzuSafeWrite.Probe(list = { null }, mounted = { true })
+        assertEquals(seenUnknown, AzuSafeWrite.tmpSeen(left))
+    }
+
+    @Test
+    fun tmpSeen_theNameIsListed_butItCannotBeSeenAsAFile_isUnknown() {
+        // 名字在資料夾裡，卻看不出是一個檔（讀取出錯、權限）：不能說不在
+        val (left, _) = photoFolderTmp()
+        AzuSafeWrite.probe = AzuSafeWrite.Probe(isFile = { false }, mounted = { true })
+        assertEquals(seenUnknown, AzuSafeWrite.tmpSeen(left))
+    }
+
+    @Test
+    fun tmpSeen_comparesNamesWithoutCase() {
+        // 記憶卡的檔案系統不分大小寫：資料夾裡列出來的名字大小寫跟紀錄記的不一樣，也算「名字在」
+        val (left, _) = photoFolderTmp()
+        AzuSafeWrite.probe = AzuSafeWrite.Probe(
+            isFile = { false },
+            list = { it.list()?.map { n -> n.uppercase() }?.toTypedArray() },
+            mounted = { true },
+        )
+        assertEquals(seenUnknown, AzuSafeWrite.tmpSeen(left))
+    }
+
+    @Test
+    fun tmpSeen_whenLookingFails_isUnknown() {
+        val (left, _) = photoFolderTmp()
+        assertTrue(left.delete())
+        AzuSafeWrite.probe = AzuSafeWrite.Probe(list = { throw java.io.IOException("讀取出錯") }, mounted = { true })
+        assertEquals(seenUnknown, AzuSafeWrite.tmpSeen(left))
+    }
+
+    @Test
+    fun tmpSeen_whenAskingAboutTheStorageFails_isUnknown() {
+        val (left, _) = photoFolderTmp()
+        assertTrue(left.delete())
+        AzuSafeWrite.probe = AzuSafeWrite.Probe(mounted = { throw IllegalStateException("問不到") })
+        assertEquals(seenUnknown, AzuSafeWrite.tmpSeen(left))
+    }
+
+    // ---------------------------------------------------------------- 盤點（leftoverTmps）
+
+    @Test
+    fun leftoverTmps_aTmpThatCannotBeSeenNow_meansTheListIsNotComplete() {
+        val card = Card()
+        cardTmp(card)
+        photoFolderTmp(name = ".IMG_A.jpg.2.azusave.tmp", entryName = "t2.txt")
+        card.eject()
+        assertNull("有一個現在看不出來在不在：不能只回傳看得到的那幾個", AzuSafeWrite.leftoverTmps())
+    }
+
+    @Test
+    fun leftoverTmps_onceTheCardIsBack_listsItAgain() {
+        val card = Card()
+        val (left, _) = cardTmp(card)
+        card.eject()
+        assertNull(AzuSafeWrite.leftoverTmps())
+        card.insert()
+        assertEquals(listOf(left.absolutePath), AzuSafeWrite.leftoverTmps()!!.map { it.first.absolutePath })
+    }
+
+    @Test
+    fun leftoverTmps_aTmpThatIsGoneForSure_doesNotBlockTheList() {
+        // 對照組：確定不在的照舊只是不列（上面不是靠「不在就一律 null」過的）
+        val card = Card()
+        val (left, _) = cardTmp(card)
+        assertTrue(left.delete())
+        assertEquals(emptyList<String>(), AzuSafeWrite.leftoverTmps()!!.map { it.first.name })
+    }
+
+    @Test
+    fun leftoverTmps_aTmpThatCannotBeSeenNow_butWaitsToBeCopied_doesNotBlockTheList() {
+        // 等著抄進原檔的有自己的紀錄、自己的救回，本來就不歸這份清單管：它現在看不到也不算沒盤點完
+        val card = Card()
+        val (left, _) = cardTmp(card)
+        copyRecordOf(left).apply {
+            parentFile!!.mkdirs()
+            writeText(AzuSafeWrite.CopyRecord(left, File(left.parentFile, "IMG_K.jpg"), "previous-run", left.length(), "0".repeat(64), t0).encode())
+        }
+        card.eject()
+        assertEquals(emptyList<String>(), AzuSafeWrite.leftoverTmps()!!.map { it.first.name })
+    }
+
+    // ---------------------------------------------------------------- Codex 的情境：收拾的時候卡讀不到，清理的時候又好了
+
+    /** 有讀不懂的直接寫紀錄；記憶卡上留著那次編輯的結果。收拾（sweep）的那一下卡讀不到。回傳（卡, 暫存檔, 它的紀錄, 讀不懂的紀錄, 收拾的結果） */
+    private class Out(val card: Any, val left: File, val entry: File, val bad: File, val swept: AzuBadRecords.Swept)
+
+    private fun sweptWhileTheCardWasOut(): Out {
+        val card = Card()
+        val (left, entry) = cardTmp(card)
+        val bad = badLeftEarlier()
+        AzuDirectJournal.resetForTest(journalDir)
+        card.eject()
+        val r = sweep(System.currentTimeMillis())
+        card.insert()
+        return Out(card, left, entry, bad, r)
+    }
+
+    @Test
+    fun cardOutDuringTheSweep_theUnreadableRecordIsNotClosed() {
+        val o = sweptWhileTheCardWasOut()
+        assertEquals("沒盤點完：算還有 1 個沒處理，不收", 1 to false, o.swept.left to o.swept.cleared)
+        assertTrue(o.bad.isFile && AzuDirectJournal.pendingBad())
+    }
+
+    @Test
+    fun cardOutDuringTheSweep_backDuringTheCleanup_theEditIsNotDeleted() {
+        // 原本：盤點看不到就略過 → 收拾把讀不懂的紀錄收掉 → 清理的時候卡又好了，這個暫存檔被當成一般殘留刪掉
+        val o = sweptWhileTheCardWasOut()
+        AzuSafeWrite.cleanupLeftovers()
+        assertTrue("那次編輯唯一的一份還在", o.left.isFile)
+        assertArrayEquals(edited, o.left.readBytes())
+    }
+
+    @Test
+    fun cardOutDuringTheSweep_theTmpRecordStays() {
+        val o = sweptWhileTheCardWasOut()
+        AzuSafeWrite.cleanupLeftovers()
+        assertTrue("記著它的那筆也還在", o.entry.isFile)
+    }
+
+    @Test
+    fun cardOutDuringTheSweep_theNextLaunchSavesTheEditOut_andOnlyThenClosesEverything() {
+        val o = sweptWhileTheCardWasOut()
+        AzuSafeWrite.cleanupLeftovers()
+        // 下一次開 App，卡是好的
+        AzuDirectJournal.resetForTest(journalDir)
+        val r = sweep(System.currentTimeMillis())
+        assertEquals(listOf(1, 0, true), listOf(r.exported, r.left, r.cleared))
+        assertArrayEquals("交到使用者手上", edited, exportedFiles().single().readBytes())
+        assertFalse("另存好了才收掉暫存檔、記著它的那筆、讀不懂的紀錄", o.left.exists() || o.entry.exists() || o.bad.exists())
+    }
+
+    @Test
+    fun cardOutDuringTheCleanupToo_nothingIsLost_andTheRecordsStay() {
+        // 收拾、清理的時候卡都讀不到：什麼都不能收
+        val card = Card()
+        val (left, entry) = cardTmp(card)
+        val bad = badLeftEarlier()
+        AzuDirectJournal.resetForTest(journalDir)
+        card.eject()
+        sweep(System.currentTimeMillis())
+        AzuSafeWrite.cleanupLeftovers()
+        card.insert()
+        assertTrue(left.isFile && entry.isFile && bad.isFile)
+    }
+
+    // ---------------------------------------------------------------- 清理（cleanupLeftovers）：沒有讀不懂的紀錄的時候
+
+    @Test
+    fun cleanup_aTmpOnACardThatIsOut_keepsItsRecord() {
+        // 原本：看不到就當成不在、把記著它的那筆收掉——卡插回來之後，這個隱藏的暫存檔就永遠留在照片資料夾裡，沒有人記得
+        val card = Card()
+        val (_, entry) = cardTmp(card)
+        AzuDirectJournal.resetForTest(journalDir)
+        card.eject()
+        AzuSafeWrite.cleanupLeftovers()
+        assertTrue(entry.isFile)
+    }
+
+    @Test
+    fun cleanup_onceTheCardIsBack_theLeftoverIsCleanedAsBefore() {
+        // 對照組：沒有讀不懂的紀錄時，看得到之後照常清掉（上一項不是靠「永遠不清」過的）
+        val card = Card()
+        val (left, entry) = cardTmp(card)
+        AzuDirectJournal.resetForTest(journalDir)
+        card.eject()
+        AzuSafeWrite.cleanupLeftovers()
+        card.insert()
+        AzuSafeWrite.cleanupLeftovers()
+        assertFalse(left.exists() || entry.exists())
+    }
+
+    /** 看的那一下看不到 [left]（名字在、卻看不出是一個檔），檔案其實還在、也刪得掉 */
+    private fun cannotBeSeenRightNow(left: File) {
+        AzuSafeWrite.probe = AzuSafeWrite.Probe(isFile = { it.absolutePath != left.absolutePath && it.isFile }, mounted = { true })
+        assertEquals(seenUnknown, AzuSafeWrite.tmpSeen(left))
+    }
+
+    @Test
+    fun cleanup_aTmpThatCannotBeSeenRightNow_isNotDeleted() {
+        // 看不出來在不在的不碰：就算刪的那一下它又刪得掉
+        val (left, _) = photoFolderTmp()
+        AzuDirectJournal.resetForTest(journalDir)
+        cannotBeSeenRightNow(left)
+        AzuSafeWrite.cleanupLeftovers()
+        assertTrue(left.isFile)
+        assertArrayEquals(edited, left.readBytes())
+    }
+
+    @Test
+    fun cleanup_whileAnUnreadableRecordIsPending_aTmpThatCannotBeSeenRightNow_keepsItsRecord() {
+        // 有讀不懂的紀錄（本來就不會刪暫存檔）：記著它的那筆也不能因為「看不到」就收掉
+        val (left, entry) = photoFolderTmp()
+        badLeftEarlier()
+        AzuDirectJournal.resetForTest(journalDir)
+        cannotBeSeenRightNow(left)
+        AzuSafeWrite.cleanupLeftovers()
+        assertTrue(entry.isFile)
+        assertTrue(left.isFile)
+    }
+
+    @Test
+    fun cleanup_aTmpThatIsSeen_andCanBeDeleted_goesWithItsRecord_withoutLookingAgain() {
+        // 對照組：看得到、不是還要用的照舊刪掉，刪成了就算不在（不用再列一次資料夾），記著它的那筆跟著收掉
+        val (left, entry) = photoFolderTmp()
+        AzuDirectJournal.resetForTest(journalDir)
+        var lists = 0
+        AzuSafeWrite.probe = AzuSafeWrite.Probe(list = { lists++; it.list() }, mounted = { true })
+        AzuSafeWrite.cleanupLeftovers()
+        assertFalse(left.exists() || entry.exists())
+        assertEquals(0, lists)
+    }
+
+    // ---------------------------------------------------------------- 收拾（sweep）：大小要打開來量
+
+    @Test
+    fun sweep_aLeftoverWhoseLengthReadsAsZero_butIsNotEmpty_isSavedOut_notJustDeleted() {
+        // File.length() 在檔案一時讀不到的時候回傳 0。原本照它當成空的、沒有另存就直接刪
+        val (left, entry) = photoFolderTmp()
+        val flaky = object : File(left.path) {
+            override fun length() = 0L
+        }
+        badLeftEarlier()
+        AzuDirectJournal.resetForTest(journalDir)
+        // 另存的那一步照實際的檔讀（假的匯出會先看大小，這裡給它一個照實回答的 File）
+        val r = AzuBadRecords.sweep(
+            listOf(stage(), encodeDir()), rescue(), listOf(flaky to entry),
+            export = { request -> exportTo(AzuRescueCopy.Request(File(request.file.path), request.name, request.time)) },
+            now = System.currentTimeMillis(),
+        )
+        assertArrayEquals("內容交到使用者手上", edited, exportedFiles().single().readBytes())
+        assertEquals(1, r.exported)
+        assertFalse("另存好了才刪", left.exists() || entry.exists())
+    }
+
+    @Test
+    fun sweep_aLeftoverThatCannotBeOpenedNow_isNotTouched() {
+        val (left, entry) = photoFolderTmp()
+        badLeftEarlier()
+        AzuDirectJournal.resetForTest(journalDir)
+        AzuSafeWrite.probe = AzuSafeWrite.Probe(mounted = { true }, size = { if (it.absolutePath == left.absolutePath) null else openedSize(it) })
+        sweep(System.currentTimeMillis())
+        assertTrue("打不開＝現在讀不到：不刪", left.isFile)
+        assertArrayEquals(edited, left.readBytes())
+        assertTrue(entry.isFile)
+        assertTrue("也沒有拿去另存", requests.isEmpty())
+    }
+
+    @Test
+    fun sweep_aLeftoverThatCannotBeOpenedNow_keepsTheUnreadableRecordPending() {
+        val (left, _) = photoFolderTmp()
+        badLeftEarlier()
+        AzuDirectJournal.resetForTest(journalDir)
+        AzuSafeWrite.probe = AzuSafeWrite.Probe(mounted = { true }, size = { if (it.absolutePath == left.absolutePath) null else openedSize(it) })
+        val r = sweep(System.currentTimeMillis())
+        assertEquals(1 to false, r.left to r.cleared)
+        assertTrue(AzuDirectJournal.pendingBad())
+    }
+
+    @Test
+    fun sweep_whenMeasuringFails_theLeftoverIsNotTouched() {
+        val (left, _) = photoFolderTmp()
+        badLeftEarlier()
+        AzuDirectJournal.resetForTest(journalDir)
+        AzuSafeWrite.probe = AzuSafeWrite.Probe(mounted = { true }, size = { throw java.io.IOException("讀取出錯") })
+        val r = sweep(System.currentTimeMillis())
+        assertTrue(left.isFile)
+        assertEquals(1 to false, r.left to r.cleared)
+    }
+
+    @Test
+    fun sizeNow_measuresByOpening_andSaysNullWhenItCannot() {
+        val (left, _) = photoFolderTmp()
+        AzuSafeWrite.probe = AzuSafeWrite.Probe()
+        assertEquals(edited.size.toLong(), AzuSafeWrite.sizeNow(left))
+        assertEquals("真的空的是 0", 0L, AzuSafeWrite.sizeNow(encoded(ByteArray(0))))
+        assertNull("不在＝打不開", AzuSafeWrite.sizeNow(File(tmp.root, "沒有這個檔.tmp")))
+        assertNull("資料夾打不開來量", AzuSafeWrite.sizeNow(tmp.root))
+    }
+
+    // ---------------------------------------------------------------- 接到正式的判斷
+
+    @Test
+    fun theRealProbe_asksAndroidAboutTheStorage_andCountsAnyDoubtAsNotMounted() {
+        // 正式的「掛著嗎」只能在真機上跑（模擬器實測見決策紀錄）；這裡釘它問的是誰、問不出來怎麼算
+        val safe = code("azu/AzuSafeWrite.kt")
+        val body = safe.substringAfter("    private fun volumeMounted(dir: File): Boolean = try {").substringBefore("    /** 把檔案打開來量大小")
+        val wrong = ArrayList<String>()
+        if (!body.contains("android.os.Environment.getExternalStorageState(dir)")) wrong.add("問系統這個位置的儲存空間")
+        if (!body.contains("state == android.os.Environment.MEDIA_MOUNTED || state == android.os.Environment.MEDIA_MOUNTED_READ_ONLY")) wrong.add("掛著（唯讀也算）才算")
+        if (!body.contains("    } catch (_: Throwable) {\n        false\n    }")) wrong.add("問不出來算沒掛著")
+        if (!safe.contains("        val mounted: (File) -> Boolean = { volumeMounted(it) },\n")) wrong.add("預設用正式的判斷")
+        if (!safe.contains("        val size: (File) -> Long? = { openedSize(it) },\n")) wrong.add("預設打開來量")
+        if (Regex("mounted = \\{ true \\}").findAll(safe).count() != 1 || !safe.substringAfter("    internal fun resetDirectForTest() {").substringBefore("\n    }\n").contains("probe = Probe(mounted = { true })")) {
+            wrong.add("只有單元測試的重設可以一律算掛著")
+        }
+        assertEquals(emptyList<String>(), wrong)
+    }
+
+    @Test
+    fun inThisJvm_theRealProbe_cannotAskAndroid_soNothingIsEverGoneForSure() {
+        // 單元測試裡沒有 Android：正式的判斷問不到，照規則算沒掛著——「不在」的暫存檔變成無法確認（安全的那一邊）
+        val (left, _) = photoFolderTmp()
+        assertTrue(left.delete())
+        AzuSafeWrite.probe = AzuSafeWrite.Probe()
+        assertEquals(seenUnknown, AzuSafeWrite.tmpSeen(left))
     }
 }

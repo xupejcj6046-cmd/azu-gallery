@@ -48,8 +48,15 @@ object AzuBadRecords {
                 left++
                 return
             }
+            // azu27 第十二輪（Codex 抽查 A-5）：大小要打開來量（[AzuSafeWrite.sizeNow]）。File.length() 在檔案一時讀不到的時候
+            // 也回傳 0——原本會把它當成空的、沒有另存就直接刪。打不開的這次不碰，算還沒處理完
+            val size = AzuSafeWrite.sizeNow(f)
+            if (size == null) {
+                left++
+                return
+            }
             // 空的：沒有東西可以救，直接收
-            if (f.length() <= 0L) {
+            if (size <= 0L) {
                 if (f.delete()) forget() else left++
                 return
             }

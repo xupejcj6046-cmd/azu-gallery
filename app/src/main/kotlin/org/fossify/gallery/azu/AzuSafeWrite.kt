@@ -380,6 +380,84 @@ object AzuSafeWrite {
     private fun isOurTmp(f: File) = f.name.startsWith(".") && f.name.endsWith(TMP_SUFFIX)
 
     /**
+     * 看檔案系統的幾個動作（azu27 第十二輪，Codex 抽查 A-5；單元測試可以換掉，模擬記憶卡、資料夾一時讀不到）。
+     * [mounted]：這個資料夾所在的儲存空間現在掛著嗎（見 [tmpSeen]）。
+     * [size]：把檔案打開來量的大小；打不開（現在讀不到、不在）是 null
+     */
+    internal class Probe(
+        val isFile: (File) -> Boolean = { it.isFile },
+        val list: (File) -> Array<String>? = { it.list() },
+        val mounted: (File) -> Boolean = { volumeMounted(it) },
+        val size: (File) -> Long? = { openedSize(it) },
+    )
+
+    @Volatile
+    internal var probe = Probe()
+
+    /**
+     * [dir] 所在的儲存空間現在掛著嗎：系統說那個位置的儲存空間是掛著的（唯讀也算）才算。
+     * App 自己的內部儲存（/data 底下）App 在跑就一定在，算掛著。問不出來、系統不認得的位置（例如 /storage 本身）算沒掛著
+     */
+    private fun volumeMounted(dir: File): Boolean = try {
+        val data = android.os.Environment.getDataDirectory().canonicalPath
+        val path = dir.canonicalPath
+        if (path == data || path.startsWith(data + File.separator)) {
+            true
+        } else {
+            val state = android.os.Environment.getExternalStorageState(dir)
+            state == android.os.Environment.MEDIA_MOUNTED || state == android.os.Environment.MEDIA_MOUNTED_READ_ONLY
+        }
+    } catch (_: Throwable) {
+        false
+    }
+
+    /** 把檔案打開來量大小；打不開是 null。File.length() 在檔案讀不到的時候回傳 0，跟「真的是空的」分不出來 */
+    private fun openedSize(f: File): Long? = try {
+        RandomAccessFile(f, "r").use { it.length() }
+    } catch (_: Exception) {
+        null
+    }
+
+    /** [f] 現在的大小（打開來量，[Probe.size]）；現在讀不到是 null——不能當成空的 */
+    internal fun sizeNow(f: File): Long? = try {
+        probe.size(f)
+    } catch (_: Exception) {
+        null
+    }
+
+    /**
+     * 照片資料夾裡的暫存檔現在在不在，分三種（azu27 第十二輪，Codex 抽查 A-5）。
+     * 原本只問 File.isFile／exists：記憶卡、資料夾一時讀不到的時候也回答「不在」，跟真的不在分不出來。
+     * - 在：看得到這個檔。
+     * - 確定不在：往上找到第一個列得出來的資料夾，裡面沒有下一層的名字（不分大小寫），而且那個資料夾所在的儲存空間現在掛著
+     *   （[Probe.mounted]）。記憶卡拔掉的時候 /storage 也列得出來、裡面也沒有那張卡的名字，所以光是「列不到」不算數。
+     * - 無法確認：其他全部——名字在卻不是看得到的檔、一路往上都列不出來、儲存空間沒掛著、中途出錯
+     */
+    internal fun tmpSeen(tmp: File): AzuDocSwap.Seen = try {
+        val p = probe
+        if (p.isFile(tmp)) {
+            AzuDocSwap.Seen.YES
+        } else {
+            var seen = AzuDocSwap.Seen.UNKNOWN
+            var child = tmp.absoluteFile
+            var dir = child.parentFile
+            while (dir != null) {
+                val names = p.list(dir)
+                if (names != null) {
+                    val name = child.name
+                    if (names.none { it.equals(name, ignoreCase = true) } && p.mounted(dir)) seen = AzuDocSwap.Seen.NO
+                    break
+                }
+                child = dir
+                dir = dir.parentFile
+            }
+            seen
+        }
+    } catch (_: Exception) {
+        AzuDocSwap.Seen.UNKNOWN
+    }
+
+    /**
      * 開 App 時呼叫（背景）：上次寫到一半留下的東西。
      * - 抄進原檔抄到一半（有「抄」的紀錄、而且是上次開 App 留下的）：馬上處理，見 [recoverCopy]。
      * - 其他暫存檔：沒寫完的，超過 1 分鐘的刪掉（避免碰到正在寫的）。
@@ -431,8 +509,12 @@ object AzuSafeWrite {
                 // 還在等著抄進原檔的暫存檔不能刪（上面那段會處理）；直接寫的處理中紀錄還指著的也不能刪（[AzuDirectRecover] 要拿它比對、匯出）
                 val copying = copyJournalFor(tmp)?.exists() == true
                 val waiting = copying || AzuDirectJournal.uses(tmp)
-                if (isOurTmp(tmp) && !waiting) tmp.delete()
-                if (keepsTmpEntry(tmp, copying)) return@forEach
+                // azu27 第十二輪（Codex 抽查 A-5）：暫存檔現在在不在分三種（[tmpSeen]）。看得到的才刪；看不出來的（記憶卡、資料夾
+                // 一時讀不到）不碰，這筆紀錄也留著（[keepsTmpEntry]）。原本看不到就當成不在、把紀錄收掉：等它又看得到，
+                // 已經沒有人記得它——不會被另存出去，也不會再被清掉
+                var seen = if (isOurTmp(tmp)) tmpSeen(tmp) else AzuDocSwap.Seen.NO
+                if (seen == AzuDocSwap.Seen.YES && !waiting && tmp.delete()) seen = AzuDocSwap.Seen.NO
+                if (keepsTmpEntry(tmp, copying, seen)) return@forEach
             } catch (_: Exception) {
                 // azu27 第十一輪（Codex 抽查 A-5）：這筆紀錄讀不出來（或處理到一半出錯）——它記著哪個暫存檔不知道，
                 // 不能當成沒事把紀錄刪掉（原本照刪：照片資料夾裡那個暫存檔就再也沒有人記得，也不會被另存出去）。留著，下次開 App 再讀
@@ -446,13 +528,18 @@ object AzuSafeWrite {
     /**
      * 開 App 清殘留時，這筆暫存檔紀錄要不要留著（azu27 第十輪，Codex 抽查 A5）：暫存檔還在（直接寫的紀錄讀不懂、沒讀全所以不敢刪，
      * 或剛才沒刪成），而且沒有別的紀錄記得它（等著抄進原檔的有自己的紀錄；讀得懂的直接寫紀錄指著的，救回時會照紀錄處理）。
-     * 原本一律刪掉這筆：照片資料夾裡那個隱藏的暫存檔就再也沒有人記得——它可能是那次編輯唯一的一份，也沒有人會把它另存出去
+     * 原本一律刪掉這筆：照片資料夾裡那個隱藏的暫存檔就再也沒有人記得——它可能是那次編輯唯一的一份，也沒有人會把它另存出去。
+     * azu27 第十二輪（Codex 抽查 A-5）：[seen] 是暫存檔現在在不在（[tmpSeen]；剛刪成的算不在）。確定不在才收掉這筆；
+     * 看不出來的留著（原本問 File.exists，讀不到也算不在）
      */
-    private fun keepsTmpEntry(tmp: File, copying: Boolean): Boolean {
+    private fun keepsTmpEntry(tmp: File, copying: Boolean, seen: AzuDocSwap.Seen): Boolean {
         if (!isOurTmp(tmp)) return false
-        if (!tmp.exists()) return false
         if (copying) return false
-        return !AzuDirectJournal.named(tmp)
+        return when (seen) {
+            AzuDocSwap.Seen.NO -> false
+            AzuDocSwap.Seen.UNKNOWN -> true
+            AzuDocSwap.Seen.YES -> !AzuDirectJournal.named(tmp)
+        }
     }
 
     /**
@@ -461,7 +548,9 @@ object AzuSafeWrite {
      * azu27 第十輪（Codex 抽查 A5）：直接寫的紀錄有讀不懂的時候，[AzuBadRecords.sweep] 把這些另存出去才刪。
      * azu27 第十一輪（Codex 抽查 A-5）：有任何一筆紀錄讀不出來也回傳 null——它記著哪個暫存檔不知道，就是沒盤點完。
      * 原本讀失敗的那一筆直接略過、照樣回傳其他的：呼叫的人以為都處理完了，把讀不懂的直接寫紀錄收掉、清理恢復平常的樣子，
-     * 等那筆紀錄又讀得出來，它記著的暫存檔（可能是那次編輯唯一的一份）就被當成一般殘留刪掉
+     * 等那筆紀錄又讀得出來，它記著的暫存檔（可能是那次編輯唯一的一份）就被當成一般殘留刪掉。
+     * azu27 第十二輪（Codex 抽查 A-5）：紀錄讀得出來、它記著的暫存檔現在卻看不出來在不在（[tmpSeen]：記憶卡、資料夾一時讀不到），
+     * 也回傳 null。原本問 File.isFile，讀不到就當成不在、略過：一樣是呼叫的人以為都處理完了，等它又看得到就被刪掉
      */
     internal fun leftoverTmps(): List<Pair<File, File>>? {
         val dir = journalDir ?: return emptyList()
@@ -473,7 +562,12 @@ object AzuSafeWrite {
             } catch (_: Exception) {
                 return null
             }
-            if (isOurTmp(tmp) && tmp.isFile && copyJournalFor(tmp)?.exists() != true) out.add(tmp to entry)
+            if (!isOurTmp(tmp) || copyJournalFor(tmp)?.exists() == true) return@forEach
+            when (tmpSeen(tmp)) {
+                AzuDocSwap.Seen.YES -> out.add(tmp to entry)
+                AzuDocSwap.Seen.NO -> Unit
+                AzuDocSwap.Seen.UNKNOWN -> return null
+            }
         }
         return out
     }
@@ -1395,6 +1489,9 @@ object AzuSafeWrite {
         takenProbe = null
         tracked = null
         onWritten = null
+        // 單元測試的資料夾都在電腦的硬碟上：算掛著。正式的判斷要問 Android（[volumeMounted]），單元測試裡問不到，
+        // 不這樣設的話「不在」的暫存檔一律會變成「無法確認」。要模擬記憶卡讀不到的測試自己換掉 [probe]
+        probe = Probe(mounted = { true })
     }
 
     private fun directLocked(
