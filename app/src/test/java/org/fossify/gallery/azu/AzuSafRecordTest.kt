@@ -99,7 +99,9 @@ class AzuSafRecordTest {
         // 原檔、那次編輯的結果兩個改了名字的都要在清單裡（原本只釘原檔那一個），而且只重新掃描、不帶任何時間和拍攝時間
         // （AzuSafRound10Test 的 placeTakenByAnotherFile… 拿真的資料夾整段跑過：三個路徑都在、都沒有強制寫任何值）
         assertTrue(recover.contains("out.add(item(\"\$parentPath/\$original\"))"))
-        assertTrue(recover.contains("if (edited != null) out.add(item(\"\$parentPath/\$edited\"))"))
+        // azu27 第十三輪（Codex 抽查第十二輪 A1）：改名留著的新內容交給 keptEdit——證明得了是完整新內容的照登記的日期收尾，
+        // 證明不了的照舊只重新掃描（行為見 AzuSafRound10Test 的 placeTakenByAnotherFile…、AzuSafRound13Test 的 a1_*）
+        assertTrue(recover.contains("if (edited != null) keptEdit(edited)"))
         assertTrue(recover.contains("fun item(path: String, time: Long = 0L, code: String? = null, fresh: Boolean = false) = AzuDirectRecover.Item("))
         assertTrue(recover.contains("setAside(parentPath, names.target, original, edited)"))
         val temp = code("azu/AzuTempFiles.kt")
