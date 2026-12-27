@@ -1052,4 +1052,48 @@ class AzuSafRound11Test {
         assertEquals(t0 + 2000L, f.lastModified())
         assertTrue(AzuDirectJournal.all().isEmpty())
     }
+
+    // ================================================================ azu27 第十一輪（Codex 抽查 (i)）：留「只差修改時間」的紀錄時，
+    // 連這份內容在媒體庫該有的拍攝時間一起記（系統整卷重掃把媒體庫那一筆改掉之後補回去用，見 AzuMediaRescanTest）
+
+    @Test
+    fun cardSave_whoseTimeCannotBeSet_recordsTheDateTakenOfTheContentItWrote() {
+        // 把甲另存、蓋過記憶卡上的乙；記憶卡上檔案時間改不上去
+        val f = photo()
+        savingAOverB(f)
+        val stuck = object : File(f.path) {
+            override fun setLastModified(time: Long): Boolean = false
+        }
+        assertEquals(AzuSafeWrite.Result.OK, save(DirDocs(card), stuck))
+        val rec = AzuDirectJournal.all().single()
+        assertEquals(AzuDirectJournal.TIME_NEW, rec.phase)
+        assertEquals(t0 + 1000L, rec.wantTime)
+        assertEquals("記的是這次寫進去的內容該有的（甲的），不是被蓋掉那一張的", takenOfA, rec.mediaTaken)
+        assertNull(rec.mediaNote)
+    }
+
+    @Test
+    fun cardSwapFinishedOnRelaunch_whoseTimeCannotBeSet_recordsTheDateTakenOfTheNewContent() {
+        // 換到一半被砍掉，下次開 App 換完；修改時間還是改不上去
+        val f = photo()
+        savingAOverB(f)
+        killedBetweenTheRenames(f)
+        records().forEach { it.setLastModified(System.currentTimeMillis() - 120_000L) }
+        AzuTakenKeep.clearForTest()
+        AzuDirectJournal.resetForTest(journalDir)
+        val docs = DirDocs(card)
+        AzuSafeWrite.recoverSafIn(
+            { if (File(it) == card) docs else null }, mayWrite = true,
+            fileOf = { path ->
+                object : File(path) {
+                    override fun setLastModified(time: Long): Boolean = false
+                }
+            },
+        )
+        assertArrayEquals(new, f.readBytes())
+        val rec = AzuDirectJournal.all().single()
+        assertEquals(AzuDirectJournal.TIME_NEW, rec.phase)
+        assertEquals(t0 + 1000L, rec.wantTime)
+        assertEquals("紀錄裡記的新內容的拍攝時間帶到這一筆", takenOfA, rec.mediaTaken)
+    }
 }

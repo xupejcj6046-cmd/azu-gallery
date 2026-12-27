@@ -75,6 +75,8 @@ object AzuTempFiles {
                 AzuDirectRecover.Tell.TIME -> app.getString(R.string.azu_direct_recovered_time, line.count)
                 AzuDirectRecover.Tell.EXPORT_TIME -> app.getString(R.string.azu_direct_export_time_lost, line.count)
                 AzuDirectRecover.Tell.EXPORT_TAKEN -> app.getString(R.string.azu_direct_export_taken_differs, line.count)
+                AzuDirectRecover.Tell.MEDIA_UNSURE -> app.getString(R.string.azu_direct_media_unsure, line.count, done.mediaUnsure.firstOrNull() ?: "")
+                AzuDirectRecover.Tell.MEDIA_FAILED -> app.getString(R.string.azu_direct_media_failed, line.count, done.mediaFailed.firstOrNull() ?: "")
             }
         }
     }

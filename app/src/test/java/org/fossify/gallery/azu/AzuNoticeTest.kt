@@ -129,6 +129,8 @@ class AzuNoticeTest {
             "azu_direct_recovered_edited", "azu_direct_recovered_damaged", "azu_direct_recovered_lost", "azu_direct_recovered_waiting",
             "azu_direct_recovered_time", "azu_direct_export_time_lost", "azu_direct_export_taken_differs", "azu_direct_recovered_taken",
             "azu_direct_put_back_time_not_kept", "azu_direct_rescued_edited_too", "azu_direct_rescue_full",
+            // azu27 第十一輪（Codex 抽查 (i)）：媒體庫被系統重掃改掉、App 保證不了或補不回去的
+            "azu_direct_media_unsure", "azu_direct_media_failed",
         )))
         for (name in used) assertEquals(name, args(zh, name), args(en, name))
         // 上限是 1 GB、照片沒被動到，要講清楚（Codex 第 25 項）

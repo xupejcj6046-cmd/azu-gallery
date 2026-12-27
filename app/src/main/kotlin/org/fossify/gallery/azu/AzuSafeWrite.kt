@@ -112,12 +112,19 @@ object AzuSafeWrite {
 
     /**
      * 內容換好之後（[replace]、[replaceViaSaf]）：這一張之前留的紀錄作廢；這次該改成 [time] 卻沒改成（[applied] = false），
-     * 留一筆新的（Codex 第 9 項：原本沒有任何紀錄，改不上去就算了）
+     * 留一筆新的（Codex 第 9 項：原本沒有任何紀錄，改不上去就算了）。
+     * azu27 第十一輪（Codex 抽查 (i)）：留的那一筆連「這份內容在媒體庫的拍攝時間該是什麼」一起記（[mediaTaken]，要留紀錄時才問）。
+     * 修改時間改不上去的位置，「原本 + 1 秒」是補在媒體庫裡的；系統整卷重掃把那一筆改掉之後，要有這個值才補得回去
      */
-    private fun notePendingTime(target: File, time: Long, applied: Boolean, beforeTime: Long) {
+    private fun notePendingTime(target: File, time: Long, applied: Boolean, beforeTime: Long, mediaTaken: () -> String?) {
         val id = target.absolutePath
         dropPendingTime(id)
         if (applied || time <= 0L) return
+        val taken = try {
+            mediaTaken()
+        } catch (_: Exception) {
+            null
+        }
         try {
             // azu27 第十一輪（Codex 抽查 B (ii)）：大小和雜湊取自同一次內容讀取。原本大小另外問資料夾：有些 Android 8.0 的記憶卡
             // 剛換上的檔回報的還是舊的大小，記下的大小就跟雜湊講的不是同一份，之後核對（整份讀一次，讀到的大小要跟記的一樣）
@@ -129,6 +136,7 @@ object AzuSafeWrite {
                     // azu27 第八輪（Codex 第 15 項）：連內容雜湊一起記（原本是空的）：之後要補時間的時候才對得出還是不是這一份
                     "", false, content?.size ?: target.length(), content?.sha ?: "", time, processToken, System.currentTimeMillis(),
                     phase = AzuDirectJournal.TIME_NEW, wroteTime = target.lastModified(),
+                    mediaTaken = AzuDirectJournal.mediaCode(taken),
                 )
             )
         } catch (_: Exception) {
@@ -170,12 +178,16 @@ object AzuSafeWrite {
     private val writeGens = HashMap<String, Long>()
     private var writeGenCounter = 0L
 
-    /** 在目標檔的寫入鎖裡、新內容換上之後呼叫：記一次寫入，把修改時間改成 [time] 並讀回確認，記到 [stamp] */
-    private fun stampWritten(target: File, time: Long, stamp: Stamp?, beforeTime: Long = 0L) {
+    /**
+     * 在目標檔的寫入鎖裡、新內容換上之後呼叫：記一次寫入，把修改時間改成 [time] 並讀回確認，記到 [stamp]。
+     * [mediaTaken]（azu27 第十一輪，Codex 抽查 (i)）：這份內容在媒體庫的拍攝時間該是什麼（[AzuDirectJournal.takenCode]；不知道是 null）。
+     * 沒有預設值：呼叫的三個地方都要交；只有修改時間沒改成、要留紀錄時才會被叫到
+     */
+    private fun stampWritten(target: File, time: Long, stamp: Stamp?, beforeTime: Long, mediaTaken: () -> String?) {
         val key = keyOf(target.absolutePath)
         val gen = synchronized(writeGens) { (++writeGenCounter).also { writeGens[key] = it } }
         val applied = setTimeChecked(target, time)
-        notePendingTime(target, time, applied, beforeTime)
+        notePendingTime(target, time, applied, beforeTime, mediaTaken)
         stamp?.let {
             it.time = if (time > 0L) time else 0L
             it.applied = applied
@@ -719,7 +731,12 @@ object AzuSafeWrite {
         val swap = replaceLocked(target, verify, prepare, allowCopyFallback, newFileTime, stamp, expect, existed, write)
         // 打開目標寫的那條（[writeInto]）修改時間、縮圖鍵、通知都在交易裡做好了；改名換上的在這裡做
         if (swap.result == Result.OK && !swap.viaDirect) {
-            stampWritten(target, time, stamp, actual)
+            // azu27 第十一輪（Codex 抽查 (i)）：修改時間沒改成、要留紀錄時，連這份內容在媒體庫該有的拍攝時間一起記——
+            // 這次操作登記的值（另存蓋到別張上時是來源那張的）；沒登記就是這個位置現在的。時間改成了就不會去查；
+            // 查的時候出錯當成沒記到（notePendingTime 會接住）
+            stampWritten(target, time, stamp, actual) {
+                AzuDirectJournal.plannedTakenCode(target.absolutePath) ?: takenProbe?.invoke(target.absolutePath)
+            }
             if (existed) AzuThumbKeys.contentChanged(target.absolutePath)
             written(target.absolutePath, swap.before, null)
         }
@@ -1521,6 +1538,9 @@ object AzuSafeWrite {
                     entry.copy(
                         phase = AzuDirectJournal.TIME_NEW, wroteTime = timeNow(), before = "", stage = "",
                         taken = AzuDirectJournal.NO_TAKEN, editedTaken = null,
+                        // azu27 第十一輪（Codex 抽查 (i)）：留著的是這次寫進去的新內容——它在媒體庫該有的拍攝時間另外留著，
+                        // 系統整卷重掃把媒體庫那一筆改掉之後補回去用
+                        mediaTaken = AzuDirectJournal.mediaCode(entry.takenForEdited), mediaNote = null,
                     )
                 )
                 if (!pending) AzuDirectJournal.remove(op)
@@ -1550,6 +1570,8 @@ object AzuSafeWrite {
                                 entry.copy(
                                     phase = AzuDirectJournal.TIME_BEFORE, wroteTime = timeNow(), before = "", stage = "",
                                     taken = AzuDirectJournal.NO_TAKEN, editedTaken = null,
+                                    // azu27 第十一輪（Codex 抽查 (i)）：留著的是寫入前的版本——照它寫入前的拍攝時間
+                                    mediaTaken = AzuDirectJournal.mediaCode(entry.taken), mediaNote = null,
                                 )
                             )
                         }
@@ -1794,7 +1816,8 @@ object AzuSafeWrite {
                 appeared = { stamp?.direct = DirectResult(Direct.FAILED, Why.CHANGED) },
             ).also {
                 if (it == Result.OK) {
-                    stampWritten(target, time, stamp, actual)
+                    // azu27 第十一輪（Codex 抽查 (i)）：留紀錄時帶著這次寫進去的內容該有的拍攝時間（上面交換紀錄記的同一個值）
+                    stampWritten(target, time, stamp, actual) { meta.editedTaken }
                     AzuThumbKeys.contentChanged(target.absolutePath)
                     written(target.absolutePath, beforeHash, null)
                 }
@@ -1960,7 +1983,7 @@ object AzuSafeWrite {
                             )
                             when {
                                 left == AzuDocSwap.Left.NEW && meta != null -> {
-                                    stampWritten(fileOf(path), meta.newTime, null, meta.beforeTime)
+                                    stampWritten(fileOf(path), meta.newTime, null, meta.beforeTime) { meta.editedTaken }
                                     AzuThumbKeys.contentChanged(path)
                                     out.add(item(path, meta.newTime, meta.editedTaken, fresh = true))
                                 }

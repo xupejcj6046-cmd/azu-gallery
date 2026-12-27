@@ -64,6 +64,16 @@ object AzuDirectJournal {
     /** 沒記寫入前的拍攝時間（舊紀錄、網址目標） */
     const val NO_TAKEN = "-"
 
+    /** [Entry.mediaTaken]：使用者之後自己修正過這張的拍攝日期（[userSetTaken]）——記的值不能再拿來蓋 */
+    const val MEDIA_TAKEN_USER = "user"
+
+    /** [Entry.mediaNote]：說過「拍攝時間確認不了」／說過「補不回去」 */
+    const val MEDIA_TOLD_UNSURE = "u"
+    const val MEDIA_TOLD_FAILED = "f"
+
+    /** 記進 [Entry.mediaTaken] 的寫法：沒記（[NO_TAKEN]）、空的都存成 null */
+    fun mediaCode(code: String?): String? = code?.takeIf { it.isNotEmpty() && it != NO_TAKEN }
+
     /** 寫的期間多久碰一次紀錄檔（見 [beat]） */
     const val BEAT_MS = 500L
 
@@ -104,6 +114,15 @@ object AzuDirectJournal {
          * （另存蓋到別張上時是來源那張的）。null＝沒另外記（舊紀錄、沒登記的寫入）：跟 [taken] 一樣，見 [takenForEdited]
          */
         val editedTaken: String? = null,
+        /**
+         * 「只差修改時間」的紀錄：這份內容在媒體庫的拍攝時間該是什麼（[takenCode]；azu27 第十一輪，Codex 抽查 (i)）。
+         * 檔案的修改時間改不上去的位置，「原本 + 1 秒」是 App 補在媒體庫裡的；Android 8～10 的系統整卷重掃會照檔案把那一筆重算
+         * （修改時間變回檔案實際的、拍攝時間照 EXIF 重算）。留著這個值，開 App 發現被重掃過時才補得回去（AzuDirectRecover 的 restoreMedia）。
+         * null＝沒記（這一版以前的紀錄）；[MEDIA_TAKEN_USER]＝使用者之後自己修正過拍攝日期
+         */
+        val mediaTaken: String? = null,
+        /** 媒體庫那一筆的事告訴過使用者了（[MEDIA_TOLD_UNSURE]／[MEDIA_TOLD_FAILED]；null＝沒說過）：同一筆不會每次開 App 都說 */
+        val mediaNote: String? = null,
     ) {
         /** 另存「這次編輯的結果」時要帶的拍攝時間狀態：有另外記就用它，沒有就跟寫入前的一樣 */
         val takenForEdited: String get() = editedTaken ?: taken
@@ -118,13 +137,14 @@ object AzuDirectJournal {
         /** 「只差修改時間」的紀錄：目標這時候該有的內容雜湊（azu27 第八輪，Codex 第 15 項）。空的 = 沒記，證明不了是哪一份，不補 */
         val wantSha: String get() = if (phase == TIME_NEW) newSha else beforeSha
 
-        // 新欄位一律加在最後面，而且沒有值就不寫：舊紀錄（少幾行）照舊讀得進來，讀進來再寫出去也一模一樣
+        // 新欄位一律加在最後面，而且沒有值就不寫：舊紀錄（少幾行）照舊讀得進來，讀進來再寫出去也一模一樣。
+        // 最後這幾欄只有後面的有值時，前面沒值的寫空行佔位（讀的時候空行＝沒有值）
         fun encode(): String = (
             listOf(
                 op, target, isUri.toString(), name, before, beforeSize.toString(), beforeSha, beforeTime.toString(),
                 stage, keepStage.toString(), newSize.toString(), newSha, newTime.toString(), token, at.toString(),
                 phase, wroteTime.toString(), taken, tries.toString(),
-            ) + listOfNotNull(editedTaken)
+            ) + listOf(editedTaken ?: "", mediaTaken ?: "", mediaNote ?: "").dropLastWhile { it.isEmpty() }
             ).joinToString("\n") { AzuTrashJournal.Entry.escape(it) }
 
         companion object {
@@ -141,6 +161,7 @@ object AzuDirectJournal {
                         l[8], l[9].toBooleanStrict(), l[10].toLong(), l[11], l[12].toLong(), l[13], l[14].toLong(),
                         phase, l.getOrNull(16)?.toLong() ?: 0L, l.getOrNull(17) ?: NO_TAKEN, l.getOrNull(18)?.toInt() ?: 0,
                         l.getOrNull(19)?.takeIf { it.isNotEmpty() },
+                        l.getOrNull(20)?.takeIf { it.isNotEmpty() }, l.getOrNull(21)?.takeIf { it.isNotEmpty() },
                     )
                 }
             } catch (e: Exception) {
@@ -341,6 +362,28 @@ object AzuDirectJournal {
 
     /** 這個目標「只差修改時間」的紀錄（舊的在前） */
     fun timeOnly(target: String): List<Entry> = synchronized(entries) { entries.values.filter { it.timeOnly && it.target == target } }
+
+    /**
+     * 改一筆「只差修改時間」的紀錄（azu27 第十一輪）：[change] 拿到現在存著的那一筆，回傳要存的樣子（null＝不改）。
+     * 「還在不在、改、存」是同一步：這筆剛好被別人收掉的話就不改——不會把收掉的紀錄又寫回來，也不會拿舊的那一份整筆蓋掉別人剛改的。
+     * 回傳有沒有改成
+     */
+    fun amendTimeOnly(op: String, change: (Entry) -> Entry?): Boolean = synchronized(entries) {
+        val now = entries[op]?.takeIf { it.timeOnly } ?: return false
+        val next = change(now)?.takeIf { it.op == op && it.timeOnly } ?: return false
+        put(next)
+    }
+
+    /**
+     * 使用者自己修正了這些照片的拍攝日期（「修正拍攝日期」，照 EXIF 重算；azu27 第十一輪，Codex 抽查 (i)）：
+     * 它們「只差修改時間」的紀錄裡記的「媒體庫該有的拍攝時間」（[Entry.mediaTaken]）作廢——之後系統整卷重掃、App 補媒體庫的時候
+     * 只補修改時間，不拿當初記的拍攝時間去蓋使用者改的
+     */
+    fun userSetTaken(paths: Collection<String>) {
+        val wanted = paths.toHashSet()
+        val ops = synchronized(entries) { entries.values.filter { it.timeOnly && !it.isUri && it.target in wanted }.map { it.op } }
+        ops.forEach { op -> amendTimeOnly(op) { e -> e.copy(mediaTaken = MEDIA_TAKEN_USER).takeIf { it != e } } }
+    }
 
     /**
      * 還在寫：碰一下這筆紀錄的檔。它的修改時間 =「這個行程最後還活著在寫」的時間（[beatOf]）；

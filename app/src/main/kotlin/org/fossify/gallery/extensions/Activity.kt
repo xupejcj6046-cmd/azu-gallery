@@ -1094,6 +1094,9 @@ fun AppCompatActivity.fixDateTakenByUser(
         ensureBackgroundThread {
             // Azu 相簿（12/25）：使用者要照 EXIF 重算，之前動作記下的拍攝時間不准在之後的掃描又放回去
             org.fossify.commons.helpers.AzuTakenKeep.forget(paths)
+            // azu27 第十一輪（Codex 抽查 (i)）：「只差修改時間」的紀錄裡也記著「媒體庫該有的拍攝時間」（系統整卷重掃之後補回去用）——
+            // 使用者現在要照 EXIF 重算，那個記的值之後不能再拿來蓋
+            org.fossify.gallery.azu.AzuDirectJournal.userSetTaken(paths)
             // azu27 審查（Codex 第 2 項）：Android 11 以上不送出改媒體庫拍攝時間的請求（使用者規定；系統本來也會忽略），
             // 只改 App 自己的日期表（相簿顯示、排序用的）
             val writeStore = org.fossify.commons.helpers.AzuTakenKeep.mayWriteTaken()
