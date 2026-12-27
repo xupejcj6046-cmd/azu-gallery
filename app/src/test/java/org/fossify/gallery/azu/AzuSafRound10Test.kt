@@ -1130,12 +1130,15 @@ class AzuSafRound10Test {
     }
 
     @Test
-    fun killedBeforeTheFirstRename_theOriginalStays_theFinishedEditIsKept_andBothAreOnlyRescanned() {
+    fun killedBeforeTheFirstRename_theOriginalStays_theFinishedEditIsKept_andOnlyItIsRescanned() {
         // azu27 第十二輪（Codex 抽查 A-1）：換掉原本的 killedBeforeTheFirstRename_theOriginalStays_andIsOnlyRescanned，換成更嚴的。
         // 原本釘的是「多出來的暫存檔收掉」。目標在、暫存檔也在的樣子，也可能是上一次開 App 把原檔放回原位、暫存檔沒改成名字留下來的
         // （那時它是那次編輯唯一的一份），從檔案分不出來——所以證明不了目標就是那次的新內容，就不刪暫存檔。
         // 新內容寫好、雜湊也記了，還沒改任何檔名就被砍掉：原檔沒動（內容、修改時間；原本釘的那一半還在）；寫好的那一份改成看得到的名字
-        // 留著、告訴使用者一次；一個檔都沒刪；兩個檔在媒體庫都只重新掃描、不寫任何值（原本只看原檔那一筆）
+        // 留著、告訴使用者一次；一個檔都沒刪；媒體庫只重新掃描改名留著的那一份、不寫任何值。
+        // 第十二輪收尾（Claude，Android 8 模擬器記憶卡實測）：原本這裡還要求原檔也重新掃描（第十輪「照舊只重新掃描」那一條順下來的）。
+        // 這一次救回沒碰原檔；Android 8～10 的記憶卡改不了檔案時間，重新掃描會照檔案重算，之前 App 對好的修改時間、沒有 EXIF 的
+        // 拍攝時間就被洗掉（實測拍攝時間從 1798243200000 變成檔案時間 1798362099000）——沒動到的不叫系統重新掃描
         val f = photo()
         savingAOverB(f)
         killedAtRename(f, 1)
@@ -1151,8 +1154,7 @@ class AzuSafRound10Test {
         assertEquals(setOf("乙.jpg", kept.name), card.list()!!.toSet())
         assertTrue("一個都沒刪", docs.deleted.isEmpty())
         assertEquals("要告訴使用者", listOf(listOf<Any>(card.path, "乙.jpg", kept.name, false)), told)
-        assertEquals(setOf(f, kept), items.map { File(it.path) }.toSet())
-        assertEquals(2, items.size)
+        assertEquals("沒碰過的原檔不重新掃描", listOf(kept), items.map { File(it.path) })
         for (item in items) {
             assertEquals(item.path, 0L, item.time)
             assertNull(item.path, item.plan.keep)

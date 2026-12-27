@@ -2081,6 +2081,11 @@ object AzuSafeWrite {
                                     out.add(item(path, meta.newTime, meta.editedTaken, fresh = true))
                                 }
                                 left == AzuDocSwap.Left.ORIGINAL -> out.add(item(path, meta?.beforeTime ?: 0L, meta?.taken))
+                                // azu27 第十二輪收尾（Claude，Android 8 模擬器記憶卡實測）：只把那次編輯的結果改名留著（或這次連名字都沒改成）——
+                                // 目標這一次完全沒碰，不叫系統重新掃描它（跟直接寫那條一樣：真的動到目標的才收尾）。Android 8～10 的記憶卡
+                                // 改不了檔案時間，重新掃描會照檔案重算：之前存檔、救回時 App 對好的修改時間，和沒有 EXIF 的拍攝時間，
+                                // 就被洗成照檔案算的。改名留著的那一份 kept 已經加進來了
+                                did == AzuDocSwap.DID_KEEP_EDITED || did == AzuDocSwap.DID_NOT_MOVE_EDITED -> Unit
                                 // 認不出是哪一份、這次確認不了：有動過檔才重新掃描（照舊）
                                 did.isNotEmpty() -> out.add(item(path))
                             }

@@ -234,12 +234,15 @@ class AzuSafRound12Test {
     }
 
     @Test
-    fun nextLaunch_theKeptCopyAndTheOriginalAreOnlyRescanned() {
+    fun nextLaunch_onlyTheKeptCopyIsRescanned_theOriginalItDidNotTouchIsNot() {
+        // 第十二輪收尾（Claude，Android 8 模擬器記憶卡實測）：原本這一項要求原檔也重新掃描一次（理由是第一次啟動已經對過它的日期）。
+        // 可是這一次救回根本沒碰原檔；Android 8～10 的記憶卡改不了檔案時間，重新掃描會照檔案重算——第一次啟動、之前存檔時
+        // App 對好的修改時間，和沒有 EXIF 的拍攝時間，就這樣被洗掉（實測：拍攝時間從 1798243200000 變成檔案時間 1798362099000）。
+        // 跟直接寫那條一樣（真的動到目標的才收尾，第八輪 Codex 第 16 項）：沒動到的不叫系統重新掃描
         val f = firstLaunchPutTheOriginalBack_butCouldNotRenameTheDamagedTemp()
         val items = launch()
-        assertEquals(2, items.size)
+        assertEquals(listOf(asideDamaged), items.map { File(it.path).name })
         assertOnlyRescanned("改名留著的那一份", itemOf(items, asideDamaged))
-        assertOnlyRescanned("原檔（第一次啟動已經對過它的時間和日期）", itemOf(items, "乙.jpg"))
         assertEquals("原檔的修改時間沒動", t0, f.lastModified())
     }
 
@@ -252,6 +255,16 @@ class AzuSafRound12Test {
         assertArrayEquals(old, f.readBytes())
         assertTrue("一個都沒刪", docs.deleted.isEmpty())
         assertTrue("沒改成就不能說改好了", toldEdited.isEmpty())
+        assertEquals("暫存檔還在：紀錄留著", 1, records().size)
+    }
+
+    @Test
+    fun nextLaunch_thatStillCannotRename_asksForNoRescanAtAll() {
+        // 第十二輪收尾：這一次什麼都沒改成（暫存檔沒改成名字、原檔沒碰）——不叫系統重新掃描原檔。
+        // 原本每開一次 App 就照舊重掃一次：Android 8～10 的記憶卡上，每次都把媒體庫的日期洗回照檔案算的
+        firstLaunchPutTheOriginalBack_butCouldNotRenameTheDamagedTemp()
+        val items = launchWhileTheTempCannotBeRenamed()
+        assertTrue(items.map { it.path }.toString(), items.isEmpty())
         assertEquals("暫存檔還在：紀錄留著", 1, records().size)
     }
 
@@ -323,6 +336,19 @@ class AzuSafRound12Test {
         assertTrue(docs.deleted.isEmpty())
         assertEquals(listOf(listOf<Any>(card.path, "乙.jpg", asideEdited, false)), toldEdited)
         assertTrue(records().isEmpty())
+    }
+
+    @Test
+    fun killedBeforeTheSwapBegan_onlyTheKeptEditIsRescanned_notTheUntouchedOriginal() {
+        // 第十二輪收尾（Claude，Android 8 模擬器記憶卡實測）：原檔這一次完全沒碰，不叫系統重新掃描它——記憶卡改不了檔案時間，
+        // 重掃會把之前 App 對好的修改時間、沒有 EXIF 的拍攝時間洗成照檔案算的。只有改名留著的那一份要讓相簿看得到
+        val f = photo()
+        killedAtRename(f, 1)
+        val items = launch()
+        assertEquals(listOf(asideEdited), items.map { File(it.path).name })
+        assertOnlyRescanned("改名留著的那次編輯", itemOf(items, asideEdited))
+        assertArrayEquals(old, f.readBytes())
+        assertEquals(t0, f.lastModified())
     }
 
     // ================================================================ 目標已經是那次的新內容：暫存檔才是多的
