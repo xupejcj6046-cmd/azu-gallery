@@ -1877,7 +1877,10 @@ object AzuSafeWrite {
                             }
                         }
                         if (did == AzuDocSwap.UNSURE) {
+                            // azu27 第十一輪（Codex 抽查 A-2）：看不出來就整筆留到下次，不能再走到最下面收紀錄那一行——它只看暫存檔和舊檔，
+                            // 新內容已經換上、只是目標那一問沒有回答的時候兩個都不在，紀錄一收，修改時間和拍攝時間就再也沒有人補
                             logSaf("記憶卡存檔修復：$did，下次再試 ${names.target}", warn = true)
+                            return@forEach
                         } else {
                             if (did.isNotEmpty()) logSaf("記憶卡存檔修復：$did ${names.target}")
                             val left = AzuDocSwap.leftAfter(
