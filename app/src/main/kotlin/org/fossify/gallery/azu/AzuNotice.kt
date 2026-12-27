@@ -68,11 +68,15 @@ object AzuNotice {
         }
     }
 
-    /** 一定要讓使用者看到的通知（任何執行緒都可以叫；會寫檔，不要在主執行緒叫） */
-    fun postImportant(text: String) {
-        if (text.isBlank()) return
-        store.add(text)
+    /**
+     * 一定要讓使用者看到的通知（任何執行緒都可以叫；會寫檔，不要在主執行緒叫）。
+     * 回傳有沒有確實存進檔案（azu27 第十三輪：存下來了，之後行程被砍掉也會在下次開 App 顯示；沒存下來的只在這次開著的期間顯示得出來）
+     */
+    fun postImportant(text: String): Boolean {
+        if (text.isBlank()) return false
+        val saved = store.add(text)
         main.post { resumed?.get()?.let { showImportant(it) } }
+        return saved
     }
 
     /**
@@ -172,13 +176,18 @@ object AzuNotice {
 
         fun all(): List<String> = synchronized(items) { ArrayList(items) }
 
-        /** 加一則（一模一樣的已經在等就不重複加）；最多留 [KEEP] 則，超過丟掉最舊的 */
-        fun add(text: String) {
+        /**
+         * 加一則（一模一樣的已經在等就不重複加）；最多留 [KEEP] 則，超過丟掉最舊的。
+         * 回傳這一則有沒有確實存進檔案（azu27 第十三輪）：一模一樣的已經在等的也再存一次（上次可能沒存成）；只記在記憶體的是 false
+         */
+        fun add(text: String): Boolean {
             synchronized(items) {
-                if (text.isBlank() || text in items) return
-                items.add(text)
-                while (items.size > KEEP) items.removeAt(0)
-                save()
+                if (text.isBlank()) return false
+                if (text !in items) {
+                    items.add(text)
+                    while (items.size > KEEP) items.removeAt(0)
+                }
+                return save()
             }
         }
 
@@ -190,13 +199,14 @@ object AzuNotice {
             }
         }
 
-        private fun save() {
-            val f = file ?: return
+        /** 寫進檔案；回傳寫成了沒有（沒有檔案、寫不進去是 false） */
+        private fun save(): Boolean {
+            val f = file ?: return false
             val part = File(f.parentFile, f.name + ".part")
             try {
                 if (items.isEmpty()) {
                     f.delete()
-                    return
+                    return true
                 }
                 f.parentFile?.mkdirs()
                 FileOutputStream(part).use {
@@ -205,9 +215,11 @@ object AzuNotice {
                     it.fd.sync()
                 }
                 Files.move(part.toPath(), f.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+                return true
             } catch (ignored: Exception) {
                 // 寫不進去：這次開著的期間還是顯示得出來（在記憶體裡）；寫到一半的那份不留
                 part.delete()
+                return false
             }
         }
 

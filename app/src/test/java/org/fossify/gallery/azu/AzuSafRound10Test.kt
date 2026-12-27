@@ -1130,7 +1130,7 @@ class AzuSafRound10Test {
     }
 
     @Test
-    fun killedBeforeTheFirstRename_theOriginalStays_theFinishedEditIsKept_andOnlyItIsRescanned() {
+    fun killedBeforeTheFirstRename_theOriginalStays_theFinishedEditIsKept_andOnlyItIsSettled_withItsDates() {
         // azu27 第十二輪（Codex 抽查 A-1）：換掉原本的 killedBeforeTheFirstRename_theOriginalStays_andIsOnlyRescanned，換成更嚴的。
         // 原本釘的是「多出來的暫存檔收掉」。目標在、暫存檔也在的樣子，也可能是上一次開 App 把原檔放回原位、暫存檔沒改成名字留下來的
         // （那時它是那次編輯唯一的一份），從檔案分不出來——所以證明不了目標就是那次的新內容，就不刪暫存檔。
@@ -1155,12 +1155,15 @@ class AzuSafRound10Test {
         assertTrue("一個都沒刪", docs.deleted.isEmpty())
         assertEquals("要告訴使用者", listOf(listOf<Any>(card.path, "乙.jpg", kept.name, false)), told)
         assertEquals("沒碰過的原檔不重新掃描", listOf(kept), items.map { File(it.path) })
+        // azu27 第十三輪（Codex 抽查第十二輪 A1）：原本這裡要求改名留著的那一份「時間 0、不登記、不算確認過」——預期是錯的：
+        // 它的內容對得上紀錄記的雜湊（所以檔名不標「-可能不完整」），就是那次確認過的完整新內容，照那次登記的收尾
+        assertEquals("檔案的修改時間＝原本的＋1 秒", t0 + 1000L, kept.lastModified())
         for (item in items) {
-            assertEquals(item.path, 0L, item.time)
-            assertNull(item.path, item.plan.keep)
-            assertNull(item.path, item.plan.check)
+            assertEquals(item.path, t0 + 1000L, item.time)
+            assertEquals(item.path, valueA, item.plan.keep)
+            assertEquals(item.path, valueA, item.plan.check)
             assertTrue(item.path, item.plan.scan)
-            assertFalse(item.path, item.confirmed)
+            assertTrue(item.path, item.confirmed)
         }
         assertTrue(records().isEmpty())
         assertTrue(AzuDirectJournal.all().isEmpty())
@@ -1173,10 +1176,10 @@ class AzuSafRound10Test {
         assertEquals("只有暫存檔", 1, card.list()!!.size)
         val items = relaunch()
         assertTrue(card.list()!!.isEmpty())
-        val item = items.single()
-        assertEquals(f, File(item.path))
-        assertEquals(0L, item.time)
-        assertNull(item.plan.keep)
+        // azu27 第十三輪（Codex 抽查第十二輪 A3）：原本要求對新檔的路徑重新掃描一次（不帶值）。這次救回只刪了自己沒存完的暫存檔，
+        // 新檔從來沒有放到那個名字上、媒體庫也不會有那一筆——沒碰目標就不叫系統掃它，連空的掃描都不要
+        assertFalse(f.exists())
+        assertTrue(items.map { it.path }.toString(), items.isEmpty())
         assertTrue("目標確定不在：不用下次再看", records().isEmpty())
     }
 
@@ -1199,9 +1202,12 @@ class AzuSafRound10Test {
     }
 
     @Test
-    fun placeTakenByAnotherFile_whileTheSwapWasHalfDone_bothAreSetAside_andOnlyRescanned() {
+    fun placeTakenByAnotherFile_whileTheSwapWasHalfDone_bothAreSetAside_andTheOtherFileIsNotTouched() {
         // 兩次改名中間被砍掉，之後原本的位置有了別的檔（三個都在）：照第八輪的規則原檔、新內容都改成看得到的名字。
-        // 這裡確認新加的收尾不會去碰別人的檔：不補時間、不登記拍攝時間
+        // 這裡確認新加的收尾不會去碰別人的檔：不補時間、不登記拍攝時間。
+        // azu27 第十三輪（Codex 抽查第十二輪 A1、A3）換成更嚴的：別人的檔這次完全沒碰，連重新掃描都不要（原本要求只重新掃描）；
+        // 改名留著的新內容對得上紀錄（完整的那一份），照那次登記的日期收尾（原本要求時間 0、不登記——預期是錯的）；
+        // 改名留著的原檔照舊只重新掃描（改名不動它的修改時間）
         val f = photo()
         savingAOverB(f)
         killedBetweenTheRenames(f)
@@ -1215,13 +1221,20 @@ class AzuSafRound10Test {
         assertEquals(t9, f.lastModified())
         assertEquals(setOf("乙.jpg", "乙-原圖.jpg", "乙-編輯後.jpg"), card.list()!!.toSet())
         assertEquals(listOf(listOf(card.path, "乙.jpg", "乙-原圖.jpg", "乙-編輯後.jpg")), told)
-        assertEquals(setOf("乙-原圖.jpg", "乙-編輯後.jpg", "乙.jpg"), items.map { File(it.path).name }.toSet())
-        for (item in items) {
-            assertEquals(item.path, 0L, item.time)
-            assertNull(item.path, item.plan.keep)
-            assertNull(item.path, item.plan.check)
-            assertTrue(item.plan.scan)
-        }
+        assertEquals(setOf("乙-原圖.jpg", "乙-編輯後.jpg"), items.map { File(it.path).name }.toSet())
+        assertEquals(2, items.size)
+        val original = items.single { File(it.path).name == "乙-原圖.jpg" }
+        assertEquals(0L, original.time)
+        assertNull(original.plan.keep)
+        assertNull(original.plan.check)
+        assertTrue(original.plan.scan)
+        assertEquals("原檔改名不動修改時間", t0, File(card, "乙-原圖.jpg").lastModified())
+        val edited = items.single { File(it.path).name == "乙-編輯後.jpg" }
+        assertEquals(t0 + 1000L, edited.time)
+        assertEquals(valueA, edited.plan.keep)
+        assertEquals(valueA, edited.plan.check)
+        assertTrue(edited.plan.scan)
+        assertEquals(t0 + 1000L, File(card, "乙-編輯後.jpg").lastModified())
         assertTrue(AzuDirectJournal.all().isEmpty())
     }
 
@@ -1319,11 +1332,18 @@ class AzuSafRound10Test {
             recoverIn, "救回：一筆紀錄在這張照片的操作鎖、寫入鎖裡做",
             "fun locked(path: String, block: () -> Unit) = AzuPhotoOp.run(path) {\n            synchronized(lockFor(path)) {",
         )
-        pin(
-            recoverIn, "救回：一筆紀錄整段在鎖裡，先認內容",
-            "locked(path) one@{\n                        val proof = AzuDocSwap.Proof(meta) { name -> hashOfDoc(docs, name) }\n" +
-                "                        val did = AzuDocSwap.recover(\n                            docs, names, proof,",
-        )
+        // azu27 第十三輪（Codex 抽查第十二輪 A1、A3）：認內容和交換救回中間多了兩段（改名留著的那一份怎麼收尾 keptEdit、
+        // 這次有沒有動到目標 touched），拆成兩根釘子，再要求順序：鎖 → 認內容 → keptEdit → touched → 交換救回，都在同一把鎖裡
+        pin(recoverIn, "救回：一筆紀錄整段在鎖裡，先認內容", "locked(path) one@{\n                        val proof = AzuDocSwap.Proof(meta) { name -> hashOfDoc(docs, name) }\n")
+        pin(recoverIn, "救回：記下有沒有動到目標，接著交換救回", "var touched = false\n                        val did = AzuDocSwap.recover(\n                            docs, names, proof,")
+        run {
+            val lock = recoverIn.indexOf("locked(path) one@{")
+            val proof = recoverIn.indexOf("val proof = AzuDocSwap.Proof(meta)")
+            val kept = recoverIn.indexOf("fun keptEdit(name: String) {")
+            val touched = recoverIn.indexOf("var touched = false")
+            val call = recoverIn.indexOf("val did = AzuDocSwap.recover(")
+            if (!(lock in 0 until proof && proof < kept && kept < touched && touched < call)) wrong.add("救回：鎖、認內容、keptEdit、touched、交換救回的順序不對")
+        }
         val temp = code("azu/AzuTempFiles.kt")
         // azu27 第十一輪（A-4）：原本釘的是「全部做完之後把清單交給收尾」，換成更嚴的——每一筆在鎖裡就交給同一段收尾，而且不能再有鎖外面那一次
         pin(temp, "開 App：每一筆在鎖裡交給收尾那一段", "settle = { items -> AzuDirectRecover.settleItems(app, items) },")

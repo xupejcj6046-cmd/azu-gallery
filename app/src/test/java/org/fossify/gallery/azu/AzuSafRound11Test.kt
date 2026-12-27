@@ -494,10 +494,11 @@ class AzuSafRound11Test {
     }
 
     @Test
-    fun placeTaken_andTheTempLost_nothingIsForcedOnEitherFile() {
+    fun placeTaken_andTheTempLost_nothingIsForcedOnEitherFile_andTheOtherFileIsNotEvenRescanned() {
+        // azu27 第十三輪（Codex 抽查第十二輪 A3）：原本要求別人放的檔「只重新掃描」。這次救回只把原檔改名留著，沒有把任何檔放到
+        // 「乙.jpg」這個名字上——別人的檔完全沒碰，連重新掃描都不叫（記憶卡改不了檔案時間，重掃會照檔案重算它的日期）
         val (_, items) = relaunchedAfterThePlaceWasTakenAndTheTempWasLost()
-        assertEquals(2, items.size)
-        assertOnlyRescanned("別人放的檔", itemOf(items, "乙.jpg"))
+        assertEquals(listOf(asideOriginal), items.map { File(it.path).name })
         assertOnlyRescanned("改名留著的原檔", itemOf(items, asideOriginal))
     }
 
@@ -655,9 +656,28 @@ class AzuSafRound11Test {
     }
 
     @Test
-    fun onlyTheTempLeft_whereAPhotoUsedToBe_theKeptCopyIsRescanned() {
+    fun onlyTheTempLeft_whereAPhotoUsedToBe_theKeptCopyIsSettledWithItsDates() {
+        // azu27 第十三輪（Codex 抽查第十二輪 A1）：原本要求改名留著的那一份「只重新掃描、時間 0、不登記」——預期是錯的：
+        // 它的內容對得上紀錄（檔名沒有「-可能不完整」），就是那次確認過的完整新內容，照那次登記的收尾：
+        // 修改時間＝原本＋1 秒（檔案和媒體庫都是），拍攝時間照那次編輯登記的（甲的）登記並核對
         val items = relaunchedWithOnlyTheTempLeft()
-        assertOnlyRescanned("改名留著的那一份", itemOf(items, asideEdited))
+        assertEquals(listOf(asideEdited), items.map { File(it.path).name })
+        val item = itemOf(items, asideEdited)
+        assertEquals(t0 + 1000L, item.time)
+        assertEquals(valueA, item.plan.keep)
+        assertEquals(valueA, item.plan.check)
+        assertTrue(item.plan.scan)
+        assertTrue(item.confirmed)
+        assertEquals("檔案的修改時間也是原本的＋1 秒", t0 + 1000L, File(card, asideEdited).lastModified())
+    }
+
+    @Test
+    fun onlyTheTempLeft_thatDoesNotMatchTheRecord_isOnlyRescanned_withoutAnyDate() {
+        // 同一個現場、內容對不上（證明不了是那次的完整新內容）：照舊保守——只重新掃描，不帶時間、不登記
+        val items = relaunchedWithOnlyTheTempLeft { it.writeBytes(damaged) }
+        assertEquals(listOf(asideDamaged), items.map { File(it.path).name })
+        assertOnlyRescanned("可能不完整的那一份", itemOf(items, asideDamaged))
+        assertFalse(itemOf(items, asideDamaged).confirmed)
     }
 
     @Test
@@ -702,7 +722,9 @@ class AzuSafRound11Test {
         val recoverIn = safe.substringAfter("    internal fun recoverSafIn(").substringBefore("    /** 資料夾裡這個檔現在的大小和雜湊")
         pin(recoverIn, "救回：認內容是真的去讀資料夾裡那個名字", "val proof = AzuDocSwap.Proof(meta) { name -> hashOfDoc(docs, name) }")
         pin(recoverIn, "救回：把認內容的交給 recover", "val did = AzuDocSwap.recover(\n                            docs, names, proof,")
-        pin(recoverIn, "救回：改名留著的編輯結果要重新掃描", "kept = { edited, originalGone ->\n                                // 沒換上、改了名字留著的那次編輯結果：也要讓相簿看得到，並告訴使用者\n                                out.add(item(\"\$parentPath/\$edited\"))")
+        // azu27 第十三輪（Codex 抽查第十二輪 A1）：改名留著的那一份交給 keptEdit（證明得了是完整新內容的照登記的日期收尾，
+        // 其他的照舊只重新掃描；兩種都會加進要掃描的清單，行為見 AzuSafRound13Test）
+        pin(recoverIn, "救回：改名留著的編輯結果要重新掃描", "kept = { edited, originalGone ->\n                                // 沒換上、改了名字留著的那次編輯結果：也要讓相簿看得到，並告訴使用者\n                                keptEdit(edited)")
         pin(recoverIn, "救回：改名留著的編輯結果要告訴使用者", "editedAside(parentPath, names.target, edited, originalGone)")
         val recover = safe.substringAfter("    internal fun recoverSaf(").substringBefore("    internal fun recoverSafIn(")
         pin(recover, "開 App 那一層把通知接下去", "editedAside = editedAside, setAside = setAside,")

@@ -524,7 +524,9 @@ object AzuSafeWrite {
      */
     private fun keepsTmpEntry(tmp: File, copying: Boolean, seen: AzuDocSwap.Seen): Boolean {
         if (!isOurTmp(tmp)) return false
-        if (copying) return false
+        // azu27 第十三輪（Codex 抽查第十二輪 A5）：還等著抄進原檔的（有「抄」紀錄）：暫存檔確定不在才收這筆，其他都留著——
+        // 補抄那一段看不出來的時候兩筆紀錄都留（原本有「抄」紀錄就收這筆，只剩一筆護著）
+        if (copying) return seen != AzuDocSwap.Seen.NO
         return when (seen) {
             AzuDocSwap.Seen.NO -> false
             AzuDocSwap.Seen.UNKNOWN -> true
@@ -572,7 +574,8 @@ object AzuSafeWrite {
      * 上次抄進原檔抄到一半的那筆（azu27 第七輪起新的寫入不再留這種紀錄，這裡處理的是舊版閃退留下的）：
      * 只在**證明得了**原檔還停在「我們抄到一半」的樣子時才補抄，其他情況原檔一律不動。
      * - 紀錄指到別的資料夾、檔名對不上：不照做。
-     * - 暫存檔不見、或大小／SHA-256 跟當初確認的不一樣：不拿它蓋原檔。
+     * - 暫存檔確定不見：收掉這筆。看不出來在不在、大小量不到（azu27 第十三輪）：什麼都不動，下次再看。
+     * - 大小／SHA-256 跟當初確認的不一樣：不拿它蓋原檔；照現況另存成「-編輯後-可能不完整」，存好才刪（azu27 第十三輪；原本直接刪掉）。
      * - 原檔不見了（被刪掉、改名）：不在舊位置變出一張；那次編輯的結果照最後一條另存（原本直接刪掉）。
      * - 原檔已經跟暫存檔一樣：抄完了只差收尾（改回修改時間）。
      * - 原檔是暫存檔的開頭一段（空的也算），而且修改時間落在那次抄寫的期間（紀錄寫好前 [COPY_SLACK_MS] 到後 [COPY_WINDOW_MS]）：補抄。
@@ -587,14 +590,40 @@ object AzuSafeWrite {
         val target = rec.target
         val valid = isOurTmp(tmp) && tmp.parentFile == target.parentFile &&
             (tmp.name.startsWith("." + AzuNames.tmpStem(target.name) + ".") || tmp.name.startsWith("." + target.name.take(80) + ".")) // 後者：舊版留下的紀錄
-        if (!valid || !tmp.isFile) {
+        if (!valid) {
             entry.delete()
             return null
         }
-        if (tmp.length() != rec.length || sha256(tmp) != rec.sha256) {
-            // 暫存檔本身就不完整：沒有東西可以救
+        // azu27 第十三輪（Codex 抽查第十二輪 A5）：暫存檔在不在分三種（[tmpSeen]，跟清理那一段一樣）。確定不在才收這筆；
+        // 看不出來（記憶卡、資料夾一時讀不到）什麼都不動，這筆和記著暫存檔的那筆都留著（見 [keepsTmpEntry]），下次開 App 再看。
+        // 原本問 tmp.isFile，讀不到也算不在、先把這筆刪掉：同一次開 App 輪到清理那一段時卡又讀得到，已經沒有紀錄護著，
+        // 暫存檔被當成一般殘留刪掉——原檔可能已經抄到一半、壞了，暫存檔是那次編輯唯一完整的一份
+        when (tmpSeen(tmp)) {
+            AzuDocSwap.Seen.NO -> {
+                entry.delete()
+                return null
+            }
+            AzuDocSwap.Seen.UNKNOWN -> return null
+            AzuDocSwap.Seen.YES -> Unit
+        }
+        // 大小打開來量（[sizeNow]）：量不到的不能當成 0（File.length() 讀不到時回 0，原本就這樣被當成內容不符、連檔案一起刪）
+        val size = sizeNow(tmp) ?: return null
+        if (size != rec.length || sha256(tmp) != rec.sha256) {
+            // 暫存檔跟當初確認的對不上：不拿它蓋原檔。azu27 第十三輪（A5）：也不刪——原檔可能已經抄壞了，這一份是剩下最接近的。
+            // 照現況另存到看得到的資料夾，檔名標「-編輯後-可能不完整」（另存會讀回核對），存好了才刪暫存檔和紀錄、告訴使用者；
+            // 存不出去就都留著，下次再試（原本直接刪掉）
+            val export = exporter ?: return null
+            val saved = try {
+                export(AzuRescueCopy.Request(tmp, AzuRescueCopy.damagedName(AzuRescueCopy.editedName(target.name))))
+            } catch (_: Exception) {
+                null
+            } ?: return null
             tmp.delete()
             entry.delete()
+            try {
+                setAside?.invoke(saved.name)
+            } catch (_: Exception) {
+            }
             return null
         }
         if (!target.isFile || !sameContent(tmp, target)) {
@@ -2043,20 +2072,39 @@ object AzuSafeWrite {
                     // azu27 第十一輪（Codex 抽查 A-4）：連這張照片的操作鎖一起拿，動到的路徑在鎖裡就收尾（locked，見上面）
                     locked(path) one@{
                         val proof = AzuDocSwap.Proof(meta) { name -> hashOfDoc(docs, name) }
+
+                        // 改名留著的那次編輯結果要讓相簿看得到。azu27 第十三輪（Codex 抽查第十二輪 A1）：在它現在的名字上再認一次內容，
+                        // 證明得了就是那次確認過的完整新內容，照那次登記的收尾——修改時間＝原本＋1 秒（[AzuDocSwap.Meta.newTime]）、
+                        // 拍攝時間照那次編輯登記的（[AzuDocSwap.Meta.editedTaken]），跟換上新內容那條一樣。原本一律只重新掃描：
+                        // 暫存檔是寫入當下的修改時間，Android 8～10 的記憶卡上重掃，沒有 EXIF 的照片拍攝時間就變成存檔那一刻。
+                        // 證明不了（對不上、現在讀不到、舊紀錄沒記）照舊只重新掃描、不帶任何值
+                        fun keptEdit(name: String) {
+                            val at = "$parentPath/$name"
+                            if (meta != null && proof.of(name) == AzuDocSwap.Match.YES) {
+                                stampWritten(fileOf(at), meta.newTime, null, meta.beforeTime)
+                                out.add(item(at, meta.newTime, meta.editedTaken, fresh = true))
+                            } else {
+                                out.add(item(at))
+                            }
+                        }
+
+                        // azu27 第十三輪（Codex 抽查第十二輪 A3）：這次有沒有真的把檔改名放到目標的名字上（[AzuDocSwap.recover] 的 touched）
+                        var touched = false
                         val did = AzuDocSwap.recover(
                             docs, names, proof,
                             kept = { edited, originalGone ->
                                 // 沒換上、改了名字留著的那次編輯結果：也要讓相簿看得到，並告訴使用者
-                                out.add(item("$parentPath/$edited"))
+                                keptEdit(edited)
                                 try {
                                     editedAside(parentPath, names.target, edited, originalGone)
                                 } catch (_: Exception) {
                                 }
                             },
+                            touched = { touched = true },
                         ) { original, edited ->
-                            // 改了名字的那兩份也要讓相簿看得到
+                            // 改了名字的那兩份也要讓相簿看得到（原檔改名不動修改時間，照舊只重新掃描）
                             out.add(item("$parentPath/$original"))
-                            if (edited != null) out.add(item("$parentPath/$edited"))
+                            if (edited != null) keptEdit(edited)
                             try {
                                 setAside(parentPath, names.target, original, edited)
                             } catch (_: Exception) {
@@ -2081,13 +2129,13 @@ object AzuSafeWrite {
                                     out.add(item(path, meta.newTime, meta.editedTaken, fresh = true))
                                 }
                                 left == AzuDocSwap.Left.ORIGINAL -> out.add(item(path, meta?.beforeTime ?: 0L, meta?.taken))
-                                // azu27 第十二輪收尾（Claude，Android 8 模擬器記憶卡實測）：只把那次編輯的結果改名留著（或這次連名字都沒改成）——
-                                // 目標這一次完全沒碰，不叫系統重新掃描它（跟直接寫那條一樣：真的動到目標的才收尾）。Android 8～10 的記憶卡
-                                // 改不了檔案時間，重新掃描會照檔案重算：之前存檔、救回時 App 對好的修改時間，和沒有 EXIF 的拍攝時間，
-                                // 就被洗成照檔案算的。改名留著的那一份 kept 已經加進來了
-                                did == AzuDocSwap.DID_KEEP_EDITED || did == AzuDocSwap.DID_NOT_MOVE_EDITED -> Unit
-                                // 認不出是哪一份、這次確認不了：有動過檔才重新掃描（照舊）
-                                did.isNotEmpty() -> out.add(item(path))
+                                // azu27 第十二輪收尾（Claude，Android 8 模擬器記憶卡實測）、第十三輪（Codex 抽查第十二輪 A3）：
+                                // 這次真的把檔改名放到目標的名字上、又認不出是哪一份的，才請系統重新掃描它（不帶任何值）。
+                                // 沒碰目標的一律不掃——只把原檔、那次編輯的結果改名留著（那幾份上面已經加進來了），或改名失敗什麼都沒動。
+                                // Android 8～10 的記憶卡改不了檔案時間，重新掃描會照檔案重算：目標是別人放的照片、或之前 App 對好的日期，
+                                // 修改時間和沒有 EXIF 的拍攝時間就被洗成照檔案算的；改名一直失敗的話每次開 App 都洗一次。
+                                // 原本看回傳的字樣決定（只排除兩種），三個檔都在、目標證明不了是新內容那幾條都漏掉
+                                touched -> out.add(item(path))
                             }
                             // 這次確認不了留著的是不是新內容（讀不到）：紀錄留著，下次開 App 再看（收掉的話就再也補不到時間了）
                             if (left == AzuDocSwap.Left.RETRY) {

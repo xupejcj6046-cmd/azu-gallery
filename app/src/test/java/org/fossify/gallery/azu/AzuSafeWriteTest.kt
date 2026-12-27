@@ -492,23 +492,33 @@ class AzuSafeWriteTest {
     }
 
     @Test
-    fun brokenTempFile_notCopied() {
+    fun brokenTempFile_notCopied_butSavedOutAsPossiblyIncomplete() {
         // 暫存檔被截短：大小、SHA-256 對不上，不拿它蓋原檔
+        // azu27 第十三輪（Codex 抽查第十二輪 A5）：原本接著把暫存檔和紀錄一起刪掉（這一項也釘了紀錄要收掉）。原檔可能已經抄壞了
+        // （這裡就是空的），這一份是剩下最接近的：照現況另存成「-編輯後-可能不完整」、存好才收（存不出去全部留著，見 AzuSafRound13Test）
         val files = tmp.newFolder("copybroken")
         AzuSafeWrite.init(files)
+        useFakeExporter()
         val f = photo()
         val left = File(f.parentFile, ".photo.jpg.b1.azusave.tmp").apply { writeBytes(newContent) }
         val copyEntry = copyRecord(files, left, f)
         left.writeBytes(newContent.copyOf(300))
         f.writeBytes(ByteArray(0))
-        assertTrue(AzuSafeWrite.cleanupLeftovers(verify = { true }).isEmpty())
+        assertTrue(cleanup().isEmpty())
         assertEquals("壞掉的暫存檔不能抄進去", 0L, f.length())
+        val damaged = File(exportedDir, AzuRescueCopy.damagedName(AzuRescueCopy.editedName("photo.jpg")))
+        assertArrayEquals("照現況另存出去", newContent.copyOf(300), damaged.readBytes())
+        assertEquals(listOf(damaged.name), setAside)
         assertFalse(copyEntry.exists())
+        assertFalse(left.exists())
         // 一樣大但內容被改過
+        assertTrue(damaged.delete())
         val left2 = File(f.parentFile, ".photo.jpg.b2.azusave.tmp").apply { writeBytes(newContent) }
         copyRecord(files, left2, f, sha = "0".repeat(64))
-        assertTrue(AzuSafeWrite.cleanupLeftovers(verify = { true }).isEmpty())
+        assertTrue(cleanup().isEmpty())
         assertEquals(0L, f.length())
+        assertArrayEquals(newContent, damaged.readBytes())
+        assertFalse(left2.exists())
     }
 
     @Test

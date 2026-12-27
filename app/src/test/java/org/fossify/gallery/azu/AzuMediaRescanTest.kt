@@ -148,6 +148,7 @@ class AzuMediaRescanTest {
         readable: Boolean = true,
         onRead: (File) -> Unit = {},
         mediaOf: ((List<Entry>) -> Map<String, Now>)? = null,
+        noticeSaved: Boolean = true,
     ): AzuDirectRecover.Done {
         AzuDirectJournal.resetForTest(journalDir)
         asks.clear()
@@ -174,7 +175,10 @@ class AzuMediaRescanTest {
                 list.mapNotNull { e -> rows[e.target]?.let { e.op to it } }.toMap()
             },
         )
-        return AzuDirectRecover.recover(AzuDirectJournal.all(), "next-launch", File(tmp.root, "files/azu_rescue"), io, now)
+        val done = AzuDirectRecover.recover(AzuDirectJournal.all(), "next-launch", File(tmp.root, "files/azu_rescue"), io, now)
+        // 跟 AzuTempFiles 一樣：有話要說、而且通知確實存下來（[noticeSaved]）之後，才把那幾筆記成說過了（azu27 第十三輪）
+        if (noticeSaved && AzuDirectRecover.tell(done).isNotEmpty()) AzuDirectRecover.told(done)
+        return done
     }
 
     private fun said(done: AzuDirectRecover.Done) = AzuDirectRecover.tell(done).associate { it.tell to it.count }
@@ -630,6 +634,62 @@ class AzuMediaRescanTest {
         assertTrue(said(relaunch()).isEmpty())
     }
 
+    // ---------------------------------------------------------------- 第十三輪（Codex 抽查第十二輪 B (i)）：通知存下來之後才記「說過了」
+
+    private val pending = AzuDirectJournal.MEDIA_PENDING
+
+    @Test
+    fun theNoteIsOnlyFinal_afterTheNoticeIsSaved() {
+        val f = photo()
+        val e = record(f)
+        rescanned(f)
+        val done = relaunch(noticeSaved = false)
+        assertEquals(listOf(f.name), done.mediaChanged)
+        assertEquals(listOf(e.op), done.mediaOps)
+        assertEquals("先記「要說了」，不是「說過了」", e.copy(tries = 1, mediaNote = pending), stored(e.op))
+        AzuDirectRecover.told(done)
+        assertEquals("通知存下來之後才記成說過了", e.copy(tries = 1, mediaNote = told), stored(e.op))
+    }
+
+    @Test
+    fun killedBeforeTheNoticeWasSaved_theNextLaunchSaysItAgain_once() {
+        // 原本：救回當下就記「說過了」，通知之後才建——中間被砍掉的話使用者一次都看不到
+        val f = photo()
+        val e = record(f)
+        rescanned(f)
+        assertEquals(mapOf(Tell.MEDIA_CHANGED to 1), said(relaunch(noticeSaved = false)))
+        assertEquals("下次開 App 再說一次", mapOf(Tell.MEDIA_CHANGED to 1), said(relaunch()))
+        assertEquals(e.copy(tries = 2, mediaNote = told), stored(e.op))
+        assertTrue("說過了就不再說", said(relaunch()).isEmpty())
+    }
+
+    @Test
+    fun killedBeforeTheNoticeWasSaved_afterManyTries_theNextLaunchSaysItAgain() {
+        val f = photo()
+        val e = record(f, tries = AzuDirectRecover.TIME_ONLY_START_TRIES)
+        rescanned(f)
+        assertEquals(mapOf(Tell.MEDIA_CHANGED to 1), said(relaunch(noticeSaved = false)))
+        assertEquals(mapOf(Tell.MEDIA_CHANGED to 1), said(relaunch()))
+        assertEquals(e.copy(mediaNote = told), stored(e.op))
+        assertTrue(said(relaunch()).isEmpty())
+    }
+
+    @Test
+    fun told_onlyChangesRecordsStillWaitingToBeTold() {
+        val f = photo()
+        val e = record(f)
+        rescanned(f)
+        val done = relaunch(noticeSaved = false)
+        // 通知存下來之前，那一筆的記號被改成別的（例如第十一輪測試版的記號）：不碰
+        assertTrue(AzuDirectJournal.amendTimeOnly(e.op) { it.copy(mediaNote = "u") })
+        AzuDirectRecover.told(done)
+        assertEquals("u", stored(e.op)!!.mediaNote)
+        // 那一筆已經被收掉（同一張又存了一次）：不會被寫回來
+        AzuDirectJournal.remove(e.op)
+        AzuDirectRecover.told(done)
+        assertNull(stored(e.op))
+    }
+
     @Test
     fun timeThatIsSetThisTime_stillMentionsTheChangedRow() {
         // 檔案的時間這次改成了：紀錄收掉。媒體庫那一筆不會自己跟著改，App 也不改它——照樣說一次
@@ -785,7 +845,9 @@ class AzuMediaRescanTest {
         val entry = fieldsOf(Entry::class.java)
         assertTrue(entry.contains("mediaNote") && entry.contains("editedTaken"))
         assertFalse(entry.contains("mediaTaken"))
-        assertEquals(setOf("mediaChanged"), fieldsOf(AzuDirectRecover.Done::class.java).filter { it.startsWith("media") }.toSet())
+        // azu27 第十三輪（Codex 抽查第十二輪 B (i)）：多了 mediaOps——說了的那幾筆紀錄的編號（通知存好之後拿去記「說過了」），
+        // 不是日期。仍然沒有任何地方記媒體庫該有的日期（mediaTaken 那一行照舊）
+        assertEquals(setOf("mediaChanged", "mediaOps"), fieldsOf(AzuDirectRecover.Done::class.java).filter { it.startsWith("media") }.toSet())
         assertEquals(listOf("MEDIA_CHANGED"), Tell.values().map { it.name }.filter { it.startsWith("MEDIA") })
     }
 
@@ -835,13 +897,18 @@ class AzuMediaRescanTest {
         val recover = code("azu/AzuDirectRecover.kt")
         assertFalse(recover.contains("fixMedia"))
         // 提示的那一步：不一樣、沒說過才記「說過了」，記成了才說；整段沒有別的動作
+        // azu27 第十三輪（Codex 抽查第十二輪 B (i)）：「說過了」換成兩段——這裡只記「要說了」（還沒說過、上次記了「要說了」卻沒說成的
+        // 照樣再說），記成了才加進要說的清單、記下是哪一筆；通知真的存進檔案之後才改成「說過了」（[AzuDirectRecover.told]，見下面的行為測試）
         val note = recover.substringAfter("    private fun noteMedia(e: AzuDirectJournal.Entry, tally: Tally, seen: AzuMediaRow.Now?) {\n")
             .substringBefore("\n    }")
         assertEquals(
             "        if (seen == null || e.isUri) return\n" +
                 "        if (seen.modified == e.wantTime / 1000L) return\n" +
-                "        if (e.mediaNote != null) return\n" +
-                "        if (AzuDirectJournal.amendTimeOnly(e.op) { it.copy(mediaNote = AzuDirectJournal.MEDIA_TOLD) }) tally.mediaChanged.add(e.name)",
+                "        if (e.mediaNote != null && e.mediaNote != AzuDirectJournal.MEDIA_PENDING) return\n" +
+                "        if (AzuDirectJournal.amendTimeOnly(e.op) { it.copy(mediaNote = AzuDirectJournal.MEDIA_PENDING) }) {\n" +
+                "            tally.mediaChanged.add(e.name)\n" +
+                "            tally.mediaOps.add(e.op)\n" +
+                "        }",
             note,
         )
         // 查到的那一筆只交給提示的那一步，一共兩個地方

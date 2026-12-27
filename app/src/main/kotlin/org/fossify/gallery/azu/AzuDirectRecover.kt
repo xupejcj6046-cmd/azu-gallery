@@ -182,6 +182,8 @@ object AzuDirectRecover {
          * 只告訴使用者、每一筆只說一次；App 不改回去
          */
         val mediaChanged: List<String> = emptyList(),
+        /** [mediaChanged] 那幾筆紀錄的操作編號：通知存下來之後交給 [told] 記成說過了（azu27 第十三輪） */
+        val mediaOps: List<String> = emptyList(),
     )
 
     /** 救回結果裡要告訴使用者的事（[AzuTempFiles] 換成文字） */
@@ -237,6 +239,7 @@ object AzuDirectRecover {
         var editedWaiting = 0
         var editedDamaged = 0
         val mediaChanged = ArrayList<String>()
+        val mediaOps = ArrayList<String>()
         val times = HashMap<String, Long>()
 
         /** 這次確認過「現在留在目標位置的是哪一份」的（操作編號 → 收尾要用的那一筆，見 [Settled]） */
@@ -591,7 +594,22 @@ object AzuDirectRecover {
             tally.restoredNoTime, tally.timePending, tally.timeToTell, tally.timeFixed, tally.damaged, tally.lost, tally.edited,
             tally.exportTimeLost, tally.exportTakenDiffers, tally.editedWaiting, tally.editedDamaged,
             mediaChanged = ArrayList(tally.mediaChanged),
+            mediaOps = ArrayList(tally.mediaOps),
         )
+    }
+
+    /**
+     * 救回的通知確實存進檔案之後叫（azu27 第十三輪，Codex 抽查第十二輪 B (i)）：把這次說了「媒體庫那一筆的日期不一樣了」的幾筆，
+     * 從「要說了」改成「說過了」。原本救回當下就記「說過了」、之後才建通知：中間被砍掉的話使用者一次都看不到。
+     * 只改還停在「要說了」的（這段時間被收掉、換成新紀錄的不碰）；改不成的下次開 App 會再說一次
+     */
+    fun told(done: Done) {
+        for (op in done.mediaOps) {
+            try {
+                AzuDirectJournal.amendTimeOnly(op) { e -> e.takeIf { it.mediaNote == AzuDirectJournal.MEDIA_PENDING }?.copy(mediaNote = AzuDirectJournal.MEDIA_TOLD) }
+            } catch (ignored: Exception) {
+            }
+        }
     }
 
     /**
@@ -1095,12 +1113,17 @@ object AzuDirectRecover {
      * 做不到可靠——所以不補，只說。
      * - [seen]：這次救回一開始整批查到的那一筆（null＝媒體庫沒有那一筆、看不出來、Android 11 以上）。null、網址目標不管。
      * - 「說過了」記在紀錄裡（[AzuDirectJournal.Entry.mediaNote]）：同一筆不會每次開 App 都說。記不下來就不說（不然每次開 App 都說）。
+     * - azu27 第十三輪（Codex 抽查第十二輪 B (i)）：這裡先記「要說了」（[AzuDirectJournal.MEDIA_PENDING]，記得下來才說），
+     *   通知確實存進檔案之後才由 [told] 改成「說過了」。原本這裡直接記「說過了」、通知之後才建：中間被砍掉就一次都看不到
      * 呼叫的地方已經確認這筆紀錄還算數（試了很多次的那種只看得到修改時間沒變；其他的整份讀過、內容還是記下的那一份）
      */
     private fun noteMedia(e: AzuDirectJournal.Entry, tally: Tally, seen: AzuMediaRow.Now?) {
         if (seen == null || e.isUri) return
         if (seen.modified == e.wantTime / 1000L) return
-        if (e.mediaNote != null) return
-        if (AzuDirectJournal.amendTimeOnly(e.op) { it.copy(mediaNote = AzuDirectJournal.MEDIA_TOLD) }) tally.mediaChanged.add(e.name)
+        if (e.mediaNote != null && e.mediaNote != AzuDirectJournal.MEDIA_PENDING) return
+        if (AzuDirectJournal.amendTimeOnly(e.op) { it.copy(mediaNote = AzuDirectJournal.MEDIA_PENDING) }) {
+            tally.mediaChanged.add(e.name)
+            tally.mediaOps.add(e.op)
+        }
     }
 }

@@ -67,6 +67,12 @@ object AzuDirectJournal {
     /** [Entry.mediaNote]：「媒體庫那一筆的日期跟 App 存檔時設的不一樣了」告訴過使用者了（azu27 第十二輪） */
     const val MEDIA_TOLD = "t"
 
+    /**
+     * [Entry.mediaNote]：這一筆要說了、通知還沒確定存下來（azu27 第十三輪，Codex 抽查第十二輪 B (i)）。算「還沒說過」：
+     * 通知存進檔案之後才改成 [MEDIA_TOLD]；中間被砍掉的，下次開 App 會再說一次。其他的字（第十一輪測試版的 u、f）照舊算說過了
+     */
+    const val MEDIA_PENDING = "p"
+
     /** 寫的期間多久碰一次紀錄檔（見 [beat]） */
     const val BEAT_MS = 500L
 

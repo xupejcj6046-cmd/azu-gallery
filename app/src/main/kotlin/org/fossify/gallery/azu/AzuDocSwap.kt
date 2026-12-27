@@ -248,6 +248,9 @@ object AzuDocSwap {
      * [setAside]：原檔改成看得到的名字留著的時候叫（原檔現在的名字、新內容現在的名字——沒改成、沒有這一份是 null）：
      * 原本的位置有了別的檔，或證明不了那個位置現在的檔就是那次存的新內容。
      * [kept]（azu27 第十一輪）：那次編輯的結果沒有換上、改成看得到的名字留著的時候叫（它現在的名字、原檔是不是已經不在了）。
+     * [touched]（azu27 第十三輪，Codex 抽查第十二輪 A3）：這次真的把一個檔改名放到目標的名字上（換上新內容、放回原檔）的時候叫。
+     * 呼叫的地方只照這個決定要不要請系統重新掃描目標，不再看回傳的字樣——原本列舉「哪些字樣算有動到」，漏掉了三個檔都在、
+     * 目標證明不了是新內容那幾條：目標是別人放的、這次完全沒碰，也被送去重掃（改名一直失敗的話每次開 App 都重掃）。
      *
      * azu27 第十一輪（Codex 抽查 A-1）：要刪原檔、要拿暫存檔換上之前，先用 [proof] 證明那一份就是紀錄記的新內容。
      * 原本先換、先刪，之後才比雜湊（[leftAfter]）：暫存檔在中斷之後壞掉的會被換上、原檔跟著刪掉；
@@ -258,8 +261,11 @@ object AzuDocSwap {
         names: Names,
         proof: Proof,
         kept: (edited: String, originalGone: Boolean) -> Unit = { _, _ -> },
+        touched: () -> Unit = {},
         setAside: (original: String, edited: String?) -> Unit = { _, _ -> },
     ): String {
+        // 改名放到目標的名字上：只有這裡會動到目標（救回從來不刪目標、不寫目標）。改成了就說一聲（[touched]）
+        fun intoTarget(from: String): Boolean = docs.rename(from, names.target).also { if (it) touched() }
         val target = seenOf(docs, names.target)
         val tmp = seenOf(docs, names.tmp)
         val old = seenOf(docs, names.old)
@@ -290,19 +296,19 @@ object AzuDocSwap {
                 // 原檔已經改成舊檔名、新內容還在暫存檔名。暫存檔證明得了就是那次確認過的新內容，才換上、才刪原檔
                 val match = proof.of(names.tmp)
                 if (match == Match.YES) {
-                    if (docs.rename(names.tmp, names.target)) {
+                    if (intoTarget(names.tmp)) {
                         docs.delete(names.old)
                         "換上新內容"
-                    } else if (docs.rename(names.old, names.target)) {
+                    } else if (intoTarget(names.old)) {
                         DID_PUT_BACK
                     } else "看不懂，沒動"
-                } else if (docs.rename(names.old, names.target)) {
+                } else if (intoTarget(names.old)) {
                     // 證明不了（對不上＝中斷之後壞了、現在讀不到、舊紀錄沒記）：原檔放回原位；暫存檔不刪，改成看得到的名字留著
                     moveAside(docs, names.tmp, editedAsideName(names.target, match))?.let { kept(it, false) }
                     DID_PUT_BACK
                 } else "看不懂，沒動"
             }
-            !hasTarget && hasOld -> if (docs.rename(names.old, names.target)) DID_PUT_BACK else "看不懂，沒動"
+            !hasTarget && hasOld -> if (intoTarget(names.old)) DID_PUT_BACK else "看不懂，沒動"
             // 目標在、舊檔也在（暫存檔不在）：看起來是「已經換上了，只剩舊的沒刪」——要證明得了目標就是那次的新內容才刪舊檔
             hasTarget && hasOld -> when (proof.of(names.target)) {
                 Match.YES -> {

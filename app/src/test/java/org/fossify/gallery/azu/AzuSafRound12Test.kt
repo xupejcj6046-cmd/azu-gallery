@@ -183,12 +183,24 @@ class AzuSafRound12Test {
 
     private fun itemOf(items: List<AzuDirectRecover.Item>, name: String): AzuDirectRecover.Item = items.single { File(it.path).name == name }
 
-    /** 只重新掃描：不補時間、不登記、不比對 */
+    /** 只重新掃描：不補時間、不登記、不比對（證明不了是完整新內容的那一份用） */
     private fun assertOnlyRescanned(what: String, item: AzuDirectRecover.Item) {
         assertEquals(what, 0L, item.time)
         assertNull(what, item.plan.keep)
         assertNull(what, item.plan.check)
         assertTrue(what, item.plan.scan)
+    }
+
+    /**
+     * azu27 第十三輪（Codex 抽查第十二輪 A1）：證明得了是完整新內容的那一份照那次登記的收尾——媒體庫的修改時間＝原本＋1 秒、
+     * 拍攝時間照那次編輯登記的（甲的）登記並核對、要重掃、算確認過內容
+     */
+    private fun assertDated(what: String, item: AzuDirectRecover.Item) {
+        assertEquals(what, t0 + 1000L, item.time)
+        assertEquals(what, valueA, item.plan.keep)
+        assertEquals(what, valueA, item.plan.check)
+        assertTrue(what, item.plan.scan)
+        assertTrue(what, item.confirmed)
     }
 
     // ================================================================ 暫存檔壞了：第一次啟動原檔放回原位、暫存檔改不了名
@@ -339,14 +351,17 @@ class AzuSafRound12Test {
     }
 
     @Test
-    fun killedBeforeTheSwapBegan_onlyTheKeptEditIsRescanned_notTheUntouchedOriginal() {
+    fun killedBeforeTheSwapBegan_onlyTheKeptEditIsRescanned_withItsDates_notTheUntouchedOriginal() {
         // 第十二輪收尾（Claude，Android 8 模擬器記憶卡實測）：原檔這一次完全沒碰，不叫系統重新掃描它——記憶卡改不了檔案時間，
         // 重掃會把之前 App 對好的修改時間、沒有 EXIF 的拍攝時間洗成照檔案算的。只有改名留著的那一份要讓相簿看得到
+        // azu27 第十三輪（Codex 抽查第十二輪 A1）：原本這裡要求改名留著的那一份「只重新掃描、時間 0、不登記」——這個預期是錯的：
+        // 它就是那次確認過的完整新內容（檔名沒有「-可能不完整」），重掃時拍攝時間會被算成存檔那一刻。改成要求照那次登記的日期收尾
         val f = photo()
         killedAtRename(f, 1)
         val items = launch()
         assertEquals(listOf(asideEdited), items.map { File(it.path).name })
-        assertOnlyRescanned("改名留著的那次編輯", itemOf(items, asideEdited))
+        assertDated("改名留著的那次編輯", itemOf(items, asideEdited))
+        assertEquals("檔案的修改時間也是原本的＋1 秒", t0 + 1000L, File(card, asideEdited).lastModified())
         assertArrayEquals(old, f.readBytes())
         assertEquals(t0, f.lastModified())
     }

@@ -64,7 +64,7 @@ class AzuNoticeTest {
     fun noFileOrABrokenFile_neverThrows() {
         // 還沒設定存檔位置：只記在記憶體
         val memory = AzuNotice.Store(null)
-        memory.add("只在記憶體")
+        assertFalse("沒有存進檔案：回答 false（azu27 第十三輪）", memory.add("只在記憶體"))
         assertEquals(listOf("只在記憶體"), memory.all())
         memory.confirm(memory.all())
         assertTrue(memory.all().isEmpty())
@@ -73,13 +73,34 @@ class AzuNoticeTest {
         File(dir, "裡面有東西.txt").writeText("x")
         val broken = AzuNotice.Store(dir)
         assertTrue(broken.all().isEmpty())
-        broken.add("寫不進檔案")
+        assertFalse("寫不進檔案：回答 false", broken.add("寫不進檔案"))
+        assertFalse("一樣的再加一次也還是沒存成", broken.add("寫不進檔案"))
         assertEquals(listOf("寫不進檔案"), broken.all())
         assertTrue("資料夾沒被換掉，寫到一半的那份也沒留下", dir.isDirectory && !File(tmp.root, "is_a_folder.part").exists())
         // 寫到一半留下的 .part 不會被當成通知讀進來
         File(tmp.root, "no_backup").mkdirs()
         File(tmp.root, "no_backup/azu_notice.txt.part").writeText("寫到一半")
         assertTrue(AzuNotice.Store(file()).all().isEmpty())
+    }
+
+    @Test
+    fun add_saysWhetherTheNoticeIsReallySaved() {
+        // azu27 第十三輪（Codex 抽查第十二輪 B (i)）：救回要等通知確實存進檔案，才把那幾筆記成說過了
+        val store = AzuNotice.Store(file())
+        assertTrue(store.add("第一則"))
+        assertEquals(listOf("第一則"), AzuNotice.Store(file()).all())
+        assertTrue("一模一樣的已經在等：也算存下來了", store.add("第一則"))
+        assertFalse("空白的不算", store.add(" "))
+        // 上次沒存成（檔案位置被佔住）、這次存得進去：同一則再加一次，要真的寫進去才回答 true
+        val path = file()
+        assertTrue(path.delete())
+        assertTrue(path.mkdirs())
+        File(path, "x").writeText("x")
+        val blocked = AzuNotice.Store(path)
+        assertFalse(blocked.add("第二則"))
+        assertTrue(File(path, "x").delete() && path.delete())
+        assertTrue(blocked.add("第二則"))
+        assertEquals(listOf("第二則"), AzuNotice.Store(file()).all())
     }
 
     private val root = listOf(File("src/main"), File("app/src/main")).first { it.isDirectory }
@@ -91,7 +112,8 @@ class AzuNoticeTest {
         val temp = code("azu/AzuTempFiles.kt")
         // 救回的結果、寫壞了放不回去的當下：都走存檔的通知（原本是一閃就過的提示）
         assertTrue(temp.contains("AzuNotice.init(File(app.noBackupFilesDir, \"azu_notice.txt\"))"))
-        assertTrue(temp.contains("if (text.isNotEmpty()) AzuNotice.postImportant(text)"))
+        // azu27 第十三輪（Codex 抽查第十二輪 B (i)）換成更嚴的：照舊走存檔的通知，而且確實存下來之後才把「媒體庫的日期不一樣了」記成說過了
+        assertTrue(temp.contains("if (text.isNotEmpty() && AzuNotice.postImportant(text)) AzuDirectRecover.told(done)"))
         assertTrue(temp.contains("AzuSafeWrite.onRescued = { name, r -> AzuNotice.postImportant("))
         assertEquals("救回結果不再用一閃就過的提示", 0, Regex("""AzuNotice\.post\(""").findAll(temp).count())
         // 畫面一出來（onResume）就顯示還沒按確定的

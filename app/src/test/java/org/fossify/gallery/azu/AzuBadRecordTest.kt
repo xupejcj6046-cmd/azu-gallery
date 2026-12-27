@@ -533,8 +533,11 @@ class AzuBadRecordTest {
     }
 
     @Test
-    fun tmpRecord_ofATmpThatIsWaitingToBeCopied_isDroppedAsBefore() {
+    fun tmpRecord_ofATmpThatIsWaitingToBeCopied_staysWhileTheTmpIsThere_andGoesWithIt() {
         // 等著抄進原檔的暫存檔有自己的紀錄（這個行程自己留的那種不會在開 App 時處理，所以紀錄和暫存檔都還在）
+        // azu27 第十三輪（Codex 抽查第十二輪 A5）：原本這裡要求「有別的紀錄記得它：這筆照舊收掉」。新的規則是「抄」紀錄還在、
+        // 暫存檔又不是確定不在，兩筆紀錄都留著（補抄那一段讀不到、清理這一段又讀得到的時候，兩段看到的不一樣；
+        // 見 AzuSafRound13Test 的 a5_*）。確定不在了照舊收掉——下面第二段
         val f = photo()
         val (left, entry) = photoFolderTmp()
         val copy = File(appFiles, "azu_safe_write_copy/" + Integer.toHexString(left.absolutePath.hashCode()) + ".txt").apply {
@@ -544,7 +547,11 @@ class AzuBadRecordTest {
         AzuDirectJournal.resetForTest(journalDir)
         AzuSafeWrite.cleanupLeftovers()
         assertTrue("抄的那筆紀錄還在、暫存檔還在", copy.isFile && left.isFile)
-        assertFalse("有別的紀錄記得它：這筆照舊收掉", entry.exists())
+        assertTrue("暫存檔還在：記著它的這筆也留著", entry.isFile)
+        // 這個行程自己抄完了（暫存檔和「抄」紀錄都收掉）：下次清理，這筆就收掉
+        assertTrue(left.delete() && copy.delete())
+        AzuSafeWrite.cleanupLeftovers()
+        assertFalse("暫存檔確定不在：這筆收掉", entry.exists())
     }
 
     @Test

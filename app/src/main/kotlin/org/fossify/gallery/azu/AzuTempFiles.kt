@@ -135,8 +135,10 @@ object AzuTempFiles {
             }
             // 上次直接寫到一半被砍掉的：先照紀錄放回或匯出（要用暫存區的檔比對，所以在清暫存區之前做）
             try {
-                val text = recoverNotice(app, AzuDirectRecover.run(app))
-                if (text.isNotEmpty()) AzuNotice.postImportant(text)
+                val done = AzuDirectRecover.run(app)
+                val text = recoverNotice(app, done)
+                // azu27 第十三輪（Codex 抽查第十二輪 B (i)）：通知確實存進檔案之後，才把「媒體庫的日期不一樣了」那幾筆記成說過了
+                if (text.isNotEmpty() && AzuNotice.postImportant(text)) AzuDirectRecover.told(done)
             } catch (ignored: Exception) {
             }
             // azu27 第十輪（Codex 抽查 A5）：直接寫的紀錄有讀不懂的——它指著的「那次要寫的內容」是哪一個檔沒有人知道。
