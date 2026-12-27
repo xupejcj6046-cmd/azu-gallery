@@ -174,6 +174,34 @@ object AzuIntentGuard {
         OutputRules(mustKeepDates = !isCropCommit || hasContent, timeRule = toSource || hasContent, mustKnowTime = hasContent && !toSource)
 
     /**
+     * 存回網址時，寫進去的內容是從哪一張來的（實際路徑；不知道是 null）。azu27 第十一輪（Codex 抽查 A-3）。
+     * - 正在編輯的那張是檔案網址（[sourceScheme] 是 file）：就是它的路徑 [sourcePath]；
+     * - 是內容網址、對得回實際路徑（[sourceResolved]，媒體庫的網址）：用對回來的；
+     * - 都沒有：只有「存回的就是正在編輯的那張」（[outputIsSource]）才用輸出網址對回來的路徑 [outputPath]。
+     * 輸出位置是別的地方時絕對不能拿 [outputPath]：那是被蓋掉那一張，不是來源
+     */
+    fun sourcePathFor(sourceScheme: String?, sourcePath: String?, sourceResolved: String?, outputIsSource: Boolean, outputPath: String?): String? =
+        sourcePath?.takeIf { sourceScheme == "file" && it.isNotEmpty() }
+            ?: sourceResolved?.takeIf { sourceScheme == "content" && it.isNotEmpty() }
+            ?: outputPath.takeIf { outputIsSource }
+
+    /**
+     * 從 [sourcePath] 那張來的內容該有的拍攝時間，寫進處理中紀錄用的字（azu27 第十一輪，Codex 抽查 A-3）。
+     * 知道來源的實際路徑就照媒體庫查到的（[probe]；沒有那一筆、查詢失敗也照實記）；不知道路徑（不查）、查的時候出錯：記成「不知道」。
+     * 一定回傳一個值：不回傳 null——紀錄裡沒有這一欄的意思是「跟被蓋掉那一張一樣」（[AzuDirectJournal.Entry.takenForEdited]），
+     * 輸出位置原本有別張照片時，那是別張的拍攝時間。記成不知道的，救回時不寫任何值，也不把輸出位置原本那一筆的值放回去
+     * （[AzuDirectRecover.planFor]）；也不記成「空的」（那會被當成知道的值寫進媒體庫）
+     */
+    fun editedTakenCode(sourcePath: String?, probe: (String) -> org.fossify.commons.helpers.AzuTakenKeep.Taken): String {
+        val taken = try {
+            sourcePath?.let(probe)
+        } catch (e: Exception) {
+            null
+        }
+        return AzuDirectJournal.takenCode(taken ?: org.fossify.commons.helpers.AzuTakenKeep.Taken.Failed)
+    }
+
+    /**
      * 別的 App 給的網址，能不能照提供者說的「實際檔案路徑」（_data）直接開檔（Codex 審查 12/25 第 3 項）：
      * 只信 file:// 和系統的媒體庫、檔案、下載提供者；別人的提供者可以亂報路徑（指到上鎖資料夾或相簿自己的私人檔），改成透過網址讀。
      */

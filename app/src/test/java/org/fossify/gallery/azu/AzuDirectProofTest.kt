@@ -1405,6 +1405,61 @@ class AzuDirectProofTest {
         assertTrue(AzuDirectJournal.all().isEmpty())
     }
 
+    // ---------------------------------------------------------------- azu27 第十一輪（Codex 抽查 A-3）：存回網址的那條
+
+    /**
+     * 別的 App 叫相簿裁切甲、輸出指定到已經有內容的乙：內容整份寫完、讀回確認過，設修改時間的那一步行程被關掉。
+     * 兩個拍攝時間照編輯頁存回網址的寫法記：被蓋掉那一張的照輸出位置對回來的路徑查，這次寫進去的內容的照來源那張查
+     * （來源是媒體庫的網址，對回來的實際路徑是 [sourcePath]；對不回來是 null）
+     */
+    private fun croppedOverAndKilledBeforeTheTime(out: File, sourcePath: String?, library: Map<String, AzuTakenKeep.Taken>) {
+        val probe: (String) -> AzuTakenKeep.Taken = { library[it] ?: AzuTakenKeep.Taken.Absent }
+        try {
+            write(
+                target(
+                    out, open = { FileOutputStream(out) }, setTime = { throw Killed() },
+                    takenOf = { AzuDirectJournal.takenCodeFor(out.absolutePath, probe) },
+                    editedTakenOf = {
+                        AzuIntentGuard.editedTakenCode(AzuIntentGuard.sourcePathFor("content", "/external/images/media/7", sourcePath, false, out.absolutePath), probe)
+                    },
+                ),
+            )
+            fail("應該在設修改時間的時候被砍掉")
+        } catch (e: Killed) {
+        }
+        assertArrayEquals("內容已經是這次寫進去的", edited, out.readBytes())
+    }
+
+    @Test
+    fun cropOfAnotherPhoto_overAnOutputThatHasContent_killedAfterWriting_isSettledWithTheDateOfTheSource() {
+        val b = photo("乙.jpg")
+        val a = File(tmp.root, "甲.jpg")
+        val library = mapOf(a.absolutePath to AzuTakenKeep.Taken.Value(1684030830000L), b.absolutePath to AzuTakenKeep.Taken.Value(1500000000000L))
+        croppedOverAndKilledBeforeTheTime(b, a.absolutePath, library)
+        val (done, got, _) = relaunchSettling()
+        assertEquals(1, done.finished)
+        val s = got.single()
+        assertEquals("留著的是甲的內容：拿甲的拍攝時間，不是被蓋掉那張的", takenOfA, s.taken)
+        assertTrue(s.fresh)
+    }
+
+    @Test
+    fun cropOfASourceThatCannotBeTraced_overAnOutputThatHasContent_isSettledAsUnknown_neverWithTheOverwrittenPhotosDate() {
+        val b = photo("乙.jpg")
+        val library = mapOf(b.absolutePath to AzuTakenKeep.Taken.Value(1500000000000L))
+        croppedOverAndKilledBeforeTheTime(b, null, library)
+        val (done, got, _) = relaunchSettling()
+        assertEquals(1, done.finished)
+        val s = got.single()
+        assertEquals("來源不知道：記成不知道，不是乙的拍攝時間", "failed", s.taken)
+        assertTrue(s.fresh)
+        // Android 8～10：重新掃描，不寫任何值、也不把掃描前那一筆（乙的）放回去；Android 11 以上：只重新掃描
+        val old = AzuDirectRecover.planFor(s, mayWrite = true)
+        assertEquals(listOf(AzuTakenKeep.Taken.Absent, true, null), listOf(old.keep, old.scan, old.check))
+        val new = AzuDirectRecover.planFor(s, mayWrite = false)
+        assertEquals(listOf(null, true, null), listOf(new.keep, new.scan, new.check))
+    }
+
     @Test
     fun contentComplete_butTheTimeNeedsNoFixOrCannotBeFixed_isStillSettled() {
         // 修改時間改不上去（Android 8 模擬器上每個位置都這樣）：目標沒被這次救回動到，原本就完全不對媒體庫——

@@ -1612,6 +1612,20 @@ class EditActivity : BaseCropActivity() {
                     takenOf = {
                         org.fossify.gallery.azu.AzuDirectJournal.takenCodeFor(lockPath) { path -> org.fossify.commons.helpers.AzuTakenKeep.before(this, path) }
                     },
+                    // azu27 第十一輪（Codex 抽查 A-3）：這次寫進去的內容是從正在編輯的那張來的，它該有的拍攝時間另外記
+                    // （來源對不回實際路徑、查不到就記成不知道）。原本這個入口沒記，寫完被砍掉、救回時就退回用上面那個——
+                    // 別的 App 指定的輸出位置已經有別張照片時，那是別張的拍攝時間
+                    editedTakenOf = {
+                        val source = azuSourceUri
+                        val resolved = try {
+                            source?.takeIf { it.scheme == "content" }?.let { getRealPathFromURI(it) }
+                        } catch (_: Exception) {
+                            null
+                        }
+                        org.fossify.gallery.azu.AzuIntentGuard.editedTakenCode(
+                            org.fossify.gallery.azu.AzuIntentGuard.sourcePathFor(source?.scheme, source?.path, resolved, uri == source, lockPath),
+                        ) { path -> org.fossify.commons.helpers.AzuTakenKeep.before(this, path) }
+                    },
                 )
                 val staged: File = encoded ?: return@ensureBackgroundThread
                 encoded = null // 交給 AzuSafeWrite.direct 處理（成功、失敗都會清掉）

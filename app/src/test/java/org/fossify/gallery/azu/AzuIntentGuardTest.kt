@@ -230,4 +230,121 @@ class AzuIntentGuardTest {
         assertFalse("別的 App 指定的輸出不再一律不管日期", toUri.contains("mustKeepDates = !isCropCommit"))
         assertFalse("時間規則不再只看是不是存回原圖", toUri.contains("timeRule = toSource,"))
     }
+
+    // ================================================================ azu27 第十一輪（Codex 抽查 A-3）：存回網址時，內容的拍攝時間照來源那張
+
+    private val taken = org.fossify.commons.helpers.AzuTakenKeep.Taken.Value(1684030830000L)
+    private val a = "/sdcard/DCIM/a.jpg"
+    private val b = "/sdcard/DCIM/b.jpg"
+
+    @Test
+    fun sourcePathFor_theEditedPhotoWithARealPath_isThatPath() {
+        assertEquals(a, AzuIntentGuard.sourcePathFor("file", a, null, outputIsSource = false, outputPath = b))
+        assertEquals(a, AzuIntentGuard.sourcePathFor("file", a, null, outputIsSource = true, outputPath = null))
+    }
+
+    @Test
+    fun sourcePathFor_aLibraryAddressThatResolves_isTheResolvedPath_notTheOutput() {
+        // 別的 App 給媒體庫的網址（對得回甲的實際路徑）要相簿裁切，輸出指到乙：來源是甲
+        assertEquals(a, AzuIntentGuard.sourcePathFor("content", "/external/images/media/7", a, outputIsSource = false, outputPath = b))
+    }
+
+    @Test
+    fun sourcePathFor_savingBackToTheEditedPhoto_usesThePathOfThatAddress() {
+        assertEquals(a, AzuIntentGuard.sourcePathFor("content", "/external/images/media/7", null, outputIsSource = true, outputPath = a))
+    }
+
+    @Test
+    fun sourcePathFor_anotherOutput_isNeverThePathOfThePhotoBeingOverwritten() {
+        // 別的 App 給的來源（網址，對不回路徑）裁切後寫到已經有別張照片的輸出位置：來源不知道，不能拿輸出位置那一張當來源
+        assertEquals(null, AzuIntentGuard.sourcePathFor("content", "/external/images/media/7", null, outputIsSource = false, outputPath = b))
+        assertEquals(null, AzuIntentGuard.sourcePathFor(null, null, null, outputIsSource = false, outputPath = b))
+    }
+
+    @Test
+    fun sourcePathFor_aNonFileAddress_isNotTakenAsAPath() {
+        // 網址的 path 那一段（/external/images/media/7）不是檔案路徑
+        assertEquals(null, AzuIntentGuard.sourcePathFor("content", "/external/images/media/7", null, outputIsSource = true, outputPath = null))
+        assertEquals(null, AzuIntentGuard.sourcePathFor("file", "", null, outputIsSource = false, outputPath = b))
+        // 對回來是空的也不算
+        assertEquals(null, AzuIntentGuard.sourcePathFor("content", "/external/images/media/7", "", outputIsSource = false, outputPath = b))
+    }
+
+    @Test
+    fun sourcePathFor_aResolvedPathCountsOnlyForContentAddresses() {
+        assertEquals(null, AzuIntentGuard.sourcePathFor(null, null, "/sdcard/DCIM/c.jpg", outputIsSource = false, outputPath = b))
+    }
+
+    @Test
+    fun editedTakenCode_isTheDateOfTheSource() {
+        val asked = ArrayList<String>()
+        assertEquals("v:1684030830000", AzuIntentGuard.editedTakenCode("/sdcard/DCIM/a.jpg") { asked.add(it); taken })
+        assertEquals(listOf("/sdcard/DCIM/a.jpg"), asked)
+    }
+
+    @Test
+    fun editedTakenCode_whatTheLibrarySaysIsRecordedAsIs() {
+        assertEquals("absent", AzuIntentGuard.editedTakenCode(a) { org.fossify.commons.helpers.AzuTakenKeep.Taken.Absent })
+        assertEquals("failed", AzuIntentGuard.editedTakenCode(a) { org.fossify.commons.helpers.AzuTakenKeep.Taken.Failed })
+        assertEquals("null", AzuIntentGuard.editedTakenCode(a) { org.fossify.commons.helpers.AzuTakenKeep.Taken.Null })
+    }
+
+    @Test
+    fun editedTakenCode_anUnknownSource_isRecordedAsUnknown() {
+        assertEquals("failed", AzuIntentGuard.editedTakenCode(null) { taken })
+    }
+
+    @Test
+    fun editedTakenCode_anUnknownSource_neverAsksTheLibrary() {
+        var asked = 0
+        AzuIntentGuard.editedTakenCode(null) { asked++; taken }
+        assertEquals("不知道路徑就不該查", 0, asked)
+    }
+
+    @Test
+    fun editedTakenCode_aLookupThatFails_isRecordedAsUnknown() {
+        assertEquals("failed", AzuIntentGuard.editedTakenCode("/sdcard/DCIM/a.jpg") { throw IllegalStateException("媒體庫查不了") })
+    }
+
+    @Test
+    fun editedTakenCode_unknownIsNeitherTheOverwrittenPhotosDate_norAnEmptyDate() {
+        // 寫進紀錄之後：不是「沒另外記」（那會退回用被蓋掉那一張的），也不是「知道是空的」（那會被寫進媒體庫）
+        val code = AzuIntentGuard.editedTakenCode(null) { taken }
+        val e = AzuDirectJournal.Entry(
+            "op", "/sdcard/DCIM/b.jpg", false, "b.jpg", "", 0L, "", 1L, "", false, 1L, "x", 2L, "t", 3L,
+            taken = "v:1500000000000", editedTaken = code,
+        )
+        assertEquals("failed", e.takenForEdited)
+        val unknown = AzuDirectJournal.takenOf(e.takenForEdited)
+        assertTrue(unknown is org.fossify.commons.helpers.AzuTakenKeep.Taken.Failed)
+        // 救回時（Android 8～10，留著的是這次寫進去的內容）：重新掃描，不寫任何值，也不讓掃描前那一筆（被蓋掉那張的）被放回去
+        val plan = AzuDirectRecover.planFor(AzuDirectRecover.Settled(e, e.takenForEdited, fresh = true), mayWrite = true)
+        assertEquals(org.fossify.commons.helpers.AzuTakenKeep.Taken.Absent, plan.keep)
+        assertTrue(plan.scan)
+        assertEquals(null, plan.check)
+    }
+
+    @Test
+    fun editor_recordsTheDateOfTheSource_whenSavingToAnAddress() {
+        val root = listOf(java.io.File("src/main/kotlin/org/fossify/gallery"), java.io.File("app/src/main/kotlin/org/fossify/gallery")).first { it.isDirectory }
+        val edit = java.io.File(root, "activities/EditActivity.kt").readText().replace("\r\n", "\n")
+        val toUri = edit.substringAfter("private fun saveBitmapToContentUri(").substringBefore("\n    private fun ")
+        val made = toUri.substringAfter("val target = AzuSafeWrite.DirectTarget(").substringBefore("val staged: File = encoded")
+        assertTrue(
+            "組網址目標的地方要另外記這次寫進去的內容的拍攝時間",
+            made.contains(
+                "                    editedTakenOf = {\n" +
+                    "                        val source = azuSourceUri\n" +
+                    "                        val resolved = try {\n" +
+                    "                            source?.takeIf { it.scheme == \"content\" }?.let { getRealPathFromURI(it) }\n" +
+                    "                        } catch (_: Exception) {\n" +
+                    "                            null\n" +
+                    "                        }\n" +
+                    "                        org.fossify.gallery.azu.AzuIntentGuard.editedTakenCode(\n" +
+                    "                            org.fossify.gallery.azu.AzuIntentGuard.sourcePathFor(source?.scheme, source?.path, resolved, uri == source, lockPath),\n" +
+                    "                        ) { path -> org.fossify.commons.helpers.AzuTakenKeep.before(this, path) }\n" +
+                    "                    },\n",
+            ),
+        )
+    }
 }
