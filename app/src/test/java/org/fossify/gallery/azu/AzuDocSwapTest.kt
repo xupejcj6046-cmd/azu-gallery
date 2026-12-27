@@ -155,11 +155,15 @@ class AzuDocSwapTest {
     }
 
     @Test
-    fun killedWhileSavingANewFile_recoveryRemovesUnfinishedTemp() {
-        // 另存成新檔名（原本沒有這個檔）時被砍：暫存檔一定是沒完成的新檔，刪掉
+    fun killedWhileSavingANewFile_theUnfinishedTempIsKeptAside_notDeleted() {
+        // 另存成新檔名（原本沒有這個檔）時被砍。原本：暫存檔一定是沒完成的新檔，刪掉。
+        // azu27 第十五輪（Codex 抽查第十四輪 B2，規則 (b)）改嚴：沒有另一份核對過的就不刪——改成看得到的名字留著，標「可能不完整」
         val docs = FakeDocs().apply { files[names.tmp] = "half".toByteArray() }
-        AzuDocSwap.recover(docs, names, proofOf(docs, hadTarget = false))
-        assertTrue(docs.files.isEmpty())
+        val kept = ArrayList<String>()
+        AzuDocSwap.recover(docs, names, proofOf(docs, hadTarget = false), kept = { name, _ -> kept.add(name) })
+        assertEquals(setOf("a-編輯後-可能不完整.jpg"), docs.files.keys)
+        assertArrayEquals("half".toByteArray(), docs.files["a-編輯後-可能不完整.jpg"])
+        assertEquals("要告訴使用者", listOf("a-編輯後-可能不完整.jpg"), kept)
     }
 
     // ---------------------------------------------------------------- azu27 第八輪（Codex 第 17 項）
@@ -520,14 +524,24 @@ class AzuDocSwapTest {
     }
 
     @Test
-    fun targetAndTemp_targetIsTheVerifiedNewContent_onlyThenTheTempIsDeleted() {
+    fun targetAndTemp_evenIfTheTargetLooksLikeTheNewContent_theTempIsNeverDeleted() {
+        // 原本：目標證明得了是新內容（暫存檔是多的一份）就刪暫存檔。
+        // azu27 第十五輪（Codex 抽查第十四輪 A3）改嚴：目標和暫存檔都在＝目標不是這次換上的（自己的交換換上之後暫存檔就不在了），
+        // 內容剛好一樣也可能是別人放的——暫存檔改成看得到的名字留著，目標不碰
         val docs = FakeDocs().apply {
             files["a.jpg"] = "new".toByteArray()
             files[names.tmp] = "new".toByteArray()
         }
-        assertEquals("刪掉沒用到的暫存檔", launch(docs))
-        assertEquals(setOf("a.jpg"), docs.files.keys)
-        assertTrue("多的一份收掉，不用說", keptNames.isEmpty())
+        var plan = AzuDocSwap.Plan()
+        assertEquals(
+            AzuDocSwap.DID_KEEP_EDITED,
+            AzuDocSwap.recover(docs, names, proofOf(docs), kept = { name, gone -> keptNames.add(name to gone) }, plan = plan, save = { plan = it; true }),
+        )
+        assertEquals(setOf("a.jpg", asideEdited), docs.files.keys)
+        assertArrayEquals("new".toByteArray(), docs.files["a.jpg"])
+        assertEquals("要告訴使用者", listOf(asideEdited to false), keptNames)
+        assertTrue("記下目標不是這次換上的（之後不碰、不收尾）", plan.hold)
+        assertEquals(asideEdited, plan.edited)
         assertTrue(AzuDocSwap.settled(docs, names))
     }
 

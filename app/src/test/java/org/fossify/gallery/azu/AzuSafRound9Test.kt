@@ -368,11 +368,12 @@ class AzuSafRound9Test {
         val viaSaf = all.substringAfter("fun replaceViaSaf(").substringBefore("internal fun writeSafRecord(")
         assertTrue(viaSaf.contains("if (AzuDocSwap.settled(docs, names)) journal?.delete()"))
         val recover = all.substringAfter("fun recoverSaf(").substringBefore("private fun decodes(")
-        // azu27 第十四輪（Codex 抽查第十三輪 B）：收紀錄搬到收尾之後（locked 的 drop），判斷照舊是同一個 settled
-        assertTrue(recover.contains("AzuDocSwap.settled(docs, names)\n                    }"))
-        assertTrue(recover.contains("locked(path, drop = { entry.delete() }) one@{"))
-        assertTrue(recover.contains("if (done && settled) drop()"))
-        assertTrue(recover.contains("if (did == AzuDocSwap.UNSURE) {"))
+        // azu27 第十四輪（Codex 抽查第十三輪 B）：收紀錄搬到收尾之後（locked 的 drop），判斷照舊是同一個 settled。
+        // azu27 第十五輪換寫法、更嚴：收尾和收紀錄都寫在同一段裡——同一個 settled，而且沒有延後（讀不到、收尾出錯）才收，
+        // 延後次數到了才照樣收（行為見 AzuSafRound15Test 的「每次開 App 都…」）；記不下來救回計畫的也整筆留著
+        assertTrue(recover.contains("if (AzuDocSwap.settled(docs, names) && (!deferred || final)) {\n                        entry.delete()"))
+        assertTrue(recover.contains("val deferred = later || !settled\n"))
+        assertTrue(recover.contains("if (did == AzuDocSwap.UNSURE || did == AzuDocSwap.NOT_SAVED) {"))
         assertFalse(all.contains("!docs.exists(names.tmp) && !docs.exists(names.old)"))
     }
 
@@ -511,7 +512,9 @@ class AzuSafRound9Test {
             "已經換上、舊檔還沒刪" to ("刪掉換下來的舊檔" to mapOf("a.jpg" to new.toList())),
             "還沒開始換、多了暫存檔" to (AzuDocSwap.DID_KEEP_EDITED to mapOf("a.jpg" to old.toList(), "a-編輯後.jpg" to new.toList())),
             "只剩舊檔名的原檔" to ("放回原檔" to mapOf("a.jpg" to old.toList())),
-            "只剩暫存檔" to ("刪掉沒存完的新檔" to emptyMap()),
+            // azu27 第十五輪（Codex 抽查第十四輪 B2，規則 (b)）改嚴：原本刪掉。只剩暫存檔一律不刪——紀錄完好、記著原本沒有這個檔、
+            // 暫存檔就是確認過的新內容（這裡的情況），把另存做完（換上目標）；其他改名留著（AzuDocSwapTest、AzuSafRound15Test）
+            "只剩暫存檔" to ("做完另存" to mapOf("a.jpg" to new.toList())),
             ONLY_TMP_OF_A_PHOTO to ("原檔不在了，那次編輯的結果改名留著" to mapOf("a-編輯後.jpg" to new.toList())),
         )
         for ((label, make) in leftovers()) {
@@ -559,7 +562,8 @@ class AzuSafRound9Test {
             "三個都在（原本的位置後來有了別的檔）" to
                 ("原本的位置有別的檔，原檔改名留著" to mapOf("a.jpg" to theirs.toList(), "a-原圖.jpg" to old.toList(), "a-編輯後.jpg" to new.toList())),
             "只剩舊檔名的原檔" to ("放回原檔" to mapOf("a.jpg" to old.toList())),
-            "只剩暫存檔" to ("刪掉沒存完的新檔" to emptyMap()),
+            // azu27 第十五輪改嚴（同上）：原本刪掉，現在把確認過的另存做完
+            "只剩暫存檔" to ("做完另存" to mapOf("a.jpg" to new.toList())),
             ONLY_TMP_OF_A_PHOTO to ("原檔不在了，那次編輯的結果改名留著" to mapOf("a-編輯後.jpg" to new.toList())),
         )
         assertEquals("每一種殘留都要有答案", leftovers().keys, expected.keys)

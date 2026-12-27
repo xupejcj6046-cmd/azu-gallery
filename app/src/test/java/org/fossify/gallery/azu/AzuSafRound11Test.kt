@@ -418,10 +418,12 @@ class AzuSafRound11Test {
     }
 
     @Test
-    fun damagedTemp_theKeptCopyIsOnlyRescanned() {
+    fun damagedTemp_theKeptCopyIsNotEvenRescanned() {
+        // 原本（第十一輪）：改名留著的那一份只重新掃描（不帶值）。
+        // azu27 第十五輪（Codex 抽查第十四輪 A1，規則 (c)）改嚴：證明不了的連重新掃描都不做（Android 8～10 的記憶卡上
+        // 重掃會把沒有 EXIF 的拍攝時間洗成檔案時間）；只收放回去的原檔那一筆
         val (_, items) = relaunchedAfterTheTempWasDamaged()
-        assertEquals(2, items.size)
-        assertOnlyRescanned("改名留著的那一份", itemOf(items, asideDamaged))
+        assertEquals(listOf("乙.jpg"), items.map { File(it.path).name })
     }
 
     @Test
@@ -435,10 +437,33 @@ class AzuSafRound11Test {
         val f = photo()
         savingAOverB(f)
         killedBetweenTheRenames(f)
-        relaunch(DirDocs(card).apply { unreadable = { it.endsWith(".azusave.tmp") } })
+        val docs = DirDocs(card).apply { unreadable = { it.endsWith(".azusave.tmp") } }
+        // azu27 第十五輪（Codex 抽查第十四輪 A1，規則 (a)）改嚴：原本讀不到就當成證明不了，馬上把原檔放回、暫存檔標「可能不完整」改名留著。
+        // 現在讀不到先延後（什麼都不動，紀錄留著）；連著延後到上限還是讀不到，才照證明不了處理（跟原本這一項釘的結果一樣）
+        repeat(AzuDocSwap.MAX_TRIES) {
+            assertTrue(relaunch(docs).isEmpty())
+            assertFalse("延後：還沒動", f.exists())
+            assertEquals(2, card.list()!!.size)
+            assertEquals(1, records().size)
+        }
+        // 延後到上限這一次：原檔放回原位、內容核對得上紀錄記的原檔，照原檔的值收尾（跟暫存檔對不上時同一條路，
+        // 見 damagedTemp_theOriginalIsSettledWithItsOwnTimeAndDate）。暫存檔改名時還讀不到，名字標「可能不完整」；
+        // 改名之後讀得到、內容核對得上紀錄記的新內容（這個假記憶卡只有暫存檔名讀不到），才照新內容收尾——有內容證明才寫日期（規則 (c)）
+        val last = relaunch(docs)
+        assertEquals(setOf("乙.jpg", asideDamaged), last.map { File(it.path).name }.toSet())
+        assertEquals(2, last.size)
+        val item = itemOf(last, "乙.jpg")
+        assertEquals("原檔的修改時間維持原本的", t0, item.time)
+        assertEquals(valueB, item.plan.keep)
+        assertEquals(valueB, item.plan.check)
+        val kept = itemOf(last, asideDamaged)
+        assertEquals("核對得上的編輯結果：原本的 + 1 秒", t0 + 1000L, kept.time)
+        assertEquals(valueA, kept.plan.keep)
+        assertEquals(valueA, kept.plan.check)
         assertArrayEquals(old, f.readBytes())
         assertArrayEquals("那次編輯的結果還在，檔名標成可能不完整", new, File(card, asideDamaged).readBytes())
         assertEquals(2, card.list()!!.size)
+        assertTrue("延後到上限：照證明不了處理完，紀錄收掉", records().isEmpty())
     }
 
     @Test
@@ -542,18 +567,29 @@ class AzuSafRound11Test {
 
     @Test
     fun alreadySwappedIn_butTheTargetCannotBeReadNow_theOldFileIsNotDeleted() {
-        val (_, docs) = relaunchedWhileTheSwappedInTargetCannotBeRead()
+        // azu27 第十五輪（Codex 抽查第十四輪 A1，規則 (a)）改嚴：原本這一次就把原檔改名留著（讀不到當成證明不了）。
+        // 現在讀不到先延後：不刪、不改名、紀錄留著，下次再看（延後有上限，見下一項）
+        val (f, docs) = relaunchedWhileTheSwappedInTargetCannotBeRead()
         assertTrue("證明不了就不刪", docs.deleted.isEmpty())
-        assertArrayEquals("換下來的原檔改成看得到的名字留著", old, File(card, asideOriginal).readBytes())
-        assertEquals(setOf("乙.jpg", asideOriginal), card.list()!!.toSet())
+        assertArrayEquals("換下來的原檔還在", old, oldFile().readBytes())
+        assertArrayEquals(new, f.readBytes())
+        assertEquals(2, card.list()!!.size)
+        assertEquals(1, records().size)
     }
 
     @Test
     fun alreadySwappedIn_butTheTargetCannotBeReadNow_theOriginalIsNotLeftUnderAHiddenName() {
-        // 不等下次：目標一直讀不到的話，原檔會一直藏在看不到的舊檔名上
-        relaunchedWhileTheSwappedInTargetCannotBeRead()
+        // 目標一直讀不到的話，原檔不能一直藏在看不到的舊檔名上。
+        // azu27 第十五輪改嚴：原本第一次就改名留著；現在先延後，延後到上限（MAX_TRIES）還是讀不到才改名留著、紀錄收掉
+        val (_, docs) = relaunchedWhileTheSwappedInTargetCannotBeRead()
+        repeat(AzuDocSwap.MAX_TRIES - 1) { relaunch(docs) }
+        assertTrue("還在延後", toldOriginal.isEmpty())
+        relaunch(docs)
         assertTrue(card.list()!!.none { it.endsWith(".azuold.tmp") })
+        assertArrayEquals("換下來的原檔改成看得到的名字留著", old, File(card, asideOriginal).readBytes())
         assertEquals(listOf(listOf<String?>(card.path, "乙.jpg", asideOriginal, null)), toldOriginal)
+        assertTrue("證明不了就不刪", docs.deleted.isEmpty())
+        assertTrue(records().isEmpty())
     }
 
     @Test
@@ -566,7 +602,8 @@ class AzuSafRound11Test {
         assertEquals(t0 + 1000L, f.lastModified())
         assertEquals(valueA, items.single().plan.keep)
         assertTrue(records().isEmpty())
-        assertArrayEquals("留著的原檔第二次也沒有被動", old, File(card, asideOriginal).readBytes())
+        // azu27 第十五輪改嚴：原本第一次就把原檔改名留著、第二次不動它。現在第一次延後，第二次讀回目標核對得上新內容，才刪換下來的原檔
+        assertEquals(listOf("乙.jpg"), card.list()!!.toList())
     }
 
     @Test
@@ -620,7 +657,8 @@ class AzuSafRound11Test {
             writeBytes(old)
             setLastModified(t0)
         }
-        assertTrue(AzuSafeWrite.writeSafRecord(File(safDir(), "1a.txt"), card.path + "\n" + names.encode()))
+        // azu27 第十五輪：紀錄檔名要對得上資料夾和暫存檔名（存檔時就是這樣算的；對不上的整筆不動）。原本手寫 1a.txt
+        assertTrue(AzuSafeWrite.writeSafRecord(File(safDir(), AzuSafeWrite.safRecordName(card.path, names.tmp)), card.path + "\n" + names.encode()))
         return relaunch()
     }
 
@@ -678,12 +716,12 @@ class AzuSafRound11Test {
     }
 
     @Test
-    fun onlyTheTempLeft_thatDoesNotMatchTheRecord_isOnlyRescanned_withoutAnyDate() {
-        // 同一個現場、內容對不上（證明不了是那次的完整新內容）：照舊保守——只重新掃描，不帶時間、不登記
+    fun onlyTheTempLeft_thatDoesNotMatchTheRecord_isNotEvenRescanned() {
+        // 同一個現場、內容對不上（證明不了是那次的完整新內容）：原本只重新掃描，不帶時間、不登記。
+        // azu27 第十五輪（Codex 抽查第十四輪 A1，規則 (c)）改嚴：連重新掃描都不做；檔案時間也不動
         val items = relaunchedWithOnlyTheTempLeft { it.writeBytes(damaged) }
-        assertEquals(listOf(asideDamaged), items.map { File(it.path).name })
-        assertOnlyRescanned("可能不完整的那一份", itemOf(items, asideDamaged))
-        assertFalse(itemOf(items, asideDamaged).confirmed)
+        assertTrue(items.isEmpty())
+        assertNotEquals(t0 + 1000L, File(card, asideDamaged).lastModified())
     }
 
     @Test
@@ -699,13 +737,16 @@ class AzuSafRound11Test {
     }
 
     @Test
-    fun onlyTheTempLeft_ofANewFile_isStillRemoved_andNothingIsSaid() {
-        // 另存成新檔名（原本沒有這個檔）沒存完：照舊刪掉暫存檔
+    fun onlyTheTempLeft_ofANewFile_theConfirmedSaveIsFinished_andNothingIsSaid() {
+        // 另存成新檔名（原本沒有這個檔）沒存完：原本照舊刪掉暫存檔。
+        // azu27 第十五輪（Codex 抽查第十四輪 B2，規則 (b)）改嚴：只剩暫存檔一律不刪。這裡紀錄完好、暫存檔就是確認過的新內容
+        // （被砍在唯一那次改名之前）：把另存做完（換上目標），不用另外告訴使用者
         val f = File(card, "新檔.jpg")
         killedAtRename(f, 1, newFileTime = t0)
         assertEquals("只有暫存檔", 1, card.list()!!.size)
         relaunch()
-        assertTrue(card.list()!!.isEmpty())
+        assertEquals(listOf("新檔.jpg"), card.list()!!.toList())
+        assertArrayEquals(new, f.readBytes())
         assertTrue(toldEdited.isEmpty())
         assertTrue(records().isEmpty())
     }
@@ -726,13 +767,14 @@ class AzuSafRound11Test {
         }
         val safe = code("azu/AzuSafeWrite.kt")
         val recoverIn = safe.substringAfter("    internal fun recoverSafIn(").substringBefore("    /** 資料夾裡這個檔現在的大小和雜湊")
-        // azu27 第十四輪（Codex 抽查第十三輪 B）：多帶紀錄完不完整
-        pin(recoverIn, "救回：認內容是真的去讀資料夾裡那個名字", "val proof = AzuDocSwap.Proof(meta, unsure = record?.intact == false) { name -> hashOfDoc(docs, name) }")
-        pin(recoverIn, "救回：把認內容的交給 recover", "val did = AzuDocSwap.recover(\n                            docs, names, proof,")
-        // azu27 第十三輪（Codex 抽查第十二輪 A1）：改名留著的那一份交給 keptEdit（證明得了是完整新內容的照登記的日期收尾，
-        // 其他的照舊只重新掃描；兩種都會加進要掃描的清單，行為見 AzuSafRound13Test）
-        pin(recoverIn, "救回：改名留著的編輯結果要重新掃描", "kept = { edited, originalGone ->\n                                // 沒換上、改了名字留著的那次編輯結果：也要讓相簿看得到，並告訴使用者\n                                keptEdit(edited)")
-        pin(recoverIn, "救回：改名留著的編輯結果要告訴使用者", "editedAside(parentPath, names.target, edited, originalGone)")
+        // azu27 第十四輪（Codex 抽查第十三輪 B）：多帶紀錄完不完整。azu27 第十五輪：寫法、縮排跟著換（紀錄讀不懂的走不到這裡）
+        pin(recoverIn, "救回：認內容是真的去讀資料夾裡那個名字", "val proof = AzuDocSwap.Proof(meta, unsure = !record.intact) { name -> hashOfDoc(docs, name) }")
+        pin(recoverIn, "救回：把認內容的交給 recover", "val did = AzuDocSwap.recover(\n                        docs, names, proof,")
+        // azu27 第十三輪（Codex 抽查第十二輪 A1）：改名留著的那一份交給 keptEdit。
+        // azu27 第十五輪（Codex 抽查第十四輪 A1，規則 (c)）換成更嚴的：改名留著的名字記在救回計畫裡，收尾時在它現在的名字上讀回核對，
+        // 證明得了才照那次登記的收尾，證明不了的不再重新掃描（行為見 AzuSafRound15Test）
+        pin(recoverIn, "救回：改名留著的編輯結果核對得上才收尾", "if (edited != null && !plan.doneEdited && there(edited) &&\n                            sure(proof.of(edited)) == AzuDocSwap.Match.YES\n")
+        pin(recoverIn, "救回：改名留著的編輯結果要告訴使用者", "kept = { edited, originalGone ->\n                            try {\n                                editedAside(parentPath, names.target, edited, originalGone)")
         val recover = safe.substringAfter("    internal fun recoverSaf(").substringBefore("    internal fun recoverSafIn(")
         pin(recover, "開 App 那一層把通知接下去", "editedAside = editedAside, setAside = setAside,")
         val temp = code("azu/AzuTempFiles.kt")
@@ -789,12 +831,15 @@ class AzuSafRound11Test {
     }
 
     @Test
-    fun settle_alsoGetsTheFilesThatWereRenamedAndKept() {
+    fun settle_doesNotGetTheRenamedFilesThatCannotBeProven() {
+        // 原本：改名留著的那一份（可能不完整）也交出去重新掃描。
+        // azu27 第十五輪（Codex 抽查第十四輪 A1，規則 (c)）改嚴：證明不了的不交出去（不重掃）；放回去的原檔證明得了，照樣交
         val f = halfSwapped()
         tmpFile().writeBytes(damaged)
         val got = ArrayList<List<AzuDirectRecover.Item>>()
         relaunchSettling { got.add(it) }
-        assertEquals(setOf(f.name, asideDamaged), got.single().map { File(it.path).name }.toSet())
+        assertEquals(setOf(f.name), got.single().map { File(it.path).name }.toSet())
+        assertTrue(File(card, asideDamaged).isFile)
     }
 
     @Test
@@ -806,13 +851,17 @@ class AzuSafRound11Test {
     }
 
     @Test
-    fun settle_stillRuns_whenTheContentCannotBeConfirmedYet() {
-        // 換上了但讀不到（紀錄留著下次再看）：這一次動過的路徑照樣要在鎖裡交出去重新掃描
+    fun settle_waits_whenTheContentCannotBeConfirmedYet() {
+        // 換上了但讀不到（紀錄留著下次再看）：原本這一次動過的路徑照樣要在鎖裡交出去重新掃描。
+        // azu27 第十五輪（Codex 抽查第十四輪 A1，規則 (c)）改嚴：證明不了就不交出去（不重掃），等下次讀得到、核對過再收尾
         val f = halfSwapped()
         val got = ArrayList<List<AzuDirectRecover.Item>>()
         relaunchSettling(DirDocs(card).apply { unreadable = { it == "乙.jpg" } }) { got.add(it) }
-        assertEquals(listOf(f), got.single().map { File(it.path) })
+        assertTrue(got.isEmpty())
         assertEquals(1, records().size)
+        relaunchSettling { got.add(it) }
+        assertEquals(listOf(f), got.single().map { File(it.path) })
+        assertTrue(records().isEmpty())
     }
 
     @Test
@@ -1021,23 +1070,28 @@ class AzuSafRound11Test {
         val safe = code("azu/AzuSafeWrite.kt")
         val recoverIn = safe.substringAfter("    internal fun recoverSafIn(").substringBefore("    /** 資料夾裡這個檔現在的大小和雜湊")
         pin(recoverIn, "救回：每一筆記下鎖裡看到的寫入次數和檔案身分", "            writeGen(path), idOf(path),\n        )")
+        // azu27 第十五輪換寫法：收尾、收紀錄、延後都寫在鎖裡那一段（locked 只剩「操作鎖在外、寫入鎖在裡」），四根釘子跟著換，
+        // 另外要求順序：鎖 → 這一筆的路徑交給收尾 → 收尾沒出錯（而且沒有延後）才收紀錄
         pin(
             recoverIn, "救回：操作鎖在外、寫入鎖在裡",
-            // azu27 第十四輪（Codex 抽查第十三輪 B）：多一個收紀錄的 drop，收尾做完才收（見下面「收尾之後才收紀錄」）
-            "fun locked(path: String, drop: () -> Unit, block: () -> Boolean) = AzuPhotoOp.run(path) {\n            synchronized(lockFor(path)) {\n                val from = out.size\n",
+            "fun locked(path: String, block: () -> Unit) = AzuPhotoOp.run(path) {\n            synchronized(lockFor(path)) { block() }\n",
         )
         pin(
             recoverIn, "救回：放掉鎖之前把這一筆動到的路徑交給收尾",
-            "                } finally {\n                    val mine = out.subList(from, out.size).toList()\n                    if (mine.isNotEmpty()) {\n" +
-                "                        try {\n                            settle(mine)\n",
+            "                    val mine = out.subList(from, out.size).toList()\n",
         )
-        pin(recoverIn, "救回：一筆紀錄整段在鎖裡", "locked(path, drop = { entry.delete() }) one@{\n                        val proof = AzuDocSwap.Proof(meta, unsure = record?.intact == false) { name -> hashOfDoc(docs, name) }\n")
+        pin(recoverIn, "救回：一筆紀錄整段在鎖裡", "                locked(path) one@{\n")
         // azu27 第十四輪（Codex 抽查第十三輪 B）：收尾做完（沒出錯）才收紀錄，收紀錄在鎖裡
         pin(
             recoverIn, "救回：收尾之後才收紀錄",
-            "                        try {\n                            settle(mine)\n                        } catch (_: Exception) {\n                            settled = false\n" +
-                "                        }\n                    }\n                }\n                if (done && settled) drop()\n",
+            "                    val settled = mine.isEmpty() || try {\n                        settle(mine)\n                        true\n                    } catch (_: Exception) {\n                        false\n                    }\n",
         )
+        run {
+            val lock = recoverIn.indexOf("                locked(path) one@{\n")
+            val mine = recoverIn.indexOf("                    val mine = out.subList(from, out.size).toList()\n")
+            val drop = recoverIn.indexOf("if (AzuDocSwap.settled(docs, names) && (!deferred || final)) {\n                        entry.delete()")
+            if (!(lock in 0 until mine && mine < drop)) wrong.add("救回：鎖、收尾、收紀錄的順序不對")
+        }
         if (recoverIn.contains("return@forEach\n                        }") || recoverIn.contains("warn = true)\n                            return@forEach")) {
             wrong.add("救回：鎖裡面不能直接跳到下一筆（收尾會被跳過）")
         }
@@ -1045,10 +1099,12 @@ class AzuSafRound11Test {
         pin(recover, "開 App 那一層：收尾沒有預設值", "        settle: (List<AzuDirectRecover.Item>) -> Unit,\n")
         pin(recover, "開 App 那一層：把收尾接下去", "settle = settle, editedAside = editedAside, setAside = setAside,")
         val temp = code("azu/AzuTempFiles.kt")
-        pin(temp, "開 App：收尾交給跟直接寫救回同一段", "settle = { items -> AzuDirectRecover.settleItems(app, items) },")
+        // azu27 第十五輪（Codex 抽查第十四輪 B1）換成更嚴的：收尾沒做完要讓救回知道（丟例外）
+        pin(temp, "開 App：收尾交給跟直接寫救回同一段", "settle = { items -> check(AzuDirectRecover.settleItems(app, items)) { \"收尾沒做完\" } },")
         if (temp.contains("AzuDirectRecover.settleItems(app, fixed)")) wrong.add("開 App：還在全部做完之後才收尾")
         val rec = code("azu/AzuDirectRecover.kt")
-        val settle = rec.substringAfter("    internal fun settleItems(app: Context, all: List<Item>) {").substringBefore("    fun recover(")
+        // azu27 第十五輪：收尾回報有沒有做完，開頭跟著換
+        val settle = rec.substringAfter("    internal fun settleItems(app: Context, all: List<Item>): Boolean {").substringBefore("    fun recover(")
         pin(
             settle, "收尾：認的是檔案的樣子、寫入次數、身分",
             "val still: (Item) -> Boolean = {\n                stillRecovered(it, seenOf(File(it.path)), AzuSafeWrite.writeGen(it.path), AzuTakenKeep.fileId(it.path))\n            }",

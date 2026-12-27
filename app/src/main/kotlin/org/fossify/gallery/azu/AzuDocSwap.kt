@@ -35,6 +35,13 @@ import java.io.OutputStream
  *   新內容確認好、要開始交換之前再補記它的大小和雜湊（[replace] 的 ready）。換到一半被砍掉、下次開 App 救回之後，
  *   靠它認出現在留著的是哪一份（[leftAfter]），補修改時間、對拍攝時間（AzuSafeWrite.recoverSaf）。
  *   原本救回之後只重新掃描：新內容的修改時間停在寫暫存檔的那一刻（不是「原本的 + 1 秒」），媒體庫的拍攝時間照掃描的結果。
+ *
+ * azu27 第十五輪（Codex 抽查第十四輪 A1～A3、B1、B2；見決策紀錄「第十五輪審查修正（一）」）：第 12～14 輪每輪只補被點名的那一個情況，
+ * 根本原因有兩個——跨次開 App 要記得的判斷只存在記憶體（[Plan]），「不知道」被預設成「沒有／完整／可以刪」。這輪三條規則所有入口一起套：
+ * (a) 不知道就當作有、當作不完整：保留、延後，不刪、不改日期（紀錄不可信見 [Record.decode]；檔名對不上見 [Names.wellFormed]）。
+ * (b) 刪任何一份之前，另一份一定已經讀回核對成功（[replace] 的 confirm；[recover] 不再刪暫存檔）。
+ * (c) 寫日期之前一定要有內容證明；證明不了的只保留，不重掃、不寫日期（AzuSafeWrite.recoverSafIn）。
+ * 跨次開 App 要記得的判斷（目標不是這次換上的、改名留著的新名字、說過了沒、收尾過了沒、延後幾次）一律先寫進紀錄再動檔。
  */
 object AzuDocSwap {
 
@@ -64,8 +71,95 @@ object AzuDocSwap {
                 Names(target, ".${AzuNames.tmpStem(target)}.$unique.azusave.tmp", ".${AzuNames.tmpStem(target)}.$unique.azuold.tmp")
 
             fun decode(s: String): Names? = s.split('\n').takeIf { it.size >= 3 }?.let { Names(it[0], it[1], it[2]) }
+
+            private const val TMP_END = ".azusave.tmp"
+            private const val OLD_END = ".azuold.tmp"
+        }
+
+        /**
+         * 三個檔名合不合同一次交換的命名規則（azu27 第十五輪，規則 (a)）：暫存檔是「.前綴.序號.azusave.tmp」、舊檔是同一個名字換成
+         * .azuold.tmp、前綴是目標檔名的開頭（[forTarget]；azu26 的寫法是目標檔名的前 80 個字，一樣是開頭）。
+         * 對不上＝紀錄的檔名那幾行壞了：照它動檔會動到別的檔，救回時整筆留著不動（原本照樣動）
+         */
+        fun wellFormed(): Boolean {
+            if (target.isEmpty() || target.contains('/') || !tmp.startsWith(".") || !tmp.endsWith(TMP_END) || tmp.contains('/')) return false
+            if (old != tmp.dropLast(TMP_END.length) + OLD_END) return false
+            val mid = tmp.substring(1, tmp.length - TMP_END.length)
+            val stem = mid.substringBeforeLast('.', "")
+            val unique = mid.substringAfterLast('.', "")
+            return stem.isNotEmpty() && unique.isNotEmpty() && target.startsWith(stem)
         }
     }
+
+    /**
+     * 救回計畫（azu27 第十五輪）：跨次開 App 要記得的判斷，一律先寫進紀錄（[Record]）再動檔。原本這些只存在記憶體裡，
+     * 被砍掉、改名誤報失敗之後，下次開 App 看到的現場少了一份資訊，「不知道」又被當成「沒有」——例如原圖改名留著之後，
+     * 下次只看到目標和暫存檔，就把別人放的目標當成自己換上的新內容（Codex 抽查第十四輪 A3）。
+     * - [hold]：目標不是這次交換換上的（別人放的、還沒開始換的原檔）：不碰、不收尾。
+     * - [back]：目標是救回時放回去的原檔：證明得了就照原檔收尾。
+     * - [original]／[edited]：原檔、那次編輯的結果改名留著的名字（改名之前先記）。
+     * - [toldOriginal]／[toldEdited]：已經告訴使用者了（不重複通知）。
+     * - [doneTarget]／[doneOriginal]／[doneEdited]：已經收尾過了（還有檔沒改成名字、紀錄留著的時候，下次不重做）。
+     * - [tries]：因為讀不到內容、收尾出錯延後了幾次；到 [MAX_TRIES] 就不再延後，證明不了的照證明不了處理（不會每次開 App 都重做）
+     */
+    data class Plan(
+        val hold: Boolean = false,
+        val back: Boolean = false,
+        val original: String? = null,
+        val edited: String? = null,
+        val toldOriginal: Boolean = false,
+        val toldEdited: Boolean = false,
+        val doneTarget: Boolean = false,
+        val doneOriginal: Boolean = false,
+        val doneEdited: Boolean = false,
+        val tries: Int = 0,
+    ) {
+        fun encode(): String {
+            val bits = listOf(hold, back, toldOriginal, toldEdited, doneTarget, doneOriginal, doneEdited)
+                .foldIndexed(0) { i, acc, b -> if (b) acc or (1 shl i) else acc }
+            return listOf(TAG, bits, enc(original), enc(edited), tries).joinToString("|")
+        }
+
+        companion object {
+            private const val TAG = "p"
+
+            /** 看不懂回傳 null */
+            fun decode(line: String?): Plan? = try {
+                val p = line?.split('|')
+                if (p == null || p.size != 5 || p[0] != TAG) {
+                    null
+                } else {
+                    val bits = p[1].toIntOrNull()?.takeIf { it in 0..127 }
+                    val tries = p[4].toIntOrNull()?.takeIf { it >= 0 }
+                    val original = dec(p[2])
+                    val edited = dec(p[3])
+                    fun bit(i: Int) = bits != null && bits and (1 shl i) != 0
+                    if (bits == null || tries == null || original == BAD || edited == BAD) null
+                    else Plan(bit(0), bit(1), original, edited, bit(2), bit(3), bit(4), bit(5), bit(6), tries)
+                }
+            } catch (e: Exception) {
+                null
+            }
+
+            private const val BAD = "/"
+
+            private fun enc(name: String?): String = name?.let { java.net.URLEncoder.encode(it, "UTF-8") } ?: ""
+
+            /** 空的是 null；解不開、不像一個檔名（有 /、空白）的回傳 [BAD] */
+            private fun dec(s: String): String? {
+                if (s.isEmpty()) return null
+                val name = try {
+                    java.net.URLDecoder.decode(s, "UTF-8")
+                } catch (e: Exception) {
+                    return BAD
+                }
+                return if (name.isBlank() || name.contains('/')) BAD else name
+            }
+        }
+    }
+
+    /** 延後幾次之後不再延後（[Plan.tries]） */
+    const val MAX_TRIES = 3
 
     /**
      * 交換紀錄多記的一行（azu27 第十輪，Codex 抽查 A4、(b)）。換到一半被砍掉、下次開 App 救回之後，靠它補修改時間、對媒體庫的拍攝時間。
@@ -124,34 +218,53 @@ object AzuDocSwap {
     }
 
     /**
-     * 一筆交換紀錄：資料夾、三個檔名，第五行是 [Meta]（舊版的紀錄沒有那一行，照樣讀得進來）。
-     * azu27 第十四輪（Codex 抽查第十三輪 B）：有 [Meta] 的多寫第六行，前五行的 SHA-256（[SEAL]）。
-     * [intact]：讀的時候這筆看起來完好——m2 的第六行對得上、兩個時間合規則（[Meta.timesAgree]，m1 也看）、
-     * 第五行有字的讀得懂。不完好的：[meta] 一律不信（null：不補時間、不登記拍攝時間），救回時也當成「原本可能有檔」
-     * （[Proof.unsure]：只剩暫存檔的時候不刪，改名留著）。原本只看欄位是不是數字，時間壞成另一個數字照樣寫進去
+     * 一筆交換紀錄：資料夾、三個檔名，第五行是 [Meta]，接著是救回計畫（[Plan]，有才寫），最後一行是前面所有行的 SHA-256（[SEAL]）。
+     * azu27 第十四輪（Codex 抽查第十三輪 B）加了檢查碼。
+     * azu27 第十五輪（Codex 抽查第十四輪 B2，規則 (a)）：[intact]（可信）只有一種——m2、兩個時間合規則（[Meta.timesAgree]）、
+     * 最後一行的檢查碼對得上前面每一行。其他一律不可信：截斷成剛好四行、真正的四行舊紀錄（azu26）、m1（第十三輪以前）、
+     * 任何一欄壞掉。不可信的 [meta] 是 null（不補時間、不登記拍攝時間），救回時也當成「原本可能有檔」（[Proof.unsure]）。
+     * 原本「四行以內」算完整：第五、六行整行不見的紀錄被當成「原本沒有檔」，只剩的暫存檔（那次編輯唯一的一份）直接刪掉。
+     * 不可信的紀錄讀進來的原文留在 [raw]：寫回去時原文照留、計畫接在最後一行（[encode]），不會因為寫回去就變成可信的
      */
-    data class Record(val parentPath: String, val names: Names, val meta: Meta? = null, val intact: Boolean = true) {
+    data class Record(
+        val parentPath: String,
+        val names: Names,
+        val meta: Meta? = null,
+        val intact: Boolean = true,
+        val plan: Plan = Plan(),
+        val raw: String? = null,
+    ) {
         fun encode(): String {
-            val body = parentPath + "\n" + names.encode() + (meta?.let { "\n" + it.encode() } ?: "")
-            return if (meta == null) body else body + "\n" + SEAL + AzuHash.sha256(body.toByteArray(Charsets.UTF_8))
+            val tail = if (plan == Plan()) "" else "\n" + plan.encode()
+            if (!intact || meta == null) {
+                return (raw ?: (parentPath + "\n" + names.encode() + (meta?.let { "\n" + it.encode() } ?: ""))) + tail
+            }
+            val body = parentPath + "\n" + names.encode() + "\n" + meta.encode() + tail
+            return body + "\n" + SEAL + AzuHash.sha256(body.toByteArray(Charsets.UTF_8))
         }
 
         companion object {
-            /** 第六行的開頭 */
+            /** 最後一行的開頭 */
             private const val SEAL = "k|"
 
             /** 看不懂（檔名不滿三行）回傳 null */
             fun decode(text: String): Record? {
-                val names = Names.decode(text.substringAfter('\n')) ?: return null
-                val lines = text.split('\n')
+                var lines = text.split('\n')
+                // 不可信的紀錄，救回時把計畫接在最後一行（見 [encode]）
+                val appended = if (lines.size > 4) Plan.decode(lines.last()) else null
+                if (appended != null) lines = lines.dropLast(1)
+                if (lines.size < 4) return null
+                val names = Names(lines[1], lines[2], lines[3])
                 val meta = Meta.decode(lines.getOrNull(4))
-                val intact = when {
-                    lines.size <= 4 -> true
-                    meta == null -> false
-                    lines[4].startsWith("m1|") -> meta.timesAgree
-                    else -> meta.timesAgree && lines.getOrNull(5) == SEAL + AzuHash.sha256(lines.take(5).joinToString("\n").toByteArray(Charsets.UTF_8))
+                val inner = if (lines.size == 7) Plan.decode(lines[5]) else null
+                val sealed = appended == null && meta != null && lines[4].startsWith("m2|") && meta.timesAgree &&
+                    (lines.size == 6 || (lines.size == 7 && inner != null)) &&
+                    lines.last() == SEAL + AzuHash.sha256(lines.dropLast(1).joinToString("\n").toByteArray(Charsets.UTF_8))
+                return if (sealed) {
+                    Record(lines[0], names, meta, true, inner ?: Plan())
+                } else {
+                    Record(lines[0], names, null, false, appended ?: Plan(), raw = lines.joinToString("\n"))
                 }
-                return Record(lines[0], names, meta.takeIf { intact }, intact)
             }
         }
     }
@@ -174,6 +287,11 @@ object AzuDocSwap {
          * （azu27 第八輪，Codex 第 12 項；原本會把它改成舊檔名、換上新內容之後刪掉）
          */
         appeared: () -> Unit = {},
+        /**
+         * 新內容換上目標的名字之後、刪換下來的原檔之前叫（azu27 第十五輪，規則 (b)）：讀回目標，核對得上新內容才回傳 true。
+         * 核對不了就不刪原檔（紀錄因為舊檔還在不會收，下次開 App 照紀錄處理）。原本換上就刪，沒有讀回來看過
+         */
+        confirm: () -> Boolean = { true },
     ): AzuSafeWrite.Result {
         // 一開始目標在不在（同一個來源看兩次才比得出來）。azu27 第九輪（Codex 抽查第 6 項）：查不出來的再查一次；
         // 還是查不出來就不開始（還沒記、還沒建任何檔），回傳 NO_DIRECT_ACCESS 讓呼叫的人走原本的寫法。
@@ -215,9 +333,13 @@ object AzuDocSwap {
             }
             Seen.NO -> {
                 // 原檔不在（另存成新檔名）：直接改名就好
-                if (safe { docs.rename(names.tmp, names.target) }) return AzuSafeWrite.Result.OK
-                safe { docs.delete(names.tmp) }
-                return AzuSafeWrite.Result.NO_DIRECT_ACCESS
+                if (renamed(docs, names.tmp, names.target)) return AzuSafeWrite.Result.OK
+                // azu27 第十五輪：確定暫存檔還在、目標還空著，才收暫存檔、退回原本的寫法；確認不了就都留著（紀錄還在，下次開 App 照紀錄處理）
+                if (seenOf(docs, names.tmp) == Seen.YES && seenOf(docs, names.target) == Seen.NO) {
+                    safe { docs.delete(names.tmp) }
+                    return AzuSafeWrite.Result.NO_DIRECT_ACCESS
+                }
+                return AzuSafeWrite.Result.FAILED
             }
             Seen.YES -> Unit
         }
@@ -230,19 +352,26 @@ object AzuDocSwap {
             }
             return AzuSafeWrite.Result.FAILED
         }
-        if (!safe { docs.rename(names.target, names.old) }) {
-            safe { docs.delete(names.tmp) }
-            return AzuSafeWrite.Result.NO_DIRECT_ACCESS
+        // azu27 第十五輪：改名都走 [renamed]（系統回報失敗時再查一次，其實改成了就照改成了往下做）
+        if (!renamed(docs, names.target, names.old)) {
+            // 確定原檔還在原本的名字上、舊檔名還空著，才收暫存檔、退回原本的寫法。確認不了（原檔可能已經改成舊檔名了）就都留著，
+            // 回傳 FAILED（不讓呼叫的人直接寫目標），下次開 App 照紀錄處理。原本一律收暫存檔、退回直接寫
+            if (seenOf(docs, names.target) == Seen.YES && seenOf(docs, names.old) == Seen.NO) {
+                safe { docs.delete(names.tmp) }
+                return AzuSafeWrite.Result.NO_DIRECT_ACCESS
+            }
+            return AzuSafeWrite.Result.FAILED
         }
-        if (!safe { docs.rename(names.tmp, names.target) }) {
+        if (!renamed(docs, names.tmp, names.target)) {
             // 換不上：原檔改回原名，什麼都沒變
-            if (safe { docs.rename(names.old, names.target) }) {
+            if (renamed(docs, names.old, names.target)) {
                 safe { docs.delete(names.tmp) }
                 return AzuSafeWrite.Result.NO_DIRECT_ACCESS
             }
             return AzuSafeWrite.Result.FAILED   // 兩個都留著，下次開 App recover() 再處理
         }
-        safe { docs.delete(names.old) }
+        // azu27 第十五輪（規則 (b)）：讀回目標核對得上新內容，才刪換下來的原檔
+        if (safe { confirm() }) safe { docs.delete(names.old) }
         return AzuSafeWrite.Result.OK
     }
 
@@ -307,16 +436,19 @@ object AzuDocSwap {
 
     /**
      * 下次開 App 照紀錄修：回傳做了什麼（給紀錄用）。
-     * [setAside]：原檔改成看得到的名字留著的時候叫（原檔現在的名字、新內容現在的名字——沒改成、沒有這一份是 null）：
-     * 原本的位置有了別的檔，或證明不了那個位置現在的檔就是那次存的新內容。
-     * [kept]（azu27 第十一輪）：那次編輯的結果沒有換上、改成看得到的名字留著的時候叫（它現在的名字、原檔是不是已經不在了）。
-     * [touched]（azu27 第十三輪，Codex 抽查第十二輪 A3）：這次真的把一個檔改名放到目標的名字上（換上新內容、放回原檔）的時候叫。
-     * 呼叫的地方只照這個決定要不要請系統重新掃描目標，不再看回傳的字樣——原本列舉「哪些字樣算有動到」，漏掉了三個檔都在、
-     * 目標證明不了是新內容那幾條：目標是別人放的、這次完全沒碰，也被送去重掃（改名一直失敗的話每次開 App 都重掃）。
+     * [setAside]：原檔改成看得到的名字留著的時候叫（原檔現在的名字、新內容現在的名字——沒改成、沒有這一份、之前說過了是 null）。
+     * [kept]（azu27 第十一輪）：那次編輯的結果改成看得到的名字留著、沒跟著 [setAside] 一起說的時候叫（它現在的名字、原檔是不是已經不在了）。
+     * [touched]（azu27 第十三輪）：這次真的把一個檔改名放到目標的名字上的時候叫。
      *
-     * azu27 第十一輪（Codex 抽查 A-1）：要刪原檔、要拿暫存檔換上之前，先用 [proof] 證明那一份就是紀錄記的新內容。
-     * 原本先換、先刪，之後才比雜湊（[leftAfter]）：暫存檔在中斷之後壞掉的會被換上、原檔跟著刪掉；
-     * 原本的位置後來被放了別的檔、暫存檔又不在的，原檔直接被當成「換下來的舊檔」刪掉——比出來不對也來不及了。
+     * azu27 第十五輪（見決策紀錄「第十五輪審查修正（一）」）：
+     * - [plan]／[save]：跨次開 App 要記得的判斷（[Plan]）。要動檔之前先 [save]；記不下來就不動（回傳 [NOT_SAVED]）。
+     *   改名留著的名字先記才改名：改成了卻在說出來之前被砍掉，下次開 App 照記下的名字找回來、補說一次，不再當成「不見了」。
+     * - 目標和暫存檔都在（三個都在、或目標和暫存檔）：目標一律不是這次換上的——先記 [Plan.hold] 再把原檔、暫存檔改名留著，
+     *   目標永遠不碰、不收尾，暫存檔永遠不刪（規則 (b)）。原本目標「證明得了是新內容」就刪暫存檔：別人放了一模一樣的檔時，
+     *   原圖改名留著之後暫存檔改名失敗，下次開 App 只看到目標和暫存檔，暫存檔被刪、別人的檔被當成新內容改日期（Codex 抽查第十四輪 A3）。
+     * - 只剩暫存檔：紀錄可信、記著原本沒有這個檔、暫存檔就是確認過的新內容，才把另存做完；其他一律改名留著（不再刪）。
+     * - 讀不到內容（[Match.UNREADABLE]）：這次不決定、整筆延後（[later]）；[final]（延後次數到了）才照證明不了處理。
+     *   原本讀不到的有幾條當成「證明不了」直接處理（例如原檔改名留著）、有幾條普通重掃（Codex 抽查第十四輪 A1）。
      */
     fun recover(
         docs: Docs,
@@ -324,110 +456,172 @@ object AzuDocSwap {
         proof: Proof,
         kept: (edited: String, originalGone: Boolean) -> Unit = { _, _ -> },
         touched: () -> Unit = {},
+        plan: Plan = Plan(),
+        save: (Plan) -> Boolean = { true },
+        final: Boolean = false,
+        later: () -> Unit = {},
         setAside: (original: String, edited: String?) -> Unit = { _, _ -> },
     ): String {
-        // 改名放到目標的名字上：只有這裡會動到目標（救回從來不刪目標、不寫目標）。改成了就說一聲（[touched]）
-        fun intoTarget(from: String): Boolean = docs.rename(from, names.target).also { if (it) touched() }
+        var p = plan
+        // 先寫進紀錄再動檔：記不下來回傳 false
+        fun remember(next: Plan): Boolean {
+            if (next == p) return true
+            if (!safe { save(next) }) return false
+            p = next
+            return true
+        }
+        // 改名放到目標的名字上：只有這裡會動到目標（救回從來不刪目標、不寫目標）。放上去之前先記下目標接下來是誰
+        // （[back]：放回去的原檔；否則是換上的新內容），之前記的「目標不是這次換上的」「收尾過了」都不算了
+        fun intoTarget(from: String, back: Boolean): Boolean =
+            remember(p.copy(hold = false, back = back, doneTarget = false)) && renamed(docs, from, names.target).also { if (it) touched() }
+        var deferred = false
+        // 讀不到內容：還可以延後就這次不決定（回傳 null）；延後次數到了照證明不了處理
+        fun sure(m: Match): Match? {
+            if (m != Match.UNREADABLE || final) return m
+            deferred = true
+            return null
+        }
+
         val target = seenOf(docs, names.target)
         val tmp = seenOf(docs, names.tmp)
         val old = seenOf(docs, names.old)
-        // azu27 第九輪（Codex 抽查第 6 項）：三個裡面有一個查不出來在不在：這次什麼都不做（不刪、不改名），紀錄留著，下次開 App 再試。
-        // 原本查不出來的算「不在」——例如原檔已經改成舊檔名、新內容還在暫存檔名的時候，舊檔名剛好查不到：
-        // 會走到最下面「暫存檔是沒完成的新檔」把新內容刪掉，紀錄也跟著收掉，原檔就停在看不到的舊檔名上
+        // azu27 第九輪（Codex 抽查第 6 項）：三個裡面有一個查不出來在不在：這次什麼都不做（不刪、不改名），紀錄留著，下次開 App 再試
         if (target == Seen.UNKNOWN || tmp == Seen.UNKNOWN || old == Seen.UNKNOWN) return UNSURE
+        // 之前改名留著的（[Plan.original]、[Plan.edited]）現在在不在；查不出來也整筆留到下次
+        var original: String? = null
+        var edited: String? = null
+        if (old == Seen.NO) p.original?.let {
+            when (seenOf(docs, it)) {
+                Seen.YES -> original = it
+                Seen.UNKNOWN -> return UNSURE
+                Seen.NO -> Unit
+            }
+        }
+        if (tmp == Seen.NO) p.edited?.let {
+            when (seenOf(docs, it)) {
+                Seen.YES -> edited = it
+                Seen.UNKNOWN -> return UNSURE
+                Seen.NO -> Unit
+            }
+        }
         val hasTarget = target == Seen.YES
         val hasTmp = tmp == Seen.YES
         val hasOld = old == Seen.YES
-        return when {
-            // azu27 第八輪（Codex 第 17 項）：三個都在。自己的交換不會留下這個樣子（新內容換上之後暫存檔就不在了）——
-            // 是原檔已經改成暫存檔名、新內容還沒換上的時候被砍掉，之後別人在原本的位置放了別的檔。
-            // 原本這裡會走到下面「已經換上了，只剩舊的沒刪」，把原檔和新內容都刪掉。現在一個都不刪：
-            // 原檔先改成看得到的名字（檔名-原圖），改成了才把新內容也改成看得到的名字（檔名-編輯後）；原檔改不了名就都先不動，下次再試
-            hasTarget && hasTmp && hasOld -> {
-                val original = moveAside(docs, names.old, AzuRescueCopy.originalName(names.target))
-                if (original == null) {
-                    PLACE_TAKEN_NOT_MOVED
-                } else {
-                    // azu27 第十一輪：那次編輯的結果證明得了是確認過的那一份才叫「-編輯後」，證明不了的檔名多標「-可能不完整」
-                    val edited = moveAside(docs, names.tmp, editedAsideName(names.target, proof.of(names.tmp)))
-                    setAside(original, edited)
+
+        fun moveOriginal(): Boolean {
+            original = moveAside(docs, names.old, AzuRescueCopy.originalName(names.target)) {
+                remember(p.copy(original = it, toldOriginal = false, doneOriginal = false))
+            }
+            return original != null
+        }
+
+        // 那次編輯的結果改成看得到的名字：證明得了是確認過的那一份叫「-編輯後」，證明不了的再加「-可能不完整」。
+        // 內容現在讀不到、還可以延後：這次不動（名字要照證明的結果取）
+        fun moveEdited(known: Match? = null): Boolean {
+            val m = known ?: sure(proof.of(names.tmp)) ?: return false
+            edited = moveAside(docs, names.tmp, editedAsideName(names.target, m)) {
+                remember(p.copy(edited = it, toldEdited = false, doneEdited = false))
+            }
+            return edited != null
+        }
+
+        val did = when {
+            // azu27 第八輪（Codex 第 17 項）：三個都在。自己的交換不會留下這個樣子——是原檔已經改成舊檔名、新內容還沒換上的時候被砍掉，
+            // 之後別人在原本的位置放了別的檔。先記下「目標不是這次換上的」，原檔改名留著，改成了才把暫存檔也改名留著
+            hasTarget && hasTmp && hasOld -> when {
+                !remember(p.copy(hold = true, back = false)) -> NOT_SAVED
+                !moveOriginal() -> PLACE_TAKEN_NOT_MOVED
+                else -> {
+                    moveEdited()
                     PLACE_TAKEN_SET_ASIDE
                 }
             }
-            !hasTarget && hasTmp && hasOld -> {
-                // 原檔已經改成舊檔名、新內容還在暫存檔名。暫存檔證明得了就是那次確認過的新內容，才換上、才刪原檔
-                val match = proof.of(names.tmp)
-                if (match == Match.YES) {
-                    if (intoTarget(names.tmp)) {
-                        docs.delete(names.old)
-                        "換上新內容"
-                    } else if (intoTarget(names.old)) {
-                        DID_PUT_BACK
-                    } else "看不懂，沒動"
-                } else if (intoTarget(names.old)) {
-                    // 證明不了（對不上＝中斷之後壞了、現在讀不到、舊紀錄沒記）：原檔放回原位；暫存檔不刪，改成看得到的名字留著
-                    moveAside(docs, names.tmp, editedAsideName(names.target, match))?.let { kept(it, false) }
+            // 原檔已經改成舊檔名、新內容還在暫存檔名。暫存檔證明得了就是那次確認過的新內容，才換上；換上之後讀回目標核對得上才刪原檔
+            !hasTarget && hasTmp && hasOld -> when (val m = sure(proof.of(names.tmp))) {
+                null -> LATER
+                Match.YES -> if (intoTarget(names.tmp, back = false)) {
+                    if (sure(proof.of(names.target)) == Match.YES) safe { docs.delete(names.old) }
+                    "換上新內容"
+                } else if (intoTarget(names.old, back = true)) {
+                    DID_PUT_BACK
+                } else "看不懂，沒動"
+                // 證明不了（對不上＝中斷之後壞了、舊紀錄沒記、延後次數到了還是讀不到）：原檔放回原位；暫存檔不刪，改成看得到的名字留著
+                else -> if (intoTarget(names.old, back = true)) {
+                    moveEdited(m)
                     DID_PUT_BACK
                 } else "看不懂，沒動"
             }
-            !hasTarget && hasOld -> if (intoTarget(names.old)) DID_PUT_BACK else "看不懂，沒動"
-            // 目標在、舊檔也在（暫存檔不在）：看起來是「已經換上了，只剩舊的沒刪」——要證明得了目標就是那次的新內容才刪舊檔
-            hasTarget && hasOld -> when (proof.of(names.target)) {
+            !hasTarget && hasOld -> if (intoTarget(names.old, back = true)) DID_PUT_BACK else "看不懂，沒動"
+            // 目標在、舊檔也在（暫存檔不在）：看起來是「已經換上了，只剩舊的沒刪」——要證明得了目標就是那次換上的新內容才刪舊檔。
+            // 之前記過「目標不是這次換上的」、那次編輯的結果已經改名留著的，目標一定不是新內容
+            hasTarget && hasOld -> when (if (p.hold || p.edited != null) Match.NO else sure(proof.of(names.target))) {
+                null -> LATER
                 Match.YES -> {
-                    docs.delete(names.old)
+                    safe { docs.delete(names.old) }
                     "刪掉換下來的舊檔"
                 }
-                // 確定不是那一份（中斷之後別人放進來的檔）、舊紀錄沒記、現在讀不到：舊檔可能是原本那張照片唯一的一份，不刪，
-                // 改成看得到的名字留著。讀不到的也不等下次——目標一直讀不到的話，原檔就會一直藏在看不到的檔名上
-                Match.NO, Match.NOT_RECORDED, Match.UNREADABLE -> {
-                    val original = moveAside(docs, names.old, AzuRescueCopy.originalName(names.target))
-                    if (original == null) {
-                        "證明不了換上的是新內容，這次沒動"
-                    } else {
-                        setAside(original, null)
-                        "證明不了換上的是新內容，原檔改名留著"
-                    }
+                // 確定不是那一份、舊紀錄沒記、延後次數到了還是讀不到：舊檔可能是原本那張照片唯一的一份，不刪，改成看得到的名字留著
+                else -> when {
+                    !remember(p.copy(hold = true, back = false)) -> NOT_SAVED
+                    moveOriginal() -> "證明不了換上的是新內容，原檔改名留著"
+                    else -> "證明不了換上的是新內容，這次沒動"
                 }
             }
-            // azu27 第十二輪（Codex 抽查 A-1）：目標在、暫存檔也在（舊檔不在）。原本一律當成「沒用到的暫存檔」直接刪掉，連內容都沒看——
-            // 可是上面幾條把原檔救出來之後（原檔改名留著、原檔放回原位），暫存檔自己改名失敗的，下次開 App 看到的就是這個樣子：
-            // 那次編輯唯一的一份就這樣被刪掉。
-            // 現在：目標證明得了就是那次確認過的新內容（暫存檔是多的一份）才刪；證明不了的不刪，改成看得到的名字留著並告訴使用者。
-            // 這次改不成就不動：紀錄因為暫存檔還在不會收（[settled]），下次開 App 再試。
-            // 還沒開始換就被砍掉的（目標是沒動過的原檔、暫存檔是還沒換上的那次編輯）也走這裡：一樣留著，不再默默刪掉
-            hasTarget && hasTmp -> if (proof.of(names.target) == Match.YES) {
-                docs.delete(names.tmp)
-                "刪掉沒用到的暫存檔"
-            } else {
-                val edited = moveAside(docs, names.tmp, editedAsideName(names.target, proof.of(names.tmp)))
-                if (edited == null) {
-                    DID_NOT_MOVE_EDITED
-                } else {
-                    kept(edited, false)
-                    DID_KEEP_EDITED
-                }
+            // 目標在、暫存檔也在（舊檔不在）：目標不是這次換上的（還沒開始換的原檔、救回時放回去的原檔、別人放的檔）。
+            // 先記下來（放回去的原檔照舊記 [Plan.back]），目標一律不碰；暫存檔不刪，改成看得到的名字留著
+            hasTarget && hasTmp -> when {
+                !p.back && !remember(p.copy(hold = true)) -> NOT_SAVED
+                moveEdited() -> DID_KEEP_EDITED
+                deferred -> LATER
+                else -> DID_NOT_MOVE_EDITED
             }
-            // 只剩暫存檔，而紀錄記著這個位置原本有檔：原檔（兩個名字都）不在了，暫存檔可能是唯一剩下的一份——不刪，改成看得到的名字留著
-            hasTmp && proof.hadTarget -> {
-                val edited = moveAside(docs, names.tmp, editedAsideName(names.target, proof.of(names.tmp)))
-                if (edited == null) {
-                    "原檔不在了，暫存檔這次沒動"
-                } else {
-                    kept(edited, true)
-                    "原檔不在了，那次編輯的結果改名留著"
-                }
-            }
-            // 原本沒有這個檔（另存成新檔名）時被砍：暫存檔是沒完成的新檔
+            // 只剩暫存檔
             hasTmp -> {
-                docs.delete(names.tmp)
-                "刪掉沒存完的新檔"
+                val m = sure(proof.of(names.tmp))
+                when {
+                    m == null -> LATER
+                    // 紀錄可信、記著原本沒有這個檔（另存成新檔名）、暫存檔就是那次確認過的新內容：把另存做完
+                    m == Match.YES && proof.meta != null && !proof.hadTarget ->
+                        if (intoTarget(names.tmp, back = false)) "做完另存" else "另存這次沒換上，沒動"
+                    // 其他（原本有檔、紀錄不可信、證明不了）：暫存檔可能是唯一剩下的一份，不刪，改成看得到的名字留著
+                    moveEdited(m) -> if (proof.hadTarget) "原檔不在了，那次編輯的結果改名留著" else "沒存完的新檔改名留著"
+                    else -> if (proof.hadTarget) "原檔不在了，暫存檔這次沒動" else "暫存檔這次沒動"
+                }
             }
             else -> ""
         }
+
+        // 告訴使用者：改名留著的每一份只說一次（說完記下來；上次改了名、還沒說就被砍掉的，這次補說）
+        val o = original
+        val e = edited
+        if (o != null && !p.toldOriginal) {
+            val withEdited = e?.takeIf { !p.toldEdited }
+            try {
+                setAside(o, withEdited)
+            } catch (ex: Exception) {
+            }
+            remember(p.copy(toldOriginal = true, toldEdited = p.toldEdited || withEdited != null))
+        } else if (e != null && !p.toldEdited) {
+            // 原檔哪裡都找不到了（原本有檔，現在目標、舊檔名、改名留著的都沒有）
+            val gone = proof.hadTarget && o == null && !hasTarget && !hasOld && !p.back
+            try {
+                kept(e, gone)
+            } catch (ex: Exception) {
+            }
+            remember(p.copy(toldEdited = true))
+        }
+        if (deferred) later()
+        return did
     }
 
     /** [recover] 的回傳值：有檔查不出來在不在，這次什麼都沒動（紀錄要留著） */
     const val UNSURE = "查不出檔案在不在，這次沒動"
+
+    /** [recover] 的回傳值（azu27 第十五輪）：要動檔之前救回計畫記不下來，這次沒動（紀錄要留著） */
+    const val NOT_SAVED = "記不下來，這次沒動"
+
+    /** [recover] 的回傳值（azu27 第十五輪）：要用來決定的內容現在讀不到，這次沒動（延後，紀錄要留著） */
+    const val LATER = "現在讀不到內容，下次再試"
 
     /** [recover] 的回傳值：三個檔都在（原本的位置是別人放的檔），原檔改不了名，這次什麼都沒動 */
     const val PLACE_TAKEN_NOT_MOVED = "原本的位置有別的檔，這次沒動"
@@ -561,19 +755,31 @@ object AzuDocSwap {
 
     /**
      * 把 [from] 改成看得到的名字 [wanted]（已經有同名的檔就在主檔名後面加 (1)、(2)…，絕不蓋掉）。
-     * 改成了回傳新名字；改不了回傳 null（[from] 沒動）
+     * 改成了回傳新名字；改不了回傳 null（[from] 沒動）。
+     * azu27 第十五輪：改名之前先把新名字交給 [remember] 記進紀錄，記不下來就不改（改成了卻在說之前被砍掉，下次開 App 才找得到它）；
+     * 改名走 [renamed]（系統回報失敗時再查一次）；確定沒改成（來源還在）才換下一個名字，查不出來就這次先停
      */
-    private fun moveAside(docs: Docs, from: String, wanted: String): String? {
+    private fun moveAside(docs: Docs, from: String, wanted: String, remember: (String) -> Boolean): String? {
         val dot = wanted.lastIndexOf('.')
         val stem = if (dot > 0) wanted.substring(0, dot) else wanted
         val ext = if (dot > 0) wanted.substring(dot) else ""
         for (i in 0..9) {
             val name = if (i == 0) wanted else "$stem($i)$ext"
             // 這個名字要確定沒有檔才用（查不出來的當成有人佔著，換下一個）
-            if (safe { docs.seen(name) == Seen.NO && docs.rename(from, name) }) return name
+            if (seenOf(docs, name) != Seen.NO) continue
+            if (!remember(name)) return null
+            if (renamed(docs, from, name)) return name
+            if (seenOf(docs, from) != Seen.YES) return null
         }
         return null
     }
+
+    /**
+     * 改名（azu27 第十五輪）：系統回報失敗（或出錯）時再查一次——來源確定不在、目的地確定在，就是其實改成了。
+     * 原本回報失敗就當沒改成：其實改成了的，接下來照「檔還在原本的名字上」判斷（例如存檔時把原檔當成還在原位、退回直接寫）
+     */
+    fun renamed(docs: Docs, from: String, to: String): Boolean =
+        safe { docs.rename(from, to) } || (seenOf(docs, from) == Seen.NO && seenOf(docs, to) == Seen.YES)
 
     private inline fun safe(block: () -> Boolean): Boolean = try {
         block()

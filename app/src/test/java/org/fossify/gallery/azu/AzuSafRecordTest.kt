@@ -81,37 +81,45 @@ class AzuSafRecordTest {
             "換上前補記的那一次也要看結果",
             replace.contains(
                 // azu27 第十四輪（Codex 抽查第十三輪 A1）跟著換成更嚴的：同一次補記也要記原檔的大小和雜湊（寫入前核對過的就用那個、
-                // 沒有才讀一次；原本沒有檔的不記），讀不到記 -1 和空字串、照樣換
+                // 沒有才讀一次；原本沒有檔的不記）。
+                // azu27 第十五輪（Codex 抽查第十四輪 A1）再換成更嚴的：原本有檔、量不到原檔就不換（原本記 -1 和空字串、照樣換）；
+                // 量到的新內容留給換上之後讀回核對（行為見 AzuSafRound15Test 的「原檔讀不到」各組）
                 "                ready = {\n" +
                     "                    val now = hashOfDoc(docs, names.tmp)\n" +
                     "                    val before = if (existed) beforeHash ?: hashOfDoc(docs, target.name) else null\n" +
-                    "                    now != null && journal != null &&\n" +
+                    "                    fresh = now\n" +
+                    "                    now != null && (!existed || before != null) && journal != null &&\n" +
                     "                        writeSafRecord(journal, AzuDocSwap.Record(parentPath, names, meta.copy(newSize = now.size, newSha = now.sha, beforeSize = before?.size ?: -1L, beforeSha = before?.sha ?: \"\")).encode())\n" +
                     "                },\n",
             ),
         )
+        // azu27 第十五輪（規則 (b)）：換上之後讀回目標，核對得上新內容才刪換下來的原檔
+        assertTrue(replace.contains("                confirm = {\n                    val f = fresh\n                    f != null && hashOfDoc(docs, target.name)?.let { it.size == f.size && it.sha == f.sha } == true\n                },\n"))
         val recover = safe.substringAfter("fun recoverSaf(").substringBefore("/** 解得出寬高（從串流讀） */")
         // 寫到一半的紀錄（.part）不是紀錄：不照它動檔案
         val part = recover.indexOf("if (entry.name.endsWith(PART_SUFFIX)) {")
-        val read = recover.indexOf("val lines = entry.readText()")
+        // azu27 第十五輪：讀紀錄那一行換了寫法（直接交給 Record.decode）
+        val read = recover.indexOf("val record = AzuDocSwap.Record.decode(entry.readText())")
         assertTrue(part in 0 until read)
         // 原本的位置有了別的檔：改了名字的那兩份要重新掃描、要告訴使用者
         // azu27 第十一輪（Codex 抽查 A-1）：recover 多了「認內容」的參數，這一行跟著換成更嚴的——除了原本的回呼，還要真的把認內容的交進去
         // azu27 第十四輪（Codex 抽查第十三輪 B）：認內容的多帶「紀錄完不完整」（不完整的當成原本可能有檔）
-        assertTrue(recover.contains("val proof = AzuDocSwap.Proof(meta, unsure = record?.intact == false) { name -> hashOfDoc(docs, name) }"))
-        assertTrue(recover.contains("val did = AzuDocSwap.recover(\n                            docs, names, proof,"))
-        assertTrue(recover.contains("                        ) { original, edited ->\n                            // 改了名字的那兩份也要讓相簿看得到"))
+        // azu27 第十五輪：紀錄讀不懂、檔名對不上的整筆不動（走不到這裡），這幾行跟著換寫法、縮排（一筆紀錄整段在 locked 裡）
+        assertTrue(recover.contains("val proof = AzuDocSwap.Proof(meta, unsure = !record.intact) { name -> hashOfDoc(docs, name) }"))
+        assertTrue(recover.contains("val did = AzuDocSwap.recover(\n                        docs, names, proof,"))
+        assertTrue(recover.contains("                    ) { original, edited ->\n                        try {\n                            setAside(parentPath, names.target, original, edited)"))
         // azu27 第十輪：救回回傳的不再只是路徑，每個路徑連「媒體庫怎麼收尾」一起回傳，這一行跟著換成更嚴的——
         // 原檔、那次編輯的結果兩個改了名字的都要在清單裡（原本只釘原檔那一個），而且只重新掃描、不帶任何時間和拍攝時間
         // （AzuSafRound10Test 的 placeTakenByAnotherFile… 拿真的資料夾整段跑過：三個路徑都在、都沒有強制寫任何值）
         // azu27 第十四輪（Codex 抽查第十三輪 A1）換成更嚴的：改名留著的原檔交給 keptOriginal——內容對得上紀錄記的原檔才照原檔的值收尾，
         // 其他照舊只重新掃描（行為見 AzuSafRound14Test 的 a1_*）
-        assertTrue(recover.contains("                            keptOriginal(original)\n                            if (edited != null) keptEdit(edited)"))
-        assertTrue(recover.contains("if (meta != null && proof.ofOriginal(name) == AzuDocSwap.Match.YES) {\n                                out.add(item(at, meta.beforeTime, meta.taken))"))
-        // azu27 第十三輪（Codex 抽查第十二輪 A1）：改名留著的新內容交給 keptEdit——證明得了是完整新內容的照登記的日期收尾，
-        // 證明不了的照舊只重新掃描（行為見 AzuSafRound10Test 的 placeTakenByAnotherFile…、AzuSafRound13Test 的 a1_*）
-        assertTrue(recover.contains("if (edited != null) keptEdit(edited)"))
-        assertTrue(recover.contains("fun item(path: String, time: Long = 0L, code: String? = null, fresh: Boolean = false) = AzuDirectRecover.Item("))
+        // azu27 第十五輪（Codex 抽查第十四輪 A1，規則 (c)）換成更嚴的：改名留著的原檔、編輯結果記在救回計畫裡（跨次開 App 也找得到），
+        // 收尾時在它們現在的名字上讀回核對：原檔對得上才照原檔的值、編輯結果對得上才照新內容的值；證明不了的不再普通重掃
+        // （item 一定要帶拍攝時間的值，沒有不帶值的寫法了；行為見 AzuSafRound15Test）
+        assertTrue(recover.contains("sure(proof.ofOriginal(original)) == AzuDocSwap.Match.YES\n                        ) {\n                            out.add(item(\"\$parentPath/\$original\", meta.beforeTime, meta.taken))"))
+        assertTrue(recover.contains("sure(proof.of(edited)) == AzuDocSwap.Match.YES\n                        ) {\n                            val at = \"\$parentPath/\$edited\"\n                            stampWritten(fileOf(at), meta.newTime, null, meta.beforeTime)\n                            out.add(item(at, meta.newTime, meta.editedTaken, fresh = true))"))
+        assertTrue(recover.contains("fun item(path: String, time: Long, code: String, fresh: Boolean = false) = AzuDirectRecover.Item("))
+        assertFalse("不能再有不帶值的普通重掃", recover.contains("out.add(item(at))") || recover.contains("out.add(item(path))"))
         assertTrue(recover.contains("setAside(parentPath, names.target, original, edited)"))
         val temp = code("azu/AzuTempFiles.kt")
         // azu27 第十一輪（Codex 抽查 A-1）：呼叫多了一個回呼（那次編輯的結果改名留著時叫的），原本拿整行開頭去切的那一段切不到了。

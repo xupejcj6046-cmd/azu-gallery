@@ -460,20 +460,32 @@ class AzuSafRound14Test {
     }
 
     @Test
-    fun a1_theSetAsideOriginalDoesNotMatchTheRecord_isOnlyRescanned() {
+    fun a1_theSetAsideOriginalDoesNotMatchTheRecord_isNotEvenRescanned() {
         // 對照組：換下來的原檔中斷之後被改過（對不上），確認不了就照保守的做法
+        // azu27 第十五輪（Codex 抽查第十四輪 A1、B2，規則 (c)）改嚴：原本只重新掃描（不帶值）。證明不了的連重新掃描都不做
+        // （Android 8～10 的記憶卡上重掃會把沒有 EXIF 的拍攝時間洗成檔案時間）；不可信的紀錄什麼都證明不了，一筆都不發
         threeFiles()
         oldFile().writeBytes("被改過的".toByteArray())
+        val wrote = oldFile().lastModified()
         val items = launch()
-        assertOnlyRescanned("對不上", itemOf(items, asideOriginal))
+        assertTrue(items.none { File(it.path).name == asideOriginal })
+        assertArrayEquals("被改過的".toByteArray(), File(card, asideOriginal).readBytes())
+        assertEquals(wrote, File(card, asideOriginal).lastModified())
     }
 
     @Test
-    fun a1_theSetAsideOriginalCannotBeRead_isOnlyRescanned() {
-        // 對照組：現在讀不到，認不了就只重掃
+    fun a1_theSetAsideOriginalCannotBeRead_waits_andIsDatedOnceItCanBeProven() {
+        // 對照組：現在讀不到。原本認不了就只重掃（Codex 抽查第十四輪 A1：沒有 EXIF 的原圖拍攝時間會被洗成檔案時間）。
+        // azu27 第十五輪（規則 (c)）改嚴：讀不到就不重掃、延後（紀錄留著）；下次讀得到、核對過，照原檔的值收尾
         threeFiles()
         val items = launch(DirDocs(card).apply { unreadable = { it == asideOriginal } })
-        assertOnlyRescanned("讀不到", itemOf(items, asideOriginal))
+        assertTrue(items.none { File(it.path).name == asideOriginal })
+        assertEquals(t0, File(card, asideOriginal).lastModified())
+        assertEquals("延後：紀錄留著", 1, records().size)
+        val next = launch()
+        assertDatedAsTheOriginal("下次核對過的原檔", itemOf(next, asideOriginal))
+        assertTrue("編輯結果上次收尾過了，不重做", next.none { File(it.path).name == asideEdited })
+        assertTrue(records().isEmpty())
     }
 
     @Test
@@ -484,9 +496,14 @@ class AzuSafRound14Test {
         val lines = r.readText().split('\n')
         val m = AzuDocSwap.Meta.decode(lines[4])!!
         r.writeText((lines.take(4) + listOf("m1|${m.beforeTime}|${m.newTime}|${m.taken}|${m.editedTaken}|${m.newSize}|${m.newSha}")).joinToString("\n"))
+        // azu27 第十五輪（Codex 抽查第十四輪 B2，規則 (a)(c)）改嚴：原本原檔只重掃、新內容照 m1 記的收尾。m1 沒有檢查碼、
+        // 整筆不可信：兩份都只保留（改名留著），不重掃、不寫日期
+        val edited = tmpFile().lastModified()
         val items = launch()
-        assertOnlyRescanned("舊紀錄沒記原檔", itemOf(items, asideOriginal))
-        assertEquals("新內容照舊認得出來", t0 + 1000L, itemOf(items, asideEdited).time)
+        assertTrue(items.isEmpty())
+        assertEquals(setOf("乙.jpg", asideOriginal, asideDamaged), names())
+        assertEquals(t0, File(card, asideOriginal).lastModified())
+        assertEquals(edited, File(card, asideDamaged).lastModified())
     }
 
     // ---------------------------------------------------------------- B2：紀錄壞掉，日期不信
@@ -496,11 +513,15 @@ class AzuSafRound14Test {
         val f = photo()
         killedAtRename(f, 1)
         corruptRecord("|${t0 + 1000L}|", "|${t0 + 5000L}|")
+        val wrote = tmpFile().lastModified()
         val items = launch()
-        val kept = items.single()
-        assertOnlyRescanned("紀錄壞了：不照它補時間、不登記", kept)
-        assertFalse("壞掉的時間沒寫進檔案", File(kept.path).lastModified() == t0 + 5000L)
-        assertArrayEquals(new, File(kept.path).readBytes())
+        // azu27 第十五輪（Codex 抽查第十四輪 A1、B2，規則 (c)）改嚴：原本只重新掃描（不帶值）。證明不了的連重新掃描都不做
+        // （Android 8～10 的記憶卡上重掃會把沒有 EXIF 的拍攝時間洗成檔案時間）；不可信的紀錄什麼都證明不了，一筆都不發
+        assertTrue(items.isEmpty())
+        val kept = File(card, asideDamaged)
+        assertFalse("壞掉的時間沒寫進檔案", kept.lastModified() == t0 + 5000L)
+        assertEquals(wrote, kept.lastModified())
+        assertArrayEquals(new, kept.readBytes())
     }
 
     @Test
@@ -508,8 +529,10 @@ class AzuSafRound14Test {
         val f = photo()
         killedAtRename(f, 1)
         corruptRecord("v:$t0", "v:1600000000000")
-        val kept = launch().single()
-        assertOnlyRescanned("紀錄壞了：不登記", kept)
+        // azu27 第十五輪（Codex 抽查第十四輪 A1、B2，規則 (c)）改嚴：原本只重新掃描（不帶值）。證明不了的連重新掃描都不做
+        // （Android 8～10 的記憶卡上重掃會把沒有 EXIF 的拍攝時間洗成檔案時間）；不可信的紀錄什麼都證明不了，一筆都不發
+        assertTrue(launch().isEmpty())
+        assertArrayEquals(new, File(card, asideDamaged).readBytes())
     }
 
     @Test
@@ -521,8 +544,10 @@ class AzuSafRound14Test {
         val lines = r.readText().split('\n')
         val m = AzuDocSwap.Meta.decode(lines[4])!!
         r.writeText((lines.take(4) + listOf("m1|${m.beforeTime}|${t0 + 5000L}|${m.taken}|${m.editedTaken}|${m.newSize}|${m.newSha}")).joinToString("\n"))
-        val kept = launch().single()
-        assertOnlyRescanned("舊紀錄的時間對不上規則", kept)
+        // azu27 第十五輪（Codex 抽查第十四輪 A1、B2，規則 (c)）改嚴：原本只重新掃描（不帶值）。證明不了的連重新掃描都不做
+        // （Android 8～10 的記憶卡上重掃會把沒有 EXIF 的拍攝時間洗成檔案時間）；不可信的紀錄什麼都證明不了，一筆都不發
+        assertTrue(launch().isEmpty())
+        assertArrayEquals(new, File(card, asideDamaged).readBytes())
     }
 
     @Test
@@ -536,7 +561,9 @@ class AzuSafRound14Test {
         val items = launch()
         assertEquals(setOf(asideDamaged), names())
         assertArrayEquals(new, File(card, asideDamaged).readBytes())
-        assertOnlyRescanned("紀錄壞了：只重掃", itemOf(items, asideDamaged))
+        // azu27 第十五輪（Codex 抽查第十四輪 A1、B2，規則 (c)）改嚴：原本只重新掃描（不帶值）。證明不了的連重新掃描都不做
+        // （Android 8～10 的記憶卡上重掃會把沒有 EXIF 的拍攝時間洗成檔案時間）；不可信的紀錄什麼都證明不了，一筆都不發
+        assertTrue(items.isEmpty())
         assertEquals(listOf(listOf<Any>(card.path, "乙.jpg", asideDamaged, true)), toldEdited)
     }
 
@@ -548,8 +575,10 @@ class AzuSafRound14Test {
         val r = records().single()
         val rec = AzuDocSwap.Record.decode(r.readText())!!
         r.writeText(AzuDocSwap.Record(rec.parentPath, rec.names, rec.meta!!.copy(newTime = t0 + 5000L)).encode())
-        val kept = launch().single()
-        assertOnlyRescanned("時間不合規則", kept)
+        // azu27 第十五輪（Codex 抽查第十四輪 A1、B2，規則 (c)）改嚴：原本只重新掃描（不帶值）。證明不了的連重新掃描都不做
+        // （Android 8～10 的記憶卡上重掃會把沒有 EXIF 的拍攝時間洗成檔案時間）；不可信的紀錄什麼都證明不了，一筆都不發
+        assertTrue(launch().isEmpty())
+        assertArrayEquals(new, File(card, asideDamaged).readBytes())
     }
 
     @Test
@@ -563,7 +592,9 @@ class AzuSafRound14Test {
         val items = launch()
         assertEquals(setOf(asideDamaged), names())
         assertArrayEquals(new, File(card, asideDamaged).readBytes())
-        assertOnlyRescanned("紀錄壞了：只重掃", itemOf(items, asideDamaged))
+        // azu27 第十五輪（Codex 抽查第十四輪 A1、B2，規則 (c)）改嚴：原本只重新掃描（不帶值）。證明不了的連重新掃描都不做
+        // （Android 8～10 的記憶卡上重掃會把沒有 EXIF 的拍攝時間洗成檔案時間）；不可信的紀錄什麼都證明不了，一筆都不發
+        assertTrue(items.isEmpty())
     }
 
     // ---------------------------------------------------------------- B1：交換紀錄收尾完才刪

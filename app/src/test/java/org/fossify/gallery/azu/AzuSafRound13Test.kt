@@ -472,26 +472,33 @@ class AzuSafRound13Test {
     }
 
     @Test
-    fun a1_theEditCannotBeReadWhenItIsFinished_isOnlyRescanned_andItsTimeIsLeftAlone() {
-        // 改名之前證明得了，收尾的時候讀不到：確認不了就照保守的做法
+    fun a1_theEditCannotBeReadWhenItIsFinished_waits_andItsTimeIsLeftAlone_untilItCanBeProven() {
+        // 改名之前證明得了，收尾的時候讀不到。原本：確認不了就只重新掃描（不帶值）。
+        // azu27 第十五輪（Codex 抽查第十四輪 A1，規則 (c)）改嚴：證明不了就不重掃、不改時間，延後；下次讀得到、核對過才照那次登記的收尾
         val f = photo()
         killedAtRename(f, 1)
         val wrote = tmpFile().lastModified()
         val items = launch(DirDocs(card).apply { unreadable = { it == asideEdited } })
-        assertEquals(listOf(asideEdited), namesOf(items))
-        assertOnlyRescanned("確認不了", itemOf(items, asideEdited))
+        assertTrue(items.isEmpty())
         assertEquals("修改時間不動", wrote, File(card, asideEdited).lastModified())
+        assertEquals("延後：紀錄留著", 1, records().size)
+        val next = launch()
+        assertEquals(listOf(asideEdited), namesOf(next))
+        assertDated("下次核對過的編輯結果", itemOf(next, asideEdited))
+        assertEquals(t0 + 1000L, File(card, asideEdited).lastModified())
+        assertTrue(records().isEmpty())
     }
 
     @Test
-    fun a1_anEditThatDoesNotMatch_isOnlyRescanned_andItsTimeIsLeftAlone() {
+    fun a1_anEditThatDoesNotMatch_isNotEvenRescanned_andItsTimeIsLeftAlone() {
+        // 原本：對不上的只重新掃描（不帶值）。azu27 第十五輪（規則 (c)）改嚴：連重新掃描都不做
         val f = photo()
         killedAtRename(f, 1)
         tmpFile().writeBytes("壞掉的".toByteArray())
         val wrote = tmpFile().lastModified()
         val items = launch()
-        assertEquals(listOf(asideDamaged), namesOf(items))
-        assertOnlyRescanned("對不上", itemOf(items, asideDamaged))
+        assertTrue(items.isEmpty())
+        assertTrue(File(card, asideDamaged).isFile)
         assertEquals(wrote, File(card, asideDamaged).lastModified())
     }
 
@@ -578,14 +585,23 @@ class AzuSafRound13Test {
     }
 
     @Test
-    fun a3_theNewContentSwappedIn_butChangedRightAfter_isStillRescanned() {
-        // 換上新內容（動到目標了）之後馬上被別的程式改掉，認不出是哪一份：有動到的照舊重新掃描一次（不帶值）
+    fun a3_theNewContentSwappedIn_butChangedRightAfter_isNotRescanned_andTheOriginalIsKept() {
+        // 換上新內容（動到目標了）之後馬上被別的程式改掉，認不出是哪一份。原本：有動到的照舊重新掃描一次（不帶值），換下來的原檔照刪。
+        // azu27 第十五輪（Codex 抽查第十四輪 A1、A3，規則 (b)(c)）改嚴：換上之後讀回目標核對不上——原檔不刪；目標證明不了，不重掃。
+        // 下次開 App 看到的是「別人的目標＋舊檔」：原檔改名留著、告訴使用者，目標不碰
         val f = killedBetweenTheRenames()
         val docs = DirDocs(card).apply { afterRename = { _, to -> if (to == "乙.jpg") File(card, to).writeBytes(theirs) } }
         val items = launch(docs)
         assertArrayEquals(theirs, f.readBytes())
-        assertEquals(listOf("乙.jpg"), namesOf(items))
-        assertOnlyRescanned("認不出是哪一份", itemOf(items, "乙.jpg"))
+        assertTrue(items.isEmpty())
+        assertEquals("換下來的原檔沒刪", 2, card.list()!!.size)
+        assertEquals(1, records().size)
+        val next = launch()
+        assertEquals(setOf("乙.jpg", asideOriginal), names())
+        assertArrayEquals(old, File(card, asideOriginal).readBytes())
+        assertArrayEquals(theirs, f.readBytes())
+        assertEquals(listOf(asideOriginal), namesOf(next))
+        assertTrue(records().isEmpty())
     }
 
     // ---------------------------------------------------------------- A3：AzuDocSwap.recover 只在改名到目標的名字上時說「動到目標了」
@@ -622,11 +638,14 @@ class AzuSafRound13Test {
             Triple("目標是新內容＋舊檔：刪舊檔", recoverIn(mapOf(t to new, o to old)), 0),
             Triple("目標是別人的＋舊檔：舊檔改名留著", recoverIn(mapOf(t to theirs, o to old)), 0),
             Triple("目標是別人的＋舊檔、改名失敗", recoverIn(mapOf(t to theirs, o to old), refuse = never), 0),
-            Triple("目標是新內容＋暫存檔：刪暫存檔", recoverIn(mapOf(t to new, n to new)), 0),
+            // azu27 第十五輪（Codex 抽查第十四輪 A3）：原本刪暫存檔，現在改名留著（目標一律不碰）
+            Triple("目標是新內容＋暫存檔：暫存檔改名留著", recoverIn(mapOf(t to new, n to new)), 0),
             Triple("目標是原檔＋暫存檔：暫存檔改名留著", recoverIn(mapOf(t to old, n to new)), 0),
             Triple("目標是原檔＋暫存檔、改名失敗", recoverIn(mapOf(t to old, n to new), refuse = never), 0),
             Triple("只剩暫存檔、原本有檔：改名留著", recoverIn(mapOf(n to new)), 0),
-            Triple("只剩暫存檔、原本沒有檔：刪掉", recoverIn(mapOf(n to new), beforeTime = 0L), 0),
+            // azu27 第十五輪（Codex 抽查第十四輪 B2，規則 (b)）改嚴：原本刪掉（沒動到目標）。現在暫存檔就是確認過的新內容、
+            // 紀錄記著原本沒有這個檔：把另存做完——改名到目標的名字上，所以算動到目標
+            Triple("只剩暫存檔、原本沒有檔：做完另存", recoverIn(mapOf(n to new), beforeTime = 0L), 1),
         )
         val wrong = cases.filter { (_, got, want) -> got.second != want }.map { (what, got, want) -> "$what（${got.first}）：說了 ${got.second} 次，應該 $want 次" }
         assertEquals(emptyList<String>(), wrong)

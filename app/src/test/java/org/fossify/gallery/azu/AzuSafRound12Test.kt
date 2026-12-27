@@ -251,10 +251,12 @@ class AzuSafRound12Test {
         // 可是這一次救回根本沒碰原檔；Android 8～10 的記憶卡改不了檔案時間，重新掃描會照檔案重算——第一次啟動、之前存檔時
         // App 對好的修改時間，和沒有 EXIF 的拍攝時間，就這樣被洗掉（實測：拍攝時間從 1798243200000 變成檔案時間 1798362099000）。
         // 跟直接寫那條一樣（真的動到目標的才收尾，第八輪 Codex 第 16 項）：沒動到的不叫系統重新掃描
+        // azu27 第十五輪（Codex 抽查第十四輪 A1，規則 (c)）改嚴：改名留著的那一份證明不了（可能不完整），原本只重新掃描它，
+        // 現在連它也不重掃——這一次什麼都不交出去
         val f = firstLaunchPutTheOriginalBack_butCouldNotRenameTheDamagedTemp()
         val items = launch()
-        assertEquals(listOf(asideDamaged), items.map { File(it.path).name })
-        assertOnlyRescanned("改名留著的那一份", itemOf(items, asideDamaged))
+        assertTrue(items.isEmpty())
+        assertTrue(File(card, asideDamaged).isFile)
         assertEquals("原檔的修改時間沒動", t0, f.lastModified())
     }
 
@@ -377,14 +379,22 @@ class AzuSafRound12Test {
     }
 
     @Test
-    fun targetIsTheNewContent_theSpareTempIsRemoved_andNothingIsSaid() {
+    fun targetIsTheNewContent_theTempIsStillKept_andTheTargetIsNotTouched() {
+        // 原本：目標證明得了是那次的新內容，暫存檔是多的一份，刪掉、不說。
+        // azu27 第十五輪（Codex 抽查第十四輪 A3，規則 (b)）改嚴：目標和暫存檔都在＝目標不是這次換上的（就是這裡「別的路寫進來的」），
+        // 內容一樣也不能拿它當成另一份——暫存檔改成看得到的名字留著、告訴使用者；目標不碰、不改日期
         val f = targetHoldsTheNewContent_andTheTempIsSpare()
+        val before = f.lastModified()
         val docs = DirDocs(card)
-        launch(docs)
-        assertEquals(setOf("乙.jpg"), names())
+        val items = launch(docs)
+        assertEquals(setOf("乙.jpg", asideEdited), names())
         assertArrayEquals(new, f.readBytes())
-        assertEquals(1, docs.deleted.size)
-        assertTrue(toldEdited.isEmpty() && toldOriginal.isEmpty())
+        assertArrayEquals(new, File(card, asideEdited).readBytes())
+        assertTrue(docs.deleted.isEmpty())
+        assertEquals(1, toldEdited.size)
+        assertTrue(toldOriginal.isEmpty())
+        assertEquals("目標的修改時間沒動", before, f.lastModified())
+        assertTrue("目標不收尾", items.none { File(it.path) == f })
         assertTrue(records().isEmpty())
     }
 
@@ -392,11 +402,14 @@ class AzuSafRound12Test {
     fun targetThatCannotBeReadNow_provesNothing_soTheTempIsNotDeleted() {
         val f = targetHoldsTheNewContent_andTheTempIsSpare()
         val docs = DirDocs(card).apply { unreadable = { it == "乙.jpg" } }
-        launch(docs)
+        val items = launch(docs)
         assertTrue("讀不到目標就證明不了它是新內容：暫存檔不能刪", docs.deleted.isEmpty())
         assertArrayEquals(new, File(card, asideEdited).readBytes())
         assertArrayEquals(new, f.readBytes())
-        assertEquals("目標這次確認不了：紀錄留著，下次再看", 1, records().size)
+        // azu27 第十五輪（Codex 抽查第十四輪 A3）：原本紀錄留著、下次讀得到再看目標是不是新內容（是的話照新內容收尾）。
+        // 現在目標和暫存檔都在＝目標一律不是這次換上的，讀不讀得到都不收尾它，沒有要等的——紀錄收掉、目標永遠不收尾
+        assertTrue("目標不收尾", items.none { File(it.path) == f })
+        assertTrue(records().isEmpty())
     }
 
     // ================================================================ 通知的文字

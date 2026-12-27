@@ -431,14 +431,16 @@ object AzuDirectRecover {
     }
 
     /**
-     * 把每一筆照它的 [Plan] 對媒體庫做完（直接寫的救回、記憶卡交換的救回共用）。同一個路徑只做一筆（[onePerPath]）
+     * 把每一筆照它的 [Plan] 對媒體庫做完（直接寫的救回、記憶卡交換的救回共用）。同一個路徑只做一筆（[onePerPath]）。
+     * azu27 第十五輪（Codex 抽查第十四輪 B1）：回傳有沒有做完（中途出錯是 false）。原本把錯誤吞掉、什麼都不說：
+     * 記憶卡交換的救回以為收尾做完了，就把紀錄收掉。掃描是系統事後才回來的，回來之後的那一段不算在內（已知限制，見決策紀錄）
      */
-    internal fun settleItems(app: Context, all: List<Item>) {
+    internal fun settleItems(app: Context, all: List<Item>): Boolean {
         val items = onePerPath(
             all,
             pathOf = { it.path }, confirmed = { it.confirmed },
         )
-        if (items.isEmpty()) return
+        if (items.isEmpty()) return true
         fun tell(count: Int) {
             if (count > 0) AzuNotice.postImportant(app.getString(org.fossify.gallery.R.string.azu_direct_recovered_taken, count))
         }
@@ -463,7 +465,7 @@ object AzuDirectRecover {
             val scans = items.filter { it.plan.scan }
             if (scans.isEmpty()) {
                 tell(differs)
-                return
+                return true
             }
             registerForScan(scans) { item -> { still(item) } }
             val byPath = scans.associateBy { it.path }
@@ -485,7 +487,9 @@ object AzuDirectRecover {
                     if (left.decrementAndGet() == 0) tell(late.get())
                 }
             }
+            return true
         } catch (ignored: Exception) {
+            return false
         }
     }
 

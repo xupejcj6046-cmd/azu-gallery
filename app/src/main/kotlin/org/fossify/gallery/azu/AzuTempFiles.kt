@@ -191,7 +191,8 @@ object AzuTempFiles {
                 // 原本全部紀錄做完、鎖都放掉之後才一起收，中間同一個路徑又被存進別張的話，舊的拍攝時間會登記到新的那一份上
                 AzuSafeWrite.recoverSaf(
                     context.applicationContext,
-                    settle = { items -> AzuDirectRecover.settleItems(app, items) },
+                    // azu27 第十五輪（Codex 抽查第十四輪 B1）：收尾沒做完要讓救回知道（丟例外），紀錄才會留著、延後次數加一，下次再做
+                    settle = { items -> check(AzuDirectRecover.settleItems(app, items)) { "收尾沒做完" } },
                     editedAside = { dir, target, edited, originalGone ->
                         val text = if (originalGone) R.string.azu_direct_saf_edited_only else R.string.azu_direct_saf_edited_aside
                         AzuNotice.postImportant(app.getString(text, target, edited, dir))
