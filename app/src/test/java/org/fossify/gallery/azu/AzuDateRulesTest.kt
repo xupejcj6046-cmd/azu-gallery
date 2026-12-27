@@ -279,8 +279,12 @@ class AzuDateRulesTest {
         assertTrue(confirmed.contains("dates = { AzuOriginals.datesFor(this, backup) },"))
         assertTrue(confirmed.contains("takenNow = { org.fossify.commons.helpers.AzuTakenKeep.before(this, path) },"))
         assertTrue(confirmed.contains("restoreAppDate = { dates -> AzuOriginals.restoreAppDate(this, path, dates) },"))
-        // 停手時說清楚是拍攝日期確認不了（原本借用「讀不到原本的拍攝日期」那句）
-        assertTrue(confirmed.contains("AzuOriginals.Reverted.DateUnsure -> toast(R.string.azu_revert_date_unsure, Toast.LENGTH_LONG)"))
+        // 停手時說清楚是拍攝日期確認不了（原本借用「讀不到原本的拍攝日期」那句）。
+        // azu27 第十一輪（Codex 抽查 (a)）：原本釘的是「只跳這一句提示就結束」。換成更嚴的：同一句原因照樣要說，
+        // 而且要接著問要不要把原圖另存一份（問句、另存的細節釘在 AzuRevertRound11Test）
+        assertTrue(confirmed.contains("AzuOriginals.Reverted.DateUnsure -> azuOfferOriginalCopy(path)"))
+        val offer = pager.substringAfter("private fun azuOfferOriginalCopy(path: String) {").substringBefore("\n    /**")
+        assertTrue(offer.indexOf("getString(R.string.azu_revert_date_unsure),") in 0 until offer.indexOf("ConfirmationDialog("))
         // 舊的 start(path)、看圖頁自己寫回、靠日期認照片的寫法都不再用
         val flow = pager.substringAfter("private fun azuRevertOriginal() {").substringBefore("\n    override fun onActivityResult(")
         assertTrue(flow.length > 200)

@@ -535,7 +535,7 @@ class ViewPagerActivity : BaseViewerActivity(), ViewPager.OnPageChangeListener, 
                 azuRevertDirect(path, backup, r.stamp, r.takenOp, r.dates, r.seen, r.expect) { azuAfterReverted(path, r.stamp) }
             // 照原因說（寫進既有檔那條的原因記在 stamp.direct）
             is AzuOriginals.Reverted.WriteFailed -> toast(azuReplaceFailMessage(path, r.stamp), Toast.LENGTH_LONG)
-            AzuOriginals.Reverted.DateUnsure -> toast(R.string.azu_revert_date_unsure, Toast.LENGTH_LONG)
+            AzuOriginals.Reverted.DateUnsure -> azuOfferOriginalCopy(path)
             AzuOriginals.Reverted.Already -> {
                 toast(R.string.azu_revert_already)
                 runOnUiThread { refreshMenuItems() }
@@ -552,6 +552,63 @@ class ViewPagerActivity : BaseViewerActivity(), ViewPager.OnPageChangeListener, 
                 toast(getString(R.string.azu_revert_copy_failed, org.fossify.gallery.azu.AzuRescueExport.shownPath), Toast.LENGTH_LONG)
             AzuOriginals.Reverted.BackupDamaged -> toast(R.string.azu_revert_backup_damaged, Toast.LENGTH_LONG)
             AzuOriginals.Reverted.Changed -> toast(R.string.azu_direct_changed, Toast.LENGTH_LONG)
+        }
+    }
+
+    /**
+     * 復原停手之後（背景執行緒；azu27 第十一輪，Codex 抽查 (a)）：原因照樣說（原本只跳一句提示就結束，留著的原圖拿不出來），
+     * 接著問要不要改成把原圖另存一份。另存的那一份放在一般的資料夾、拍攝日期由系統判斷——這兩件事按下去之前就講
+     * （照片放在隱藏位置的多提醒一句：另存的那一份別的 App 看得到）。使用者按了「是」才存
+     */
+    private fun azuOfferOriginalCopy(path: String) {
+        val lines = arrayListOf(
+            getString(R.string.azu_revert_date_unsure),
+            getString(R.string.azu_revert_keep_copy_ask, org.fossify.gallery.azu.AzuRescueExport.shownPath),
+        )
+        if (AzuOriginals.inHiddenPlace(path)) lines.add(getString(R.string.azu_revert_keep_copy_hidden))
+        runOnUiThread {
+            if (isFinishing || isDestroyed) {
+                // 畫面已經關了，問不了：停手的原因還是要說（跟原本一樣跳提示）
+                toast(R.string.azu_revert_date_unsure, Toast.LENGTH_LONG)
+                return@runOnUiThread
+            }
+            ConfirmationDialog(
+                activity = this,
+                message = lines.joinToString("\n\n"),
+                positive = org.fossify.commons.R.string.yes,
+                negative = org.fossify.commons.R.string.no
+            ) {
+                ensureBackgroundThread { azuSaveOriginalCopy(path) }
+            }
+        }
+    }
+
+    /**
+     * 使用者確認要把原圖另存一份之後（背景執行緒）。流程在 AzuOriginals.saveOriginalCopy（在這張的操作鎖裡核對留著的原圖、另存；
+     * 不帶拍攝時間，留著的原圖和現在這張都不動），這裡給它真的讀寫、照結果說
+     */
+    private fun azuSaveOriginalCopy(path: String) {
+        val backup = AzuOriginals.originalFor(this, path)
+        if (backup == null) {
+            toast(org.fossify.commons.R.string.unknown_error_occurred)
+            runOnUiThread { refreshMenuItems() }
+            return
+        }
+        val r = AzuOriginals.saveOriginalCopy(
+            path, backup,
+            marks = { AzuOriginals.marksFor(this, backup) },
+            export = { request -> org.fossify.gallery.azu.AzuRescueExport.export(this, request) },
+        )
+        when (r) {
+            is AzuOriginals.ExtraCopy.Saved -> {
+                val lines = arrayListOf(getString(R.string.azu_revert_keep_copy_done, r.saved.to, r.saved.name))
+                if (!r.saved.timeKept) lines.add(getString(R.string.azu_direct_export_time_lost, 1))
+                // 跟證明不了時的另存一樣：用存檔的重要通知（按確定才算看過）
+                org.fossify.gallery.azu.AzuNotice.postImportant(lines.joinToString("\n"))
+            }
+            AzuOriginals.ExtraCopy.Failed ->
+                toast(getString(R.string.azu_revert_copy_failed, org.fossify.gallery.azu.AzuRescueExport.shownPath), Toast.LENGTH_LONG)
+            AzuOriginals.ExtraCopy.BackupDamaged -> toast(R.string.azu_revert_keep_copy_damaged, Toast.LENGTH_LONG)
         }
     }
 

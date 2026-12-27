@@ -791,6 +791,61 @@ object AzuOriginals {
         changed()
     }
 
+    // ---------------------------------------------------------------- 復原停手之後：把原圖另存一份（azu27 第十一輪）
+
+    /** [saveOriginalCopy] 做了什麼 */
+    sealed class ExtraCopy {
+        /** 原圖另存好了。現在這張、App 裡留著的原圖和它的紀錄都沒動 */
+        class Saved(val saved: AzuRescueCopy.Result) : ExtraCopy()
+
+        /** 存不出去：什麼都沒動 */
+        object Failed : ExtraCopy()
+
+        /** 留著的原圖讀不到、或跟備份時記的不一樣（壞了）：沒有另存 */
+        object BackupDamaged : ExtraCopy()
+    }
+
+    /**
+     * 復原停手（[Reverted.DateUnsure]）、使用者選了「把原圖另存一份」之後呼叫（背景執行緒；azu27 第十一輪，Codex 抽查 (a)）。
+     * 原本停手只說一句就結束，留著的原圖拿不出來。跟證明不了時的另存（[revert] 的 [Revert.SaveCopy]）走同一條路
+     * （[export] 給 [AzuRescueExport.export]：建一個不重名的新檔，逐位元組抄，整份讀回來雜湊相同才算；
+     * 抄的是檔案原本的內容，EXIF 原封不動），不一樣的地方：
+     * - 不帶拍攝時間（[AzuDirectJournal.NO_TAKEN]）：會停手就是因為不知道原圖當初的拍攝時間。另存的那一份交給系統掃描
+     *   （照檔案自己的內容算）；不借現在這張的值（可能是別張的），也不寫成空的。
+     * - 另存好了，App 裡留著的原圖和它的紀錄照樣留著（不叫 [settleExported]），現在這張也不動：之後還能再按復原。
+     * 修改時間照留著的那一份（備份時設成跟原圖一樣，見 [copyOriginal]）。
+     * 動手前在這張的操作鎖裡核對留著的原圖沒壞（跟 [planRevert] 同一條規則）。
+     */
+    fun saveOriginalCopy(
+        path: String, backup: File, marks: () -> Marks?, export: (AzuRescueCopy.Request) -> AzuRescueCopy.Result?,
+    ): ExtraCopy = AzuPhotoOp.run(path) {
+        // 只問留著的原圖壞了沒：現在這張不寫、不用讀，當成讀不到
+        if (planRevert(marks(), hashOf(backup), null) == Revert.BackupDamaged) return@run ExtraCopy.BackupDamaged
+        val request = AzuRescueCopy.Request(backup, AzuRescueCopy.originalName(File(path).name), backup.lastModified(), AzuDirectJournal.NO_TAKEN)
+        val saved = try {
+            export(request)
+        } catch (e: Exception) {
+            null
+        } ?: return@run ExtraCopy.Failed
+        ExtraCopy.Saved(saved)
+    }
+
+    /**
+     * [path] 這張是不是放在系統相簿看不到的地方（azu27 第十一輪，Codex 抽查 (a)）：檔名或路徑上哪一層資料夾是「.」開頭，
+     * 或哪一層資料夾裡有 .nomedia。另存原圖之前拿來提醒「另存的那一份放在一般的資料夾，別的 App 看得到」。
+     * 查的時候出錯當成是（多提醒一句沒有壞處）
+     */
+    fun inHiddenPlace(path: String, hasNoMedia: (String) -> Boolean = { File(it, ".nomedia").exists() }): Boolean = try {
+        val parts = path.split('/').filter { it.isNotEmpty() }
+        var dir = ""
+        parts.any { it.startsWith('.') } || parts.dropLast(1).any { name ->
+            dir = "$dir/$name"
+            hasNoMedia(dir)
+        }
+    } catch (e: Exception) {
+        true
+    }
+
     /** 把這張照片現在的大小和修改時間記下來（有變才寫） */
     private fun remember(context: Context, path: String) {
         val k = key(path)

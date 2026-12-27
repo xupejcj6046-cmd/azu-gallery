@@ -463,4 +463,8 @@
     <string name="azu_revert_copy_failed">The original couldn\'t be saved to %1$s this time. Please check the free space. The kept original is still there and the current photo was not touched</string>
     <string name="azu_revert_backup_damaged">The kept original can\'t be read or differs from what was backed up (it may be damaged), so nothing was restored and the current photo was not touched</string>
     <string name="azu_revert_already">This photo is already the original</string>
+    <string name="azu_revert_keep_copy_ask">Save a copy of the original to %1$s instead? The current photo and the original kept by the app will not be touched. The date taken of the saved copy is worked out by the system from the file itself, so the system gallery may show a different date than the original had.</string>
+    <string name="azu_revert_keep_copy_hidden">This photo is in a hidden place. The saved copy goes to a normal folder, where the system gallery and other apps can see it.</string>
+    <string name="azu_revert_keep_copy_done">The original was saved to %1$s as %2$s. The current photo was not touched and the app still keeps the original. The date taken of the saved copy is worked out by the system, so the system gallery may show a different date than the original had</string>
+    <string name="azu_revert_keep_copy_damaged">The kept original can\'t be read or differs from what was backed up (it may be damaged), so no copy was saved and the current photo was not touched</string>
 </resources>

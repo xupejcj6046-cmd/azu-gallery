@@ -460,4 +460,8 @@
     <string name="azu_revert_copy_failed">原圖這次沒辦法另存到「%1$s」，請確認手機還有空間。留著的原圖還在，現在這張照片沒有動</string>
     <string name="azu_revert_backup_damaged">留著的原圖讀不到，或跟當初備份的不一樣（可能壞了），所以沒有復原，現在這張照片沒有動</string>
     <string name="azu_revert_already">這張已經是原始照片了</string>
+    <string name="azu_revert_keep_copy_ask">要不要改成把原圖另存一份到「%1$s」？現在這張照片和 App 留著的原圖都不會動。另存的那一份，拍攝日期由系統照檔案內容判斷，系統相簿顯示的日期可能跟原本的不一樣。</string>
+    <string name="azu_revert_keep_copy_hidden">這張照片現在放在隱藏的位置。另存的那一份會放在一般的資料夾，系統相簿和其他 App 都看得到。</string>
+    <string name="azu_revert_keep_copy_done">原圖已經另存到「%1$s」，檔名是「%2$s」。現在這張照片沒有動，App 留著的原圖也還在。另存那一份的拍攝日期由系統判斷，系統相簿顯示的日期可能跟原本的不一樣</string>
+    <string name="azu_revert_keep_copy_damaged">留著的原圖讀不到，或跟當初備份的不一樣（可能壞了），所以沒有另存，現在這張照片沒有動</string>
 </resources>
