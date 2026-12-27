@@ -327,14 +327,18 @@ class AzuDateRulesTest {
         val act = code("extensions/Activity.kt")
         val fix = act.substringAfter("fun AppCompatActivity.fixDateTakenByUser(").substringBefore("\n/** Azu 相簿：[onFailure]")
         assertTrue(fix.contains("val writeStore = org.fossify.commons.helpers.AzuTakenKeep.mayWriteTaken()"))
-        // 建立 DATE_TAKEN 更新、送出批次都在 writeStore 裡面（迴圈裡的一份、最後剩下的一份）
-        val guarded = fix.substringAfter("if (writeStore) {").substringBefore("\n                    }\n")
-        assertTrue(guarded.contains("withValue(Images.Media.DATE_TAKEN, timestamp)"))
-        assertTrue(guarded.contains("contentResolver.applyBatch(MediaStore.AUTHORITY, operations)"))
-        assertTrue(fix.contains("if (writeStore && operations.isNotEmpty()) {\n                contentResolver.applyBatch(MediaStore.AUTHORITY, operations)"))
-        assertEquals(1, Regex("""withValue\(Images\.Media\.DATE_TAKEN""").findAll(fix).count())
-        assertEquals(2, Regex("""contentResolver\.applyBatch\(""").findAll(fix).count())
+        // azu27 第十二輪（Codex 抽查 A4）：媒體庫改成一張一張寫（才知道哪一張真的改到），不再 50 筆一批送出。
+        // 原本這裡釘的是「建立更新、送出批次都在 if (writeStore) 裡面」。換成更嚴的：整個函式只有一個地方寫媒體庫的拍攝時間
+        // （store），它只從 writeStore 把關的那一個入口交出去（Android 11 以上交出去的是 null，AzuDateTaken.fixOne 就不會叫它；
+        // 行為測試在 AzuRound12Test），批次的寫法整個不准再出現
+        assertEquals(1, Regex("""Images\.Media\.DATE_TAKEN""").findAll(fix).count())
+        assertEquals(1, Regex("""contentResolver\.update\(""").findAll(fix).count())
+        assertTrue(fix.contains("val values = ContentValues().apply { put(Images.Media.DATE_TAKEN, taken) }"))
+        assertEquals(2, Regex("""\bstore\b""").findAll(fix.replace(Regex("""//.*"""), "")).count())
+        assertTrue(fix.contains("writeStore = store.takeIf { writeStore },"))
+        assertFalse(fix.contains("applyBatch") || act.contains("ContentProviderOperation"))
         // App 自己的日期表照樣更新（相簿顯示、排序用）
+        assertTrue(fix.contains("writeApp = { taken -> mediaDB.updateFavoriteDateTaken(path, taken) },"))
         assertTrue(fix.contains("dateTakensDB.insertAll(dateTakens)"))
     }
 

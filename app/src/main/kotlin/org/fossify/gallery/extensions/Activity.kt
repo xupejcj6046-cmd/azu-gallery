@@ -1,7 +1,6 @@
 package org.fossify.gallery.extensions
 
 import android.app.Activity
-import android.content.ContentProviderOperation
 import android.content.ContentValues
 import android.content.Intent
 import android.graphics.Bitmap
@@ -1081,7 +1080,6 @@ fun AppCompatActivity.fixDateTakenByUser(
     hasRescanned: Boolean = false,
     callback: (() -> Unit)? = null
 ) {
-    val BATCH_SIZE = 50
     if (showToasts && !hasRescanned) {
         toast(R.string.fixing)
     }
@@ -1089,14 +1087,8 @@ fun AppCompatActivity.fixDateTakenByUser(
     val pathsToRescan = ArrayList<String>()
     try {
         var didUpdateFile = false
-        val operations = ArrayList<ContentProviderOperation>()
 
         ensureBackgroundThread {
-            // Azu 相簿（12/25）：使用者要照 EXIF 重算，之前動作記下的拍攝時間不准在之後的掃描又放回去
-            org.fossify.commons.helpers.AzuTakenKeep.forget(paths)
-            // azu27 第十一輪（Codex 抽查 (i)）：「只差修改時間」的紀錄裡也記著「媒體庫該有的拍攝時間」（系統整卷重掃之後補回去用）——
-            // 使用者現在要照 EXIF 重算，那個記的值之後不能再拿來蓋
-            org.fossify.gallery.azu.AzuDirectJournal.userSetTaken(paths)
             // azu27 審查（Codex 第 2 項）：Android 11 以上不送出改媒體庫拍攝時間的請求（使用者規定；系統本來也會忽略），
             // 只改 App 自己的日期表（相簿顯示、排序用的）
             val writeStore = org.fossify.commons.helpers.AzuTakenKeep.mayWriteTaken()
@@ -1104,32 +1096,37 @@ fun AppCompatActivity.fixDateTakenByUser(
 
             for (path in paths) {
                 try {
-                    // Azu 相簿：EXIF 有寫時區就照那個時區算（原本一律用手機時區，跨時區拍的照片拍攝時間會被改掉），見 AzuDateTaken
-                    val exif = ExifInterface(path)
-                    val original = exif.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL)
-                    val dateTime: String = original ?: exif.getAttribute(ExifInterface.TAG_DATETIME) ?: continue
-                    val offset = exif.getAttribute(if (original != null) ExifInterface.TAG_OFFSET_TIME_ORIGINAL else ExifInterface.TAG_OFFSET_TIME)
-
-                    // sample dates: 2015-07-26T14:55:23, 2018:09:05 15:09:05
-                    val timestamp = org.fossify.gallery.azu.AzuDateTaken.parse(dateTime, offset) ?: continue
-
-                    if (writeStore) {
-                        val uri = getFileUri(path)
-                        ContentProviderOperation.newUpdate(uri).apply {
-                            val selection = "${Images.Media.DATA} = ?"
-                            val selectionArgs = arrayOf(path)
-                            withSelection(selection, selectionArgs)
-                            withValue(Images.Media.DATE_TAKEN, timestamp)
-                            operations.add(build())
-                        }
-
-                        if (operations.size % BATCH_SIZE == 0) {
-                            contentResolver.applyBatch(MediaStore.AUTHORITY, operations)
-                            operations.clear()
-                        }
+                    // 把媒體庫那一筆的拍攝時間改成 taken；回傳真的改到了沒有（沒有那一筆是 false）
+                    val store: (Long) -> Boolean = { taken ->
+                        val values = ContentValues().apply { put(Images.Media.DATE_TAKEN, taken) }
+                        contentResolver.update(getFileUri(path), values, "${Images.Media.DATA} = ?", arrayOf(path)) > 0
                     }
+                    // azu27 第十二輪（Codex 抽查 A4）：一張一張做，整張在這張照片的操作鎖裡——跟編輯存檔、旋轉、開 App 的救回
+                    // 排同一隊：救回正在放回內容、登記拍攝時間的時候，不會同時在這裡讀 EXIF、改日期。
+                    // 之前動作登記的拍攝時間（AzuTakenKeep）也改成這一張真的改成了才動（順序見 AzuDateTaken.fixOne）。
+                    // 原本一開始就把選到的全部作廢（那時候一張都還沒改成）：沒有 EXIF 日期、算不出來、寫不進去的那幾張，
+                    // 之後的掃描也放不回原本的拍攝時間
+                    val fixed = AzuPhotoOp.run(path) {
+                        org.fossify.gallery.azu.AzuDateTaken.fixOne(
+                            stamp = {
+                                // Azu 相簿：EXIF 有寫時區就照那個時區算（原本一律用手機時區，跨時區拍的照片拍攝時間會被改掉），見 AzuDateTaken
+                                val exif = ExifInterface(path)
+                                val original = exif.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL)
+                                val dateTime = original ?: exif.getAttribute(ExifInterface.TAG_DATETIME)
+                                val offset = exif.getAttribute(if (original != null) ExifInterface.TAG_OFFSET_TIME_ORIGINAL else ExifInterface.TAG_OFFSET_TIME)
+                                // sample dates: 2015-07-26T14:55:23, 2018:09:05 15:09:05
+                                dateTime?.let { org.fossify.gallery.azu.AzuDateTaken.parse(it, offset) }
+                            },
+                            missing = { !hasRescanned && getFileDateTaken(path) == 0L },
+                            writeStore = store.takeIf { writeStore },
+                            writeApp = { taken -> mediaDB.updateFavoriteDateTaken(path, taken) },
+                            replace = { taken ->
+                                org.fossify.commons.helpers.AzuTakenKeep.keepCommitted(path, org.fossify.commons.helpers.AzuTakenKeep.Taken.Value(taken))
+                            },
+                            forget = { org.fossify.commons.helpers.AzuTakenKeep.forget(listOf(path)) },
+                        )
+                    } ?: continue
 
-                    mediaDB.updateFavoriteDateTaken(path, timestamp)
                     didUpdateFile = true
 
                     val dateTaken = DateTaken(
@@ -1137,12 +1134,12 @@ fun AppCompatActivity.fixDateTakenByUser(
                         path,
                         path.getFilenameFromPath(),
                         path.getParentPath(),
-                        timestamp,
+                        fixed.taken,
                         (System.currentTimeMillis() / 1000).toInt(),
                         File(path).lastModified()
                     )
                     dateTakens.add(dateTaken)
-                    if (!hasRescanned && getFileDateTaken(path) == 0L) {
+                    if (fixed.missing) {
                         pathsToRescan.add(path)
                     }
                 } catch (e: Exception) {
@@ -1159,10 +1156,6 @@ fun AppCompatActivity.fixDateTakenByUser(
                     callback?.invoke()
                 }
                 return@ensureBackgroundThread
-            }
-
-            if (writeStore && operations.isNotEmpty()) {
-                contentResolver.applyBatch(MediaStore.AUTHORITY, operations)
             }
 
             if (hasRescanned || pathsToRescan.isEmpty()) {

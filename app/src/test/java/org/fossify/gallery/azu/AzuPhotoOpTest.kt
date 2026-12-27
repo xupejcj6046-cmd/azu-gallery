@@ -446,9 +446,19 @@ class AzuPhotoOpTest {
         assertTrue(confirmed.startsWith("path: String, confirmed: AzuOriginals.Revert) = org.fossify.gallery.azu.AzuPhotoOp.run(path) {"))
         assertTrue(confirmed.contains("when (val r = AzuOriginals.revert(path, backup, confirmed, io)) {"))
         // 失敗只拿掉自己登記的那一筆（帶操作編號）：這幾個檔裡不能再有「不管是誰登記的都清掉」的寫法
-        for ((name, body) in listOf("Activity.kt" to act, "EditActivity.kt" to edit, "ViewPagerActivity.kt" to pager, "AzuOriginals.kt" to orig)) {
+        for ((name, body) in listOf("EditActivity.kt" to edit, "ViewPagerActivity.kt" to pager, "AzuOriginals.kt" to orig)) {
             assertFalse(name, body.contains("AzuTakenKeep.forget(listOf("))
         }
+        // azu27 第十二輪（Codex 抽查 (i) A4）：Activity.kt 原本也釘「沒有 forget(listOf(」，可是同一個檔的手動「修復拍攝日期」
+        // 一開始就 forget(paths)——選到的全部、不管是誰登記的都清掉，而且一張都還沒修（那個寫法沒被這條釘到）。
+        // 現在改成一張一張做：只有「這一張改成了、但媒體庫那一筆沒有跟著改」才整筆拿掉（是使用者自己換了日期，
+        // 不是哪個操作失敗；行為見 AzuRound12Test 的 manualFix_ 那幾項）。換成更嚴的：整個檔不帶操作編號的作廢
+        // 只准有那一處（一次一張，寫在 fixOne 的 forget 接線上），整批的 forget(paths) 也不准；其他三處都帶操作編號
+        val manualFix = act.substringAfter("fun AppCompatActivity.fixDateTakenByUser(").substringBefore("\nfun BaseSimpleActivity.saveRotatedImageToFile(")
+        assertTrue(manualFix.contains("                            forget = { org.fossify.commons.helpers.AzuTakenKeep.forget(listOf(path)) },\n"))
+        assertEquals("Activity.kt：不帶操作編號的只有手動修復那一處", 1, act.split("AzuTakenKeep.forget(listOf(").size - 1)
+        assertEquals("Activity.kt：其他作廢都帶操作編號", 3, act.split("AzuTakenKeep.forget(newPath, takenOp)").size - 1)
+        assertEquals("Activity.kt：一共就這四處", 4, act.split("AzuTakenKeep.forget(").size - 1)
         assertEquals("旋轉：兩個失敗的出口", 2, Regex("AzuTakenKeep\\.forget\\(newPath, takenOp\\)").findAll(rotate).count())
         assertTrue(resize.contains("AzuTakenKeep.forget(newPath, takenOp)"))
         assertTrue(edit.contains("if (job.takenOp != 0L) org.fossify.commons.helpers.AzuTakenKeep.forget(file.absolutePath, job.takenOp)"))

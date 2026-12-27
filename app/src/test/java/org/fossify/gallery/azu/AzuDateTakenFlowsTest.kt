@@ -32,9 +32,18 @@ class AzuDateTakenFlowsTest {
         val act = code("extensions/Activity.kt").replace(Regex("""//.*"""), "")
         assertFalse(act.contains("fixDateTaken("))
         assertEquals(2, Regex("""fixDateTakenByUser\(""").findAll(act).count()) // 定義＋遞迴
-        // 手動重算前先讓之前動作記的值作廢，之後的掃描才不會把修好的值放回舊的
-        val manual = act.substringAfter("fun AppCompatActivity.fixDateTakenByUser(").substringBefore("for (path in paths)")
-        assertTrue(manual.contains("AzuTakenKeep.forget(paths)"))
+        // azu27 第十二輪（Codex 抽查 A4）：原本這裡釘的是「迴圈之前就把選到的全部作廢」（AzuTakenKeep.forget(paths)）——
+        // 那時候一張都還沒改成，沒有日期、寫不進去的那幾張之後就放不回原本的拍攝時間。換成更嚴的：
+        // 迴圈之前不准碰登記的值；整個函式只有修一張的那一段（AzuDateTaken.fixOne 的兩個入口）會動它，一次一張。
+        // 為什麼之後的掃描不會把修好的值放回舊的：改成的那一張，登記的值換成修好的（行為測試在 AzuRound12Test）
+        val whole = act.substringAfter("fun AppCompatActivity.fixDateTakenByUser(").substringBefore("\nfun BaseSimpleActivity.saveRotatedImageToFile(")
+        val manual = whole.substringBefore("for (path in paths)")
+        assertFalse(manual.contains("AzuTakenKeep.forget") || manual.contains("AzuTakenKeep.keep"))
+        assertFalse(whole.contains("forget(paths)"))
+        assertTrue(whole.contains("forget = { org.fossify.commons.helpers.AzuTakenKeep.forget(listOf(path)) },"))
+        assertTrue(whole.contains("org.fossify.commons.helpers.AzuTakenKeep.keepCommitted(path, org.fossify.commons.helpers.AzuTakenKeep.Taken.Value(taken))"))
+        assertEquals(1, Regex("""AzuTakenKeep\.forget\(""").findAll(whole).count())
+        assertEquals(1, Regex("""AzuTakenKeep\.keep""").findAll(whole).count())
         val adapter = code("adapters/MediaAdapter.kt")
         assertTrue(adapter.contains("R.id.cab_fix_date_taken -> fixDateTaken()"))
         // azu27 第五輪（Claude 第 9 項）：選了哪些在畫面執行緒先取好，才到背景去修

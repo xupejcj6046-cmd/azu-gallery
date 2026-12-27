@@ -1053,11 +1053,20 @@ class AzuSafRound11Test {
         assertTrue(AzuDirectJournal.all().isEmpty())
     }
 
-    // ================================================================ azu27 第十一輪（Codex 抽查 (i)）：留「只差修改時間」的紀錄時，
-    // 連這份內容在媒體庫該有的拍攝時間一起記（系統整卷重掃把媒體庫那一筆改掉之後補回去用，見 AzuMediaRescanTest）
+    // ================================================================ azu27 第十二輪（Codex 抽查 A2、A3）：留「只差修改時間」的紀錄時
+    // 只記修改時間的事。第十一輪這兩項釘的是「連這份內容在媒體庫該有的拍攝時間一起記」（開 App 時拿去補回媒體庫用）；
+    // 自動補回整段拿掉了（見 AzuMediaRescanTest），改釘相反的：記憶卡存檔、記憶卡交換救回留下的那一筆都不再帶那個值，
+    // 寫出去只有以前就有的 19 行。換掉的理由：原本的斷言要的正是這輪判定有問題的行為
+
+    /** 這筆紀錄除了修改時間的事什麼都沒多記 */
+    private fun assertOnlyAboutTheTime(rec: AzuDirectJournal.Entry) {
+        assertNull(rec.mediaNote)
+        assertNull(rec.editedTaken)
+        assertEquals("只有以前就有的 19 行", 19, rec.encode().split("\n").size)
+    }
 
     @Test
-    fun cardSave_whoseTimeCannotBeSet_recordsTheDateTakenOfTheContentItWrote() {
+    fun cardSave_whoseTimeCannotBeSet_recordsOnlyTheTime() {
         // 把甲另存、蓋過記憶卡上的乙；記憶卡上檔案時間改不上去
         val f = photo()
         savingAOverB(f)
@@ -1068,12 +1077,11 @@ class AzuSafRound11Test {
         val rec = AzuDirectJournal.all().single()
         assertEquals(AzuDirectJournal.TIME_NEW, rec.phase)
         assertEquals(t0 + 1000L, rec.wantTime)
-        assertEquals("記的是這次寫進去的內容該有的（甲的），不是被蓋掉那一張的", takenOfA, rec.mediaTaken)
-        assertNull(rec.mediaNote)
+        assertOnlyAboutTheTime(rec)
     }
 
     @Test
-    fun cardSwapFinishedOnRelaunch_whoseTimeCannotBeSet_recordsTheDateTakenOfTheNewContent() {
+    fun cardSwapFinishedOnRelaunch_whoseTimeCannotBeSet_recordsOnlyTheTime() {
         // 換到一半被砍掉，下次開 App 換完；修改時間還是改不上去
         val f = photo()
         savingAOverB(f)
@@ -1094,6 +1102,6 @@ class AzuSafRound11Test {
         val rec = AzuDirectJournal.all().single()
         assertEquals(AzuDirectJournal.TIME_NEW, rec.phase)
         assertEquals(t0 + 1000L, rec.wantTime)
-        assertEquals("紀錄裡記的新內容的拍攝時間帶到這一筆", takenOfA, rec.mediaTaken)
+        assertOnlyAboutTheTime(rec)
     }
 }

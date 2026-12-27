@@ -26,4 +26,42 @@ object AzuDateTaken {
     } catch (_: Exception) {
         null
     }
+
+    /**
+     * 手動「修復拍攝日期」修好的一張。[taken]：修成的拍攝時間（毫秒）；
+     * [missing]：改之前媒體庫沒有這張的拍攝時間（呼叫的人要請系統重新掃描、掃完再修一次）
+     */
+    class Fixed(val taken: Long, val missing: Boolean)
+
+    /**
+     * 手動「修復拍攝日期」修一張照片的順序（azu27 第十二輪，Codex 抽查 A4；不碰 Android，單元測試直接跑）。
+     * 呼叫的人拿著這張照片的操作鎖。回傳 null＝這一張沒有修（照片裡沒有日期、算不出來）。
+     * - [stamp]：照 EXIF 算出來的拍攝時間。算不出來就什麼都不動：媒體庫、App 自己的表都不寫，之前動作登記的拍攝時間
+     *   （AzuTakenKeep）也照舊有效。原本一開始就把選到的每一張都作廢——那時候一張都還沒改成，沒有日期的那幾張
+     *   之後的掃描也就放不回原本的拍攝時間。
+     * - [missing]：改之前先看媒體庫原本有沒有這張的拍攝時間。
+     * - [writeStore]：把媒體庫那一筆改成這個值，回傳真的改到了沒有（沒有那一筆是 false）；
+     *   null＝這個 Android 版本 App 不寫媒體庫（11 以上）。
+     * - [replace]：媒體庫那一筆真的改成了——之前登記的值換成修好的這個值（緊接在改成之後做）：之後晚到的掃描放回去的
+     *   是使用者修好的，不是舊的值，也不會退回掃描前的快照。
+     * - [writeApp]：改 App 自己的表。
+     * - [forget]：媒體庫沒改到（只改了 App 自己的表）——之前登記的值作廢（跟原本一樣），App 的表改好之後才做。
+     * 中途出錯就丟出去（這一張算沒修）：出錯之前媒體庫那一筆要是已經改成，登記的值也已經跟著換好了
+     */
+    fun fixOne(
+        stamp: () -> Long?,
+        missing: () -> Boolean,
+        writeStore: ((Long) -> Boolean)?,
+        writeApp: (Long) -> Unit,
+        replace: (Long) -> Unit,
+        forget: () -> Unit,
+    ): Fixed? {
+        val taken = stamp() ?: return null
+        val wasMissing = missing()
+        val stored = writeStore != null && writeStore(taken)
+        if (stored) replace(taken)
+        writeApp(taken)
+        if (!stored) forget()
+        return Fixed(taken, wasMissing)
+    }
 }

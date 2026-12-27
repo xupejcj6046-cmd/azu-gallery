@@ -130,11 +130,11 @@ object AzuDirectRecover {
         val openKept: (File) -> InputStream? = { it.inputStream() },
         /**
          * 這些目標在媒體庫現在的樣子（azu27 第十一輪，Codex 抽查 (i)；鍵是 [AzuDirectJournal.Entry.op]）。一次查完（一批一個查詢，
-         * 不是每一筆查一次）。沒有那一筆、查不到、這個 Android 版本 App 不能改媒體庫（11 以上）的都不在回傳的表裡——不在表裡的不動
+         * 不是每一筆查一次）。沒有那一筆、查不到、這個 Android 版本媒體庫的修改時間一律跟著檔案走（11 以上）的都不在回傳的表裡——
+         * 不在表裡的不管。azu27 第十二輪（Codex 抽查 A2、A3）：只拿來看、提示（noteMedia）；App 不再照它寫媒體庫，
+         * 這裡也就沒有任何寫媒體庫的動作可以接
          */
         val mediaOf: (List<AzuDirectJournal.Entry>) -> Map<String, AzuMediaRow.Now> = { emptyMap() },
-        /** 把媒體庫那一筆補回去：修改時間補成第二個參數（毫秒）、拍攝時間補成第三個（null＝不動），補完讀回確認（[AzuMediaRow.fix]） */
-        val fixMedia: (AzuDirectJournal.Entry, Long, AzuTakenKeep.Taken?) -> AzuMediaRow.Fix = { _, _, _ -> AzuMediaRow.Fix.NOT_NEEDED },
     )
 
     class Done(
@@ -177,18 +177,17 @@ object AzuDirectRecover {
         val editedWaiting: Int = 0,
         /** 這次編輯的結果跟當初記下的對不上、照現況匯出的份數（azu27 第九輪，Codex 抽查第 2 項：原本直接刪掉） */
         val editedDamaged: Int = 0,
-        /** 媒體庫那一筆被系統重新掃描過、這次補回去了的（azu27 第十一輪，Codex 抽查 (i)；見 restoreMedia） */
-        val mediaFixed: Int = 0,
-        /** 其中修改時間補回去了、但拍攝時間當初沒記到，App 保證不了的檔名（每一筆只說一次） */
-        val mediaUnsure: List<String> = emptyList(),
-        /** 媒體庫那一筆被系統重新掃描過、這次沒補成的檔名（每一筆只說一次） */
-        val mediaFailed: List<String> = emptyList(),
+        /**
+         * 媒體庫那一筆的修改時間已經不是 App 存檔時設的值的檔名（azu27 第十二輪，Codex 抽查 A2、A3；見 noteMedia）。
+         * 只告訴使用者、每一筆只說一次；App 不改回去
+         */
+        val mediaChanged: List<String> = emptyList(),
     )
 
     /** 救回結果裡要告訴使用者的事（[AzuTempFiles] 換成文字） */
     enum class Tell {
         RESTORED, RESTORED_NO_TIME, EXPORTED, EDITED, DAMAGED, EDITED_DAMAGED, LOST, WAITING, EDITED_WAITING, TIME, EXPORT_TIME, EXPORT_TAKEN,
-        MEDIA_UNSURE, MEDIA_FAILED,
+        MEDIA_CHANGED,
     }
 
     class Line(val tell: Tell, val count: Int)
@@ -215,9 +214,8 @@ object AzuDirectRecover {
         add(Tell.TIME, done.timeToTell - done.restoredNoTime)
         add(Tell.EXPORT_TIME, done.exportTimeLost)
         add(Tell.EXPORT_TAKEN, done.exportTakenDiffers)
-        // azu27 第十一輪（Codex 抽查 (i)）：媒體庫被系統重掃改掉、App 保證不了或補不回去的要明講
-        add(Tell.MEDIA_UNSURE, done.mediaUnsure.size)
-        add(Tell.MEDIA_FAILED, done.mediaFailed.size)
+        // azu27 第十二輪（Codex 抽查 A2、A3）：媒體庫那一筆的日期跟 App 存檔時設的不一樣了——App 不改回去，只明講
+        add(Tell.MEDIA_CHANGED, done.mediaChanged.size)
         return out
     }
 
@@ -238,9 +236,7 @@ object AzuDirectRecover {
         var exportTakenDiffers = 0
         var editedWaiting = 0
         var editedDamaged = 0
-        var mediaFixed = 0
-        val mediaUnsure = ArrayList<String>()
-        val mediaFailed = ArrayList<String>()
+        val mediaChanged = ArrayList<String>()
         val times = HashMap<String, Long>()
 
         /** 這次確認過「現在留在目標位置的是哪一份」的（操作編號 → 收尾要用的那一筆，見 [Settled]） */
@@ -292,8 +288,9 @@ object AzuDirectRecover {
                 }
             },
             sizeOf = { e -> if (e.isUri) -1L else File(e.target).let { f -> if (f.isFile) f.length() else -1L } },
-            // azu27 第十一輪（Codex 抽查 (i)）：只在 App 可以改媒體庫的版本（Android 8～10）看、補。
-            // 11 以上媒體庫的修改時間、拍攝時間一律跟著檔案走，App 也不准寫，沒有東西可以補
+            // azu27 第十一輪（Codex 抽查 (i)）：只在 App 會把「原本 + 1 秒」補進媒體庫的版本（Android 8～10）看。
+            // 11 以上媒體庫的修改時間、拍攝時間一律跟著檔案走，沒有 App 補的值可以比。
+            // azu27 第十二輪（Codex 抽查 A2、A3）：只查不寫——原本下面還接了一個照路徑把媒體庫那一筆補回去的寫法，拿掉了
             mediaOf = { list ->
                 if (!AzuTakenKeep.mayWriteTaken()) {
                     emptyMap()
@@ -301,9 +298,6 @@ object AzuDirectRecover {
                     val rows = AzuMediaRow.query(app, list.filter { !it.isUri }.map { it.target })
                     list.mapNotNull { e -> rows[e.target]?.let { e.op to it } }.toMap()
                 }
-            },
-            fixMedia = { e, want, taken ->
-                if (e.isUri || !AzuTakenKeep.mayWriteTaken()) AzuMediaRow.Fix.NOT_NEEDED else AzuMediaRow.fix(app, e.target, want, taken)
             },
         )
         val done = recover(
@@ -526,7 +520,6 @@ object AzuDirectRecover {
             beatOf = io.beatOf,
             openKept = io.openKept,
             mediaOf = io.mediaOf,
-            fixMedia = io.fixMedia,
         )
         // 只處理別的行程留下的（這個行程自己正在寫的不碰）
         val theirs = entries.filter { it.token != token }
@@ -597,7 +590,7 @@ object AzuDirectRecover {
             tally.finished, tally.restored, tally.exported, tally.waiting, tally.exportedTo, touched.values.toList(), tally.times,
             tally.restoredNoTime, tally.timePending, tally.timeToTell, tally.timeFixed, tally.damaged, tally.lost, tally.edited,
             tally.exportTimeLost, tally.exportTakenDiffers, tally.editedWaiting, tally.editedDamaged,
-            mediaFixed = tally.mediaFixed, mediaUnsure = ArrayList(tally.mediaUnsure), mediaFailed = ArrayList(tally.mediaFailed),
+            mediaChanged = ArrayList(tally.mediaChanged),
         )
     }
 
@@ -807,10 +800,6 @@ object AzuDirectRecover {
                 e.copy(
                     phase = phase, wroteTime = timeOrZero(io, e), tries = e.tries + 1, before = "", stage = "",
                     taken = AzuDirectJournal.NO_TAKEN, editedTaken = null,
-                    // azu27 第十一輪（Codex 抽查 (i)）：留著的那一份在媒體庫該有的拍攝時間另外留著（新內容＝這份內容自己的，
-                    // 寫入前的版本＝被蓋掉那一張寫入前的）：之後系統整卷重掃把媒體庫那一筆改掉時，照它補回去
-                    mediaTaken = AzuDirectJournal.mediaCode(if (phase == AzuDirectJournal.TIME_NEW) e.takenForEdited else e.taken),
-                    mediaNote = null,
                 )
             )
             tally.timePending++
@@ -1057,9 +1046,8 @@ object AzuDirectRecover {
         }
         if (e.tries >= TIME_ONLY_START_TRIES) {
             // 試過很多次都改不上去：開 App 時不再整份讀、不再試；紀錄留到過期（下次寫這一張之前還會再試）。
-            // azu27 第十一輪（Codex 抽查 (i)）：媒體庫那一筆被系統重新掃描過的照樣要補（發現了才整份讀一次核對內容；
-            // 核對出來已經不是記下的那一份＝紀錄作廢）
-            if (!restoreMedia(e, io, tally, media, cur, verified = false)) return
+            // azu27 第十二輪（Codex 抽查 A2、A3）：媒體庫那一筆的日期不一樣了只說一次、不寫，所以也不用為它整份讀
+            noteMedia(e, tally, media)
             if (expired) drop() else tally.timePending++
             return
         }
@@ -1075,14 +1063,14 @@ object AzuDirectRecover {
             drop()
             return
         }
+        // azu27 第十二輪（Codex 抽查 A2、A3）：內容剛核對過還是記下的那一份。媒體庫那一筆的日期不一樣了的話說一次（不寫；
+        // 檔案時間等一下改成了也一樣說：媒體庫那一筆不會自己跟著改）
+        noteMedia(e, tally, media)
         val set = try {
             io.setTime(e, want)
         } catch (ignored: Exception) {
             false
         }
-        // azu27 第十一輪（Codex 抽查 (i)）：內容剛核對過是記下的那一份。媒體庫那一筆被系統重新掃描過的話補回去
-        // （檔案時間這次改成了也要看：媒體庫那一筆不會自己跟著改）
-        restoreMedia(e, io, tally, media, cur, verified = true)
         if (set) {
             drop()
             tally.times[e.op] = want
@@ -1091,70 +1079,28 @@ object AzuDirectRecover {
             drop()
         } else {
             // 還是不行：留著下次再試。發現的當下已經說過（存檔時的提示，或那次救回的通知），不再每次開 App 都說。
-            // 只把次數加一：這一筆剛才可能被 restoreMedia 記了「說過了」，不能拿手上舊的那一份整筆蓋回去
+            // 只把次數加一：這一筆剛才可能被 noteMedia 記了「說過了」，不能拿手上舊的那一份整筆蓋回去
             AzuDirectJournal.amendTimeOnly(e.op) { it.copy(tries = it.tries + 1) }
             tally.timePending++
         }
     }
 
     /**
-     * 補完媒體庫之後，這筆紀錄要記什麼、要不要告訴使用者（不碰 Android，單元測試直接跑）。
-     * 回傳（新的 [AzuDirectJournal.Entry.mediaNote]，這次要說的事）。[takenSettled]＝拍攝時間不用擔心（見 restoreMedia）
-     * - 沒有東西要補：照舊。
-     * - 沒補成：說一次（[Tell.MEDIA_FAILED]）、記成說過了。
-     * - 補好了、拍攝時間不用擔心：不用說；之前記的拿掉。
-     * - 補好了、但拍攝時間當初沒記到：修改時間補了，拍攝時間 App 保證不了——說一次（[Tell.MEDIA_UNSURE]）、記成說過了
-     *   （之前說過「沒補成」的也算說過了，不再說）。
-     */
-    internal fun afterMediaFix(result: AzuMediaRow.Fix, takenSettled: Boolean, note: String?): Pair<String?, Tell?> = when (result) {
-        AzuMediaRow.Fix.NOT_NEEDED -> note to null
-        AzuMediaRow.Fix.FAILED -> AzuDirectJournal.MEDIA_TOLD_FAILED to Tell.MEDIA_FAILED.takeIf { note != AzuDirectJournal.MEDIA_TOLD_FAILED }
-        AzuMediaRow.Fix.DONE ->
-            if (takenSettled) null to null else AzuDirectJournal.MEDIA_TOLD_UNSURE to Tell.MEDIA_UNSURE.takeIf { note == null }
-    }
-
-    /**
-     * azu27 第十一輪（Codex 抽查 (i)）：「只差修改時間」的目標，媒體庫那一筆被系統重新掃描過的話補回去。
+     * azu27 第十二輪（Codex 抽查 A2、A3）：「只差修改時間」的照片，媒體庫那一筆的修改時間已經不是 App 存檔時設的值——
+     * 現值一律保留，App 不寫媒體庫，只告訴使用者一次。
      * 檔案的修改時間改不上去的位置（記憶卡、有些裝置的全部位置），「原本 + 1 秒」是 App 補在媒體庫裡的；Android 8～10 的系統
-     * 整卷重掃會照檔案把那一筆重算——修改時間變回檔案實際的時間，拍攝時間照 EXIF 重算（沒有 EXIF 日期的變成修改時間）。
-     * - 怎麼知道被重掃過：媒體庫的修改時間（秒）不是 App 補的那個值（[seen]，這次救回一開始整批查的）。還是那個值就不動，
-     *   拍攝時間也不比——沒被重掃過的話，跟記的不一樣是使用者自己改的。
-     * - 補之前內容要核對過是記下的那一份：[verified]＝這次已經整份讀過；還沒有就在這裡讀一次（[cur] 是讀之前檔案的修改時間，
-     *   讀的時候有人動它不算數）。對不上＝紀錄作廢，回傳 false（呼叫的人不用再管這一筆）。
-     * - 拍攝時間只補記得到的值（有值、原本就是空的）。使用者自己修正過的、當時媒體庫根本沒有那一筆的（新檔，沒有「原本的」可言）
-     *   不寫任何值、也不用說；當初沒記到的（舊紀錄、當時查詢失敗）只補修改時間，並告訴使用者一次：拍攝時間 App 保證不了。
-     * - 沒補成也告訴使用者一次。說過「沒補成」的，除非這次本來就整份讀過內容，不再試（不然每次開 App 都要為它整份讀一次）。
-     * 網址目標、[seen] 是 null（媒體庫沒有那一筆、Android 11 以上）的不動。
+     * 整卷重掃會照檔案把那一筆重算（修改時間變回檔案實際的時間，拍攝時間照 EXIF 重算）。第十一輪看到修改時間不是 App 補的值
+     * 就當成被重掃過、把記下的修改時間和拍攝時間寫回去：別的相簿 App 正常改過那一筆的日期也長這樣，會被蓋回舊的（甚至寫成空的）；
+     * 核對內容到寫入之間也綁不住檔案身分。要「證明得了才補」得認得出系統重掃算出來的拍攝時間，各版本、各家系統算法不一樣，
+     * 做不到可靠——所以不補，只說。
+     * - [seen]：這次救回一開始整批查到的那一筆（null＝媒體庫沒有那一筆、看不出來、Android 11 以上）。null、網址目標不管。
+     * - 「說過了」記在紀錄裡（[AzuDirectJournal.Entry.mediaNote]）：同一筆不會每次開 App 都說。記不下來就不說（不然每次開 App 都說）。
+     * 呼叫的地方已經確認這筆紀錄還算數（試了很多次的那種只看得到修改時間沒變；其他的整份讀過、內容還是記下的那一份）
      */
-    private fun restoreMedia(e: AzuDirectJournal.Entry, io: Io, tally: Tally, seen: AzuMediaRow.Now?, cur: Long, verified: Boolean): Boolean {
-        if (seen == null || e.isUri) return true
-        val want = e.wantTime
-        if (seen.modified == want / 1000L) return true
-        if (!verified) {
-            if (e.mediaNote == AzuDirectJournal.MEDIA_TOLD_FAILED) return true
-            var readSize = -1L
-            val shaNow = AzuHash.sha256({ io.read(e) }) { readSize = it } ?: return true
-            if (shaNow != e.wantSha || readSize != e.wantSize || timeOrZero(io, e) != cur) {
-                AzuDirectJournal.remove(e.op)
-                return false
-            }
-        }
-        val recorded = e.mediaTaken?.let { AzuDirectJournal.takenOf(it) }
-        val taken = recorded?.takeIf { it is AzuTakenKeep.Taken.Value || it is AzuTakenKeep.Taken.Null }
-        val takenSettled = taken != null || e.mediaTaken == AzuDirectJournal.MEDIA_TAKEN_USER || recorded is AzuTakenKeep.Taken.Absent
-        val result = try {
-            io.fixMedia(e, want, taken)
-        } catch (ignored: Exception) {
-            AzuMediaRow.Fix.FAILED
-        }
-        if (result == AzuMediaRow.Fix.DONE) tally.mediaFixed++
-        val (note, tell) = afterMediaFix(result, takenSettled, e.mediaNote)
-        when (tell) {
-            Tell.MEDIA_UNSURE -> tally.mediaUnsure.add(e.name)
-            Tell.MEDIA_FAILED -> tally.mediaFailed.add(e.name)
-            else -> Unit
-        }
-        if (note != e.mediaNote) AzuDirectJournal.amendTimeOnly(e.op) { it.copy(mediaNote = note) }
-        return true
+    private fun noteMedia(e: AzuDirectJournal.Entry, tally: Tally, seen: AzuMediaRow.Now?) {
+        if (seen == null || e.isUri) return
+        if (seen.modified == e.wantTime / 1000L) return
+        if (e.mediaNote != null) return
+        if (AzuDirectJournal.amendTimeOnly(e.op) { it.copy(mediaNote = AzuDirectJournal.MEDIA_TOLD) }) tally.mediaChanged.add(e.name)
     }
 }

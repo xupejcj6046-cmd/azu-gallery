@@ -1,10 +1,8 @@
 package org.fossify.gallery.azu
 
 import org.fossify.commons.helpers.AzuTakenKeep
-import org.fossify.commons.helpers.AzuTakenKeep.Taken
 import org.fossify.gallery.azu.AzuDirectJournal.Entry
 import org.fossify.gallery.azu.AzuDirectRecover.Tell
-import org.fossify.gallery.azu.AzuMediaRow.Fix
 import org.fossify.gallery.azu.AzuMediaRow.Now
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
@@ -22,17 +20,21 @@ import java.io.IOException
 import java.io.OutputStream
 
 /**
- * azu27 第十一輪（Codex 抽查 (i)）：Android 8～10 的系統整卷重掃把媒體庫那一筆改掉之後，開 App 時核對身分、補回去。
+ * 「只差修改時間」的照片，媒體庫那一筆的日期後來不一樣了（azu27 第十一輪加、第十二輪改）。
  *
  * 檔案的修改時間改不上去的位置（記憶卡、有些裝置的全部位置），「原本 + 1 秒」是 App 補在媒體庫裡的，檔案自己的時間停在存檔當下；
- * App 留一筆「只差修改時間」的紀錄。系統整卷重掃會照檔案把媒體庫那一筆重算：修改時間變回檔案實際的時間（失去 + 1 秒），
- * 拍攝時間照 EXIF 重算（沒有 EXIF 日期的圖變成修改時間）。原本沒有人補。
+ * App 留一筆「只差修改時間」的紀錄。之後媒體庫那一筆可能被改掉：Android 8～10 的系統整卷重掃會照檔案重算（修改時間變回檔案
+ * 實際的、拍攝時間照 EXIF 重算）；別的相簿 App 也可能正常改它的日期。
  *
- * 現在：那筆紀錄多記「這份內容在媒體庫的拍攝時間該是什麼」；開 App 的救回一次查完這些目標在媒體庫現在的樣子，
- * 修改時間不是 App 補的那個值＝被重掃過 → 內容核對過還是記下的那一份才補（修改時間、記得到的拍攝時間），補完讀回確認。
- * 保證不了的（當初沒記到拍攝時間、補不回去）告訴使用者一次。
+ * 第十一輪：看到修改時間不是 App 補的值就當成被系統重掃，把記下的修改時間、拍攝時間寫回去。
+ * 第十二輪（Codex 抽查 A2、A3）：分不出是誰改的（別的 App 改的也會被蓋回舊值、甚至寫成空的），核對內容到寫入之間也綁不住
+ * 檔案身分——改成**不寫**：現值一律保留，只告訴使用者一次（每筆紀錄一次，記在紀錄裡）。為了自動補回才記的
+ * 「媒體庫該有的拍攝時間」也不記了。
  *
- * 這裡全部照情境跑（真的檔案、真的紀錄資料夾、假的媒體庫），不比對原始碼；最後幾項才是接線的釘子。
+ * 這裡照情境跑（真的檔案、真的紀錄資料夾、假的媒體庫）；最後幾項才是接線的釘子。
+ * 這個檔在第十一輪有 52 項，多數在測「補回去」的細節（補什麼值、先後順序、補不成怎麼說）。那個功能整段拿掉了，那些測試換成
+ * 下面這些：同樣的情境（被重掃、被別的 App 改、試過很多次、快過期、讀不到、網址目標……）現在要的是「App 沒有任何寫媒體庫的
+ * 入口」外加只說一次、記不下來就不說、連續開幾次 App 都不再說——比原本嚴（原本容許寫，現在連寫的入口都不准有）。
  */
 class AzuMediaRescanTest {
     @get:Rule
@@ -47,9 +49,9 @@ class AzuMediaRescanTest {
     private val want = t0 + 1000L
 
     private val takenA = "v:1684030830000"
-    private val valueA = Taken.Value(1684030830000L)
     private val takenB = "v:1500000000000"
-    private val valueB = Taken.Value(1500000000000L)
+
+    private val told = AzuDirectJournal.MEDIA_TOLD
 
     private val content = ByteArray(64) { (it * 3).toByte() }
     private val edited = ByteArray(80) { (it * 7 + 1).toByte() }
@@ -84,7 +86,6 @@ class AzuMediaRescanTest {
     private fun record(
         f: File,
         op: String = "op-" + f.name,
-        mediaTaken: String? = takenA,
         mediaNote: String? = null,
         tries: Int = 0,
         at: Long = System.currentTimeMillis(),
@@ -96,12 +97,12 @@ class AzuMediaRescanTest {
         val e = if (phase == AzuDirectJournal.TIME_NEW) {
             Entry(
                 op, f.absolutePath, isUri, f.name, "", 0L, "", 0L, "", false, size, sha, want, "old-process", at,
-                phase = phase, wroteTime = wrote, tries = tries, mediaTaken = mediaTaken, mediaNote = mediaNote,
+                phase = phase, wroteTime = wrote, tries = tries, mediaNote = mediaNote,
             )
         } else {
             Entry(
                 op, f.absolutePath, isUri, f.name, "", size, sha, want, "", false, 0L, "", 0L, "old-process", at,
-                phase = phase, wroteTime = wrote, tries = tries, mediaTaken = mediaTaken, mediaNote = mediaNote,
+                phase = phase, wroteTime = wrote, tries = tries, mediaNote = mediaNote,
             )
         }
         assertTrue(AzuDirectJournal.put(e))
@@ -110,48 +111,35 @@ class AzuMediaRescanTest {
 
     // ---------------------------------------------------------------- 假的媒體庫
 
-    /** 路徑 → 媒體庫那一筆現在的樣子 */
+    /**
+     * 路徑 → 媒體庫那一筆現在的樣子。只有測試自己會改它：救回拿到的那組動作裡沒有任何可以寫媒體庫的
+     * （見最後的 recovery_hasNoWayToWriteTheLibrary）
+     */
     private val rows = HashMap<String, Now>()
 
     /** 最近一次 [relaunch]：整批查媒體庫問了哪些紀錄（每問一次一項） */
     private val asks = ArrayList<Set<String>>()
 
-    /** 最近一次 [relaunch]：每一次補媒體庫（檔名、要補成的修改時間、要補成的拍攝時間） */
-    private val fixes = ArrayList<Triple<String, Long, Taken?>>()
-
     /** 最近一次 [relaunch]：整份讀了幾次內容、要求把檔案時間改成哪些 */
     private var reads = 0
     private val setTimes = ArrayList<Long>()
 
-    /** 系統整卷重掃過：那一筆照檔案重算（修改時間變回檔案實際的，拍攝時間變成系統算的 [systemTaken]） */
-    private fun rescanned(f: File, systemTaken: Taken = valueB) {
-        rows[f.absolutePath] = Now(f.lastModified() / 1000L, systemTaken)
+    /** 系統整卷重掃過：那一筆照檔案重算（修改時間變回檔案實際的） */
+    private fun rescanned(f: File) {
+        rows[f.absolutePath] = Now(f.lastModified() / 1000L)
     }
 
-    /** App 補過、之後沒被重掃的樣子 */
-    private fun asTheAppLeftIt(f: File, taken: Taken = valueA) {
-        rows[f.absolutePath] = Now(want / 1000L, taken)
+    /** 別的相簿 App 改過那一筆的日期（跟檔案實際的、跟 App 補的都不一樣） */
+    private val othersTime = 1_600_000_000L
+
+    private fun changedByAnotherApp(f: File) {
+        rows[f.absolutePath] = Now(othersTime)
     }
 
-    private companion object {
-        /** 假的媒體庫照寫入的動作改拍攝時間（「不用寫」就不動） */
-        fun written(now: Taken, action: AzuTakenKeep.Action): Taken = when (action) {
-            is AzuTakenKeep.Action.Write -> Taken.Value(action.millis)
-            AzuTakenKeep.Action.WriteNull -> Taken.Null
-            AzuTakenKeep.Action.None -> now
-        }
+    /** App 補過、之後沒有人動的樣子 */
+    private fun asTheAppLeftIt(f: File) {
+        rows[f.absolutePath] = Now(want / 1000L)
     }
-
-    /** 對假的媒體庫跑真的補法（[AzuMediaRow.fix]） */
-    private fun applyFix(e: Entry, wantMs: Long, taken: Taken?): Fix = AzuMediaRow.fix(
-        wantMs, taken,
-        read = { rows[e.target] },
-        setModified = { ms -> rows[e.target]?.let { rows[e.target] = it.copy(modified = ms / 1000L) } },
-        writeTaken = { action ->
-            rows[e.target]?.let { rows[e.target] = it.copy(taken = written(it.taken, action)) }
-            true
-        },
-    )
 
     /** 重開 App：紀錄從資料夾重新讀進來，用新的行程代號救回 */
     private fun relaunch(
@@ -160,11 +148,9 @@ class AzuMediaRescanTest {
         readable: Boolean = true,
         onRead: (File) -> Unit = {},
         mediaOf: ((List<Entry>) -> Map<String, Now>)? = null,
-        fix: (Entry, Long, Taken?) -> Fix = { e, w, t -> applyFix(e, w, t) },
     ): AzuDirectRecover.Done {
         AzuDirectJournal.resetForTest(journalDir)
         asks.clear()
-        fixes.clear()
         reads = 0
         setTimes.clear()
         val io = AzuDirectRecover.Io(
@@ -187,69 +173,72 @@ class AzuMediaRescanTest {
                 asks.add(list.map { it.op }.toSet())
                 list.mapNotNull { e -> rows[e.target]?.let { e.op to it } }.toMap()
             },
-            fixMedia = { e, w, t ->
-                fixes.add(Triple(e.name, w, t))
-                fix(e, w, t)
-            },
         )
         return AzuDirectRecover.recover(AzuDirectJournal.all(), "next-launch", File(tmp.root, "files/azu_rescue"), io, now)
     }
 
-    private fun told(done: AzuDirectRecover.Done) = AzuDirectRecover.tell(done).associate { it.tell to it.count }
+    private fun said(done: AzuDirectRecover.Done) = AzuDirectRecover.tell(done).associate { it.tell to it.count }
+
+    /** 存在儲存裝置上的那一筆（重新從資料夾讀） */
+    private fun stored(op: String): Entry? {
+        AzuDirectJournal.resetForTest(journalDir)
+        return AzuDirectJournal.get(op)
+    }
 
     // ================================================================ 紀錄的格式
 
     private val sha = "ab".repeat(32)
 
-    private fun entry(editedTaken: String? = null, mediaTaken: String? = null, mediaNote: String? = null) = Entry(
+    private fun entry(editedTaken: String? = null, mediaNote: String? = null) = Entry(
         "op1", "/sdcard/DCIM/a.jpg", false, "a.jpg", "", 0L, "", 0L, "", false, 5L, sha, want, "tok", 123L,
         phase = AzuDirectJournal.TIME_NEW, wroteTime = wrote, tries = 2,
-        editedTaken = editedTaken, mediaTaken = mediaTaken, mediaNote = mediaNote,
+        editedTaken = editedTaken, mediaNote = mediaNote,
     )
 
-    /** 這一版以前的紀錄長這樣（19 行） */
+    /** 第十一輪以前的紀錄長這樣（19 行） */
     private val oldText = listOf(
         "op1", "/sdcard/DCIM/a.jpg", "false", "a.jpg", "", "0", "", "0", "", "false", "5", sha, want.toString(), "tok", "123",
         "T", wrote.toString(), "-", "2",
     ).joinToString("\n")
 
     @Test
-    fun record_writesTheLibraryFieldsLast_andOnlyWhenThereIsSomethingToWrite() {
+    fun record_writesTheNoteOnLine22_andLeavesLine21Empty() {
         fun lines(e: Entry) = e.encode().split("\n")
-        assertEquals("沒有值就不寫：跟這一版以前的紀錄一模一樣", oldText, entry().encode())
+        assertEquals("t", told)
+        assertEquals("沒有值就不寫：跟以前的紀錄一模一樣", oldText, entry().encode())
         assertEquals(20, lines(entry(editedTaken = takenB)).size)
-        val both = lines(entry(mediaTaken = takenA, mediaNote = "u"))
-        assertEquals(22, both.size)
-        assertEquals("前面沒有值的欄位寫空行佔位", listOf("", takenA, "u"), both.subList(19, 22))
-        assertEquals(listOf("", "", "f"), lines(entry(mediaNote = "f")).subList(19, 22))
-        val noNote = lines(entry(editedTaken = takenB, mediaTaken = takenA))
-        assertEquals("後面沒有值的不寫", 21, noNote.size)
-        assertEquals(listOf(takenB, takenA), noNote.subList(19, 21))
+        val noted = lines(entry(mediaNote = told))
+        assertEquals(22, noted.size)
+        assertEquals("第 20、21 行寫空行佔位，記號在第 22 行（位置跟第十一輪一樣，不搬）", listOf("", "", "t"), noted.subList(19, 22))
+        assertEquals(listOf(takenB, "", "t"), lines(entry(editedTaken = takenB, mediaNote = told)).subList(19, 22))
     }
 
     @Test
-    fun record_readsTheLibraryFieldsBack_andOldRecordsStillRead() {
+    fun record_readsTheNoteBack_andOldRecordsStillRead() {
         val old = Entry.decode(oldText)!!
-        assertEquals("這一版以前的紀錄照舊讀得進來", entry(), old)
-        assertNull(old.mediaTaken)
+        assertEquals("以前的紀錄照舊讀得進來", entry(), old)
         assertNull(old.mediaNote)
-        val e = Entry.decode(oldText + "\n\n" + takenA + "\nu")!!
+        val e = Entry.decode(oldText + "\n\n\nt")!!
         assertNull("第 20 行是空的：沒有另外記這次內容的拍攝時間", e.editedTaken)
-        assertEquals(takenA, e.mediaTaken)
-        assertEquals("u", e.mediaNote)
-        val user = Entry.decode(oldText + "\n" + takenB + "\n" + AzuDirectJournal.MEDIA_TAKEN_USER)!!
-        assertEquals(takenB, user.editedTaken)
-        assertEquals("user", user.mediaTaken)
-        assertNull(user.mediaNote)
+        assertEquals(entry(mediaNote = told), e)
+    }
+
+    @Test
+    fun record_leftByTheRound11TestBuild_isReadWithoutItsLine21() {
+        // 第十一輪的測試版在第 21 行記過「媒體庫該有的拍攝時間」（沒有發版，只有測試裝置上有過）：讀到不管它，
+        // 再寫出去那一行是空的；那一版的「說過了」記號不一樣，照樣算說過
+        val both = Entry.decode(oldText + "\n" + takenB + "\n" + takenA + "\nu")!!
+        assertEquals(takenB, both.editedTaken)
+        assertEquals("u", both.mediaNote)
+        assertEquals(listOf(takenB, "", "u"), both.encode().split("\n").subList(19, 22))
+        val onlyLine21 = Entry.decode(oldText + "\n\nuser")!!
+        assertEquals("只有第 21 行有東西：讀進來就是一筆普通的紀錄", entry(), onlyLine21)
+        assertEquals(oldText, onlyLine21.encode())
     }
 
     @Test
     fun record_readBackAndWrittenAgain_isTheSame() {
-        val all = listOf(
-            entry(), entry(editedTaken = takenB), entry(mediaTaken = AzuDirectJournal.MEDIA_TAKEN_USER), entry(mediaNote = "f"),
-            entry(takenB, takenA, "u"), entry(mediaTaken = "null"),
-        )
-        for (x in all) {
+        for (x in listOf(entry(), entry(editedTaken = takenB), entry(mediaNote = told), entry(takenB, told))) {
             val back = Entry.decode(x.encode())
             assertEquals(x, back)
             assertEquals(x.encode(), back!!.encode())
@@ -257,22 +246,10 @@ class AzuMediaRescanTest {
     }
 
     @Test
-    fun mediaCode_keepsOnlyCodesThatSaySomething() {
-        assertNull(AzuDirectJournal.mediaCode(null))
-        assertNull(AzuDirectJournal.mediaCode(""))
-        assertNull("「沒記」不算", AzuDirectJournal.mediaCode(AzuDirectJournal.NO_TAKEN))
-        assertEquals(takenA, AzuDirectJournal.mediaCode(takenA))
-        assertEquals("null", AzuDirectJournal.mediaCode("null"))
-        assertEquals("查過、那時候沒有那一筆也是一種答案", "absent", AzuDirectJournal.mediaCode("absent"))
-    }
-
-    @Test
     fun amend_changesARecordThatIsStillThere_andItIsOnStorage() {
         val e = record(photo())
-        assertTrue(AzuDirectJournal.amendTimeOnly(e.op) { it.copy(mediaNote = "u") })
-        AzuDirectJournal.resetForTest(journalDir)
-        assertEquals("u", AzuDirectJournal.get(e.op)!!.mediaNote)
-        assertEquals("其他欄位照舊", e.copy(mediaNote = "u"), AzuDirectJournal.get(e.op))
+        assertTrue(AzuDirectJournal.amendTimeOnly(e.op) { it.copy(mediaNote = told) })
+        assertEquals("其他欄位照舊", e.copy(mediaNote = told), stored(e.op))
         assertFalse("沒有要改", AzuDirectJournal.amendTimeOnly(e.op) { null })
     }
 
@@ -281,7 +258,7 @@ class AzuMediaRescanTest {
         val e = record(photo())
         AzuDirectJournal.remove(e.op)
         var asked = false
-        assertFalse(AzuDirectJournal.amendTimeOnly(e.op) { asked = true; it.copy(mediaNote = "f") })
+        assertFalse(AzuDirectJournal.amendTimeOnly(e.op) { asked = true; it.copy(mediaNote = told) })
         assertFalse("已經收掉的連問都不問", asked)
         assertTrue(AzuDirectJournal.all().isEmpty())
         assertTrue("紀錄檔沒有被寫回來", journalDir.listFiles()!!.none { it.name.endsWith(".rec") })
@@ -304,27 +281,16 @@ class AzuMediaRescanTest {
         assertEquals(writing, AzuDirectJournal.get("w1"))
     }
 
-    @Test
-    fun userWhoFixesTheDate_marksOnlyTheTimeOnlyRecordsOfThosePhotos() {
-        val a = photo("A.jpg")
-        val b = photo("B.jpg")
-        val ea = record(a)
-        val older = record(a, op = "op-A-older", phase = AzuDirectJournal.TIME_BEFORE, mediaTaken = null)
-        val eb = record(b)
-        val uri = record(photo("U.jpg"), isUri = true)
-        val writing = Entry("w1", a.absolutePath, false, a.name, "b", 3L, sha, t0, "s", false, 5L, sha, want, "tok", 1L)
-        assertTrue(AzuDirectJournal.put(writing))
-        AzuDirectJournal.userSetTaken(listOf(a.absolutePath, uri.target, "/not/there.jpg"))
-        AzuDirectJournal.resetForTest(journalDir)
-        assertEquals(AzuDirectJournal.MEDIA_TAKEN_USER, AzuDirectJournal.get(ea.op)!!.mediaTaken)
-        assertEquals("同一張的每一筆都要", AzuDirectJournal.MEDIA_TAKEN_USER, AzuDirectJournal.get(older.op)!!.mediaTaken)
-        assertEquals("沒選到的不動", takenA, AzuDirectJournal.get(eb.op)!!.mediaTaken)
-        assertEquals("網址目標的不動", takenA, AzuDirectJournal.get(uri.op)!!.mediaTaken)
-        assertNull("不是「只差修改時間」的不動", AzuDirectJournal.get("w1")!!.mediaTaken)
-        assertEquals("別的欄位不動", ea.copy(mediaTaken = AzuDirectJournal.MEDIA_TAKEN_USER), AzuDirectJournal.get(ea.op))
-    }
+    // ================================================================ 留紀錄的每一個地方：只記修改時間的事，不查、不記媒體庫的拍攝時間
+    // （第十一輪這一段釘的是「六個地方都要記媒體庫該有的拍攝時間」。那個值是給開 App 自動補回媒體庫用的，整段拿掉了，
+    // 所以改釘相反的：一個地方都不准再記，存檔時也不為它多查一次媒體庫）
 
-    // ================================================================ 留紀錄的每一個地方都要記「媒體庫該有的拍攝時間」
+    /** 這筆紀錄除了修改時間的事什麼都沒多記：寫出去只有以前就有的 19 行 */
+    private fun assertOnlyAboutTheTime(rec: Entry) {
+        assertNull(rec.mediaNote)
+        assertNull(rec.editedTaken)
+        assertEquals(19, rec.encode().split("\n").size)
+    }
 
     /** 修改時間改不上去的新檔位置 */
     private fun stuckNewFile(name: String) = object : File(tmp.root, name) {
@@ -337,27 +303,23 @@ class AzuMediaRescanTest {
     }
 
     @Test
-    fun saveByRename_whoseTimeCannotBeSet_recordsWhatTheLibrarySaysForThatPlace() {
+    fun saveByRename_whoseTimeCannotBeSet_leavesARecord_withoutAskingTheLibrary() {
         var probed = 0
         AzuSafeWrite.takenProbe = { probed++; takenB }
         assertEquals(AzuSafeWrite.Result.OK, saveNew(stuckNewFile("NEW_1.jpg")))
         val rec = AzuDirectJournal.all().single()
         assertEquals(AzuDirectJournal.TIME_NEW, rec.phase)
         assertEquals(want, rec.wantTime)
-        assertEquals("沒有登記的：這個位置現在在媒體庫的值", takenB, rec.mediaTaken)
-        assertNull(rec.mediaNote)
-        assertEquals(1, probed)
+        assertOnlyAboutTheTime(rec)
+        assertEquals("留紀錄不用查媒體庫（第十一輪為了記拍攝時間會多查一次）", 0, probed)
     }
 
     @Test
-    fun saveByRename_whoseTimeCannotBeSet_recordsTheDateRegisteredForThisSave() {
-        var probed = 0
-        AzuSafeWrite.takenProbe = { probed++; takenB }
+    fun saveByRename_withADateRegisteredForThisSave_stillRecordsOnlyTheTime() {
         val n = stuckNewFile("NEW_2.jpg")
-        AzuTakenKeep.keep(n.absolutePath, valueA, AzuTakenKeep.newOp())
+        AzuTakenKeep.keep(n.absolutePath, AzuTakenKeep.Taken.Value(1684030830000L), AzuTakenKeep.newOp())
         assertEquals(AzuSafeWrite.Result.OK, saveNew(n))
-        assertEquals("這次操作登記的值（另存蓋到別張上時是來源那張的）優先", takenA, AzuDirectJournal.all().single().mediaTaken)
-        assertEquals("有登記就不查媒體庫", 0, probed)
+        assertOnlyAboutTheTime(AzuDirectJournal.all().single())
     }
 
     @Test
@@ -368,20 +330,16 @@ class AzuMediaRescanTest {
         assertEquals(AzuSafeWrite.Result.OK, saveNew(n))
         assertEquals(want, n.lastModified())
         assertTrue(AzuDirectJournal.all().isEmpty())
-        assertEquals("時間改成了就不用留紀錄，也就不用查", 0, probed)
+        assertEquals(0, probed)
     }
 
     @Test
-    fun saveByRename_whenTheLibraryCannotBeAsked_stillLeavesTheRecord_withoutADate() {
+    fun saveByRename_whenTheLibraryCannotBeAsked_leavesTheSameRecord() {
         AzuSafeWrite.takenProbe = { throw IllegalStateException("媒體庫查不到") }
         assertEquals(AzuSafeWrite.Result.OK, saveNew(stuckNewFile("NEW_4.jpg")))
         val rec = AzuDirectJournal.all().single()
         assertEquals(want, rec.wantTime)
-        assertNull(rec.mediaTaken)
-        // 沒有地方可以問的（單元測試、還沒設定）也一樣
-        AzuSafeWrite.takenProbe = null
-        assertEquals(AzuSafeWrite.Result.OK, saveNew(stuckNewFile("NEW_5.jpg")))
-        assertNull(AzuDirectJournal.all().single { it.name == "NEW_5.jpg" }.mediaTaken)
+        assertOnlyAboutTheTime(rec)
     }
 
     private fun stage() = File(tmp.root, "cache/azu_direct")
@@ -443,8 +401,8 @@ class AzuMediaRescanTest {
     }
 
     @Test
-    fun directWrite_whoseTimeCannotBeSet_recordsTheDateOfTheNewContent() {
-        // 另存、蓋到別張上：這個位置寫入前是乙的拍攝時間，這次寫進去的內容該是甲的
+    fun directWrite_whoseTimeCannotBeSet_leavesARecordAboutTheTimeOnly() {
+        // 另存、蓋到別張上（這個位置寫入前是乙的拍攝時間，這次寫進去的內容該是甲的）：留下的那一筆兩個都不帶
         val f = photo(time = t0)
         val r = write(target(f, open = { FileOutputStream(f) }, editedTakenOf = { takenA }))
         assertTrue(r.ok)
@@ -452,16 +410,12 @@ class AzuMediaRescanTest {
         val rec = AzuDirectJournal.all().single()
         assertEquals(AzuDirectJournal.TIME_NEW, rec.phase)
         assertEquals(t0 + 1000L, rec.wantTime)
-        assertEquals("留著的是新內容：記新內容該有的", takenA, rec.mediaTaken)
-        assertNull(rec.mediaNote)
-        // 沒有另外登記的（原地編輯）：就是這個位置寫入前的
-        val g = photo("IMG_G.jpg", time = t0)
-        assertTrue(write(target(g, open = { FileOutputStream(g) })).ok)
-        assertEquals(takenB, AzuDirectJournal.all().single { it.name == g.name }.mediaTaken)
+        assertEquals(AzuDirectJournal.NO_TAKEN, rec.taken)
+        assertOnlyAboutTheTime(rec)
     }
 
     @Test
-    fun directWrite_thatFailsAndIsPutBack_recordsTheDateOfTheOldContent() {
+    fun directWrite_thatFailsAndIsPutBack_leavesARecordAboutTheTimeOnly() {
         val f = photo(time = t0)
         var n = 0
         val r = write(target(f, open = { if (n++ == 0) breaksAfter(f, 2) else FileOutputStream(f) }, editedTakenOf = { takenA }))
@@ -471,11 +425,12 @@ class AzuMediaRescanTest {
         val rec = AzuDirectJournal.all().single()
         assertEquals(AzuDirectJournal.TIME_BEFORE, rec.phase)
         assertEquals(t0, rec.wantTime)
-        assertEquals("留著的是寫入前的版本：記它寫入前的，不是這次要寫的內容的", takenB, rec.mediaTaken)
+        assertEquals(AzuDirectJournal.NO_TAKEN, rec.taken)
+        assertOnlyAboutTheTime(rec)
     }
 
     @Test
-    fun recoveredWrite_whoseTimeCannotBeSet_recordsTheDateOfWhatWasKept() {
+    fun recoveredWrite_whoseTimeCannotBeSet_leavesARecordAboutTheTimeOnly() {
         // 寫完、改修改時間的那一刻被砍掉；重開之後還是改不上去：留著的是新內容
         val f = photo(time = t0)
         writeAndDie(target(f, open = { FileOutputStream(f) }, setTime = { throw Killed() }, editedTakenOf = { takenA }))
@@ -483,7 +438,7 @@ class AzuMediaRescanTest {
         val kept = AzuDirectJournal.all().single()
         assertArrayEquals(edited, f.readBytes())
         assertEquals(AzuDirectJournal.TIME_NEW, kept.phase)
-        assertEquals("新內容該有的", takenA, kept.mediaTaken)
+        assertOnlyAboutTheTime(kept)
         AzuDirectJournal.remove(kept.op)
         // 寫到一半被砍掉；重開之後放回寫入前的版本、修改時間放不回去：留著的是寫入前的版本
         val g = photo("IMG_G.jpg", time = t0)
@@ -492,56 +447,192 @@ class AzuMediaRescanTest {
         val back = AzuDirectJournal.all().single()
         assertArrayEquals(content, g.readBytes())
         assertEquals(AzuDirectJournal.TIME_BEFORE, back.phase)
-        assertEquals("寫入前那一張的", takenB, back.mediaTaken)
+        assertOnlyAboutTheTime(back)
     }
 
-    // ================================================================ 開 App：被重掃過的補回去
+    // ================================================================ 開 App：媒體庫那一筆不一樣了——不寫，只說一次
 
     @Test
-    fun rescannedRow_isPutBack_whenTheContentIsStillTheOneRecorded() {
+    fun rowRescannedByTheSystem_isOnlyMentioned_once() {
         val f = photo()
         val e = record(f)
         rescanned(f)
         val done = relaunch()
-        assertEquals(listOf(Triple(f.name, want, valueA as Taken?)), fixes)
-        assertEquals("修改時間補回原本 + 1 秒、拍攝時間補回記下的", Now(want / 1000L, valueA), rows[f.absolutePath])
-        assertEquals(1, done.mediaFixed)
-        assertTrue(done.mediaUnsure.isEmpty() && done.mediaFailed.isEmpty())
-        assertTrue("補好了、拍攝時間也有記：不用說", told(done).isEmpty())
+        assertEquals(listOf(f.name), done.mediaChanged)
+        assertEquals(mapOf(Tell.MEDIA_CHANGED to 1), said(done))
+        assertEquals("媒體庫那一筆還是系統重掃出來的樣子", Now(wrote / 1000L), rows[f.absolutePath])
         val left = AzuDirectJournal.all().single()
-        assertEquals("紀錄留著（檔案的時間還是改不上去）", e.copy(tries = 1), left)
+        assertEquals("紀錄留著（檔案的時間還是改不上去），多記一個「說過了」", e.copy(tries = 1, mediaNote = told), left)
+        assertEquals("記號要真的寫到儲存裝置上", left, stored(e.op))
         assertEquals(1, done.timePending)
         assertEquals("照片本身沒動", wrote, f.lastModified())
         assertArrayEquals(content, f.readBytes())
-        assertEquals("媒體庫只整批查一次", listOf(setOf(e.op)), asks)
     }
 
     @Test
-    fun rowThatStillHasTheTimeTheAppPutThere_isLeftAlone_evenWhenItsDateTakenDiffers() {
-        // 沒被重掃過（修改時間還是 App 補的值）：拍攝時間跟記的不一樣是使用者自己改的，不能蓋
+    fun secondLaunch_andEveryLaunchAfter_saysNothingMore() {
         val f = photo()
-        record(f)
-        asTheAppLeftIt(f, taken = valueB)
-        val done = relaunch()
-        assertTrue(fixes.isEmpty())
-        assertEquals(Now(want / 1000L, valueB), rows[f.absolutePath])
-        assertEquals(0, done.mediaFixed)
-        assertTrue(told(done).isEmpty())
+        val e = record(f)
+        rescanned(f)
+        assertEquals(mapOf(Tell.MEDIA_CHANGED to 1), said(relaunch()))
+        // 第二次開 App：那一筆還是不一樣，但已經說過了
+        val again = relaunch()
+        assertTrue(again.mediaChanged.isEmpty())
+        assertTrue(said(again).isEmpty())
+        assertEquals("次數照加，記號留著（不能被整筆蓋掉）", e.copy(tries = 2, mediaNote = told), AzuDirectJournal.all().single())
+        // 之後又被系統重掃、又被別的 App 改：同一筆紀錄還是不再說
+        changedByAnotherApp(f)
+        assertTrue(said(relaunch()).isEmpty())
+        assertTrue(said(relaunch()).isEmpty())
+        assertEquals(e.copy(tries = 4, mediaNote = told), AzuDirectJournal.all().single())
     }
 
     @Test
-    fun targetWithoutARowInTheLibrary_isNotTouched() {
+    fun rowChangedByAnotherApp_keepsWhatThatAppSet() {
+        // Codex 抽查 A2 的情境：別的相簿 App 正常改過這張在媒體庫的日期。第十一輪把它當成被系統重掃，蓋回舊值
         val f = photo()
         record(f)
+        changedByAnotherApp(f)
         val done = relaunch()
-        assertTrue(fixes.isEmpty())
-        assertEquals(0, done.mediaFixed)
+        assertEquals("別的 App 設的值留著", Now(othersTime), rows[f.absolutePath])
+        assertEquals("分不出是誰改的：一樣只說一次", mapOf(Tell.MEDIA_CHANGED to 1), said(done))
+        assertTrue(said(relaunch()).isEmpty())
+        assertEquals(Now(othersTime), rows[f.absolutePath])
+    }
+
+    @Test
+    fun rowThatStillHasTheTimeTheAppPutThere_isNotMentioned() {
+        val f = photo()
+        val e = record(f)
+        asTheAppLeftIt(f)
+        val done = relaunch()
+        assertTrue(done.mediaChanged.isEmpty())
+        assertTrue(said(done).isEmpty())
+        assertEquals("沒有要說的就不記「說過了」", e.copy(tries = 1), AzuDirectJournal.all().single())
+    }
+
+    @Test
+    fun targetWithoutARowInTheLibrary_isNotMentioned() {
+        val f = photo()
+        val e = record(f)
+        val done = relaunch()
+        assertTrue(said(done).isEmpty())
+        assertEquals(e.copy(tries = 1), AzuDirectJournal.all().single())
         assertEquals(1, done.timePending)
     }
 
     @Test
-    fun timeThatIsSetThisTime_stillPutsTheRowBack() {
-        // 檔案的時間這次改成了：媒體庫那一筆不會自己跟著改，拍攝時間也要補
+    fun afterManyTries_aChangedRowIsMentioned_withoutReadingThePhoto() {
+        val f = photo()
+        record(f, tries = AzuDirectRecover.TIME_ONLY_START_TRIES)
+        rescanned(f)
+        val done = relaunch()
+        assertEquals("只是提示，不用為它整份讀（第十一輪為了補回去會整份讀一次核對）", 0, reads)
+        assertTrue("試過很多次的不再試改檔案時間", setTimes.isEmpty())
+        assertEquals(mapOf(Tell.MEDIA_CHANGED to 1), said(done))
+        assertEquals(1, done.timePending)
+    }
+
+    @Test
+    fun afterManyTries_theRowIsNotMentionedAgain_onLaterLaunches() {
+        val f = photo()
+        val e = record(f, tries = AzuDirectRecover.TIME_ONLY_START_TRIES)
+        rescanned(f)
+        relaunch()
+        assertEquals("次數不變（這種的不再試），多記一個「說過了」", e.copy(mediaNote = told), AzuDirectJournal.all().single())
+        // 下次開 App：不讀、不說
+        val again = relaunch()
+        assertEquals(0, reads)
+        assertTrue(said(again).isEmpty())
+        assertEquals(1, again.timePending)
+        assertEquals(e.copy(mediaNote = told), AzuDirectJournal.all().single())
+    }
+
+    @Test
+    fun recordThatIsNoLongerAboutThisPhoto_saysNothing() {
+        // 還在試的：別的 App 換成一樣大的另一份內容，修改時間也剛好一樣——整份讀過才知道，紀錄作廢，不說
+        val f = photo()
+        record(f)
+        f.writeBytes(ByteArray(content.size) { 9 })
+        f.setLastModified(wrote)
+        rescanned(f)
+        val done = relaunch()
+        assertEquals(1, reads)
+        assertTrue("不是記下的那一份：這筆紀錄講的已經不是這張照片", said(done).isEmpty())
+        assertTrue(done.mediaChanged.isEmpty())
+        assertTrue(AzuDirectJournal.all().isEmpty())
+        // 試過很多次的（不整份讀）：檔案的修改時間變了就知道不是那一份
+        val g = photo("IMG_G.jpg")
+        record(g, tries = AzuDirectRecover.TIME_ONLY_START_TRIES)
+        g.setLastModified(wrote + 60_000L)
+        rescanned(g)
+        val done2 = relaunch()
+        assertEquals(0, reads)
+        assertTrue(said(done2).isEmpty())
+        assertTrue(AzuDirectJournal.all().isEmpty())
+    }
+
+    @Test
+    fun photoBeingChangedWhileItIsRead_saysNothing() {
+        val f = photo()
+        record(f)
+        rescanned(f)
+        val done = relaunch(onRead = { it.setLastModified(wrote + 60_000L) })
+        assertTrue(said(done).isEmpty())
+        assertTrue(AzuDirectJournal.all().isEmpty())
+    }
+
+    @Test
+    fun sizeReadWithTheContent_mustMatchTheRecord_beforeAnythingIsSaid() {
+        // 雜湊對得上、但整份讀到的大小跟記的不一樣：記的不是同一次讀取的結果，證明不了——紀錄作廢，不說
+        val f = photo()
+        record(f, size = f.length() + 1L)
+        rescanned(f)
+        val done = relaunch()
+        assertEquals(1, reads)
+        assertTrue(said(done).isEmpty())
+        assertTrue(AzuDirectJournal.all().isEmpty())
+    }
+
+    @Test
+    fun contentThatCannotBeReadNow_saysNothingYet_andSaysItOnceItCanBeRead() {
+        val f = photo()
+        val e = record(f)
+        rescanned(f)
+        val done = relaunch(readable = false)
+        assertTrue("還沒確認這筆紀錄算不算數：先不說", said(done).isEmpty())
+        assertEquals("紀錄原樣留著，下次再看", e, AzuDirectJournal.all().single())
+        assertEquals(1, done.timePending)
+        assertEquals(mapOf(Tell.MEDIA_CHANGED to 1), said(relaunch()))
+    }
+
+    @Test
+    fun whenTheNoteCannotBeSaved_theUserIsNotTold_untilItCan() {
+        val f = photo()
+        val e = record(f, tries = AzuDirectRecover.TIME_ONLY_START_TRIES)
+        rescanned(f)
+        // 「說過了」寫不進紀錄（寫的那一步要用的暫存檔名被一個資料夾佔住）：這次不說——說了卻沒記下來，之後每次開 App 都會再說
+        val rec = journalDir.listFiles()!!.single { it.name.endsWith(".rec") }
+        val block = File(journalDir, rec.name + ".part")
+        val inside = File(block, "x").apply {
+            parentFile!!.mkdirs()
+            writeText("x")
+        }
+        val done = relaunch()
+        assertTrue(said(done).isEmpty())
+        assertTrue(done.mediaChanged.isEmpty())
+        assertTrue(block.isDirectory)
+        assertEquals("紀錄原樣", e, stored(e.op))
+        // 記得下來了：說一次，之後不再說
+        assertTrue(inside.delete() && block.delete())
+        assertEquals(mapOf(Tell.MEDIA_CHANGED to 1), said(relaunch()))
+        assertEquals(e.copy(mediaNote = told), stored(e.op))
+        assertTrue(said(relaunch()).isEmpty())
+    }
+
+    @Test
+    fun timeThatIsSetThisTime_stillMentionsTheChangedRow() {
+        // 檔案的時間這次改成了：紀錄收掉。媒體庫那一筆不會自己跟著改，App 也不改它——照樣說一次
         val f = photo()
         record(f)
         rescanned(f)
@@ -549,286 +640,73 @@ class AzuMediaRescanTest {
         assertEquals(1, done.timeFixed)
         assertEquals(want, f.lastModified())
         assertTrue(AzuDirectJournal.all().isEmpty())
-        assertEquals(listOf(Triple(f.name, want, valueA as Taken?)), fixes)
-        assertEquals(Now(want / 1000L, valueA), rows[f.absolutePath])
-        assertEquals(1, done.mediaFixed)
+        assertEquals(Now(wrote / 1000L), rows[f.absolutePath])
+        assertEquals(mapOf(Tell.MEDIA_CHANGED to 1), said(done))
+        assertTrue("紀錄已經收掉：之後沒有東西會再說", said(relaunch()).isEmpty())
     }
 
     @Test
-    fun afterManyTries_aRescannedRowIsStillPutBack_afterReadingTheContentOnce() {
+    fun timeThatIsSetThisTime_withARowThatWasNotChanged_saysNothing() {
         val f = photo()
-        val e = record(f, tries = AzuDirectRecover.TIME_ONLY_START_TRIES)
-        rescanned(f)
-        val done = relaunch()
-        assertEquals("發現被重掃過才整份讀一次核對", 1, reads)
-        assertEquals(listOf(Triple(f.name, want, valueA as Taken?)), fixes)
-        assertEquals(Now(want / 1000L, valueA), rows[f.absolutePath])
-        assertEquals(1, done.mediaFixed)
-        assertTrue("試過很多次的不再試改檔案時間", setTimes.isEmpty())
-        assertEquals(e, AzuDirectJournal.all().single())
-        assertEquals(1, done.timePending)
-        // 下次開 App：沒有再被重掃，不讀、不補
-        val again = relaunch()
-        assertEquals(0, reads)
-        assertTrue(fixes.isEmpty())
-        assertEquals(0, again.mediaFixed)
-        assertEquals(1, again.timePending)
+        record(f)
+        asTheAppLeftIt(f)
+        val done = relaunch(canSetTime = true)
+        assertEquals(1, done.timeFixed)
+        assertTrue(said(done).isEmpty())
     }
 
     @Test
-    fun afterManyTries_aRescannedRowOfAFileThatWasChanged_isNotTouched_andTheRecordIsDropped() {
-        val f = photo()
-        record(f, tries = AzuDirectRecover.TIME_ONLY_START_TRIES)
-        // 別的 App 換成一樣大的另一份內容，修改時間也剛好一樣
-        f.writeBytes(ByteArray(content.size) { 9 })
-        f.setLastModified(wrote)
-        rescanned(f)
-        val done = relaunch()
-        assertEquals(1, reads)
-        assertTrue("不是記下的那一份：不補", fixes.isEmpty())
-        assertEquals(Now(wrote / 1000L, valueB), rows[f.absolutePath])
-        assertTrue("紀錄作廢", AzuDirectJournal.all().isEmpty())
-        assertEquals(0, done.timePending)
-        assertEquals(0, done.mediaFixed)
-    }
-
-    @Test
-    fun afterManyTries_aFileThatIsBeingChangedWhileItIsRead_isNotTouched() {
-        val f = photo()
-        record(f, tries = AzuDirectRecover.TIME_ONLY_START_TRIES)
-        rescanned(f)
-        relaunch(onRead = { it.setLastModified(wrote + 60_000L) })
-        assertTrue("讀的時候有人動它：不補", fixes.isEmpty())
-        assertTrue(AzuDirectJournal.all().isEmpty())
-    }
-
-    @Test
-    fun afterManyTries_theSizeReadWithTheContentMustMatchTheRecord() {
-        // 雜湊對得上、但整份讀到的大小跟記的不一樣：記的不是同一次讀取的結果，證明不了——不補，紀錄作廢
-        val f = photo()
-        record(f, tries = AzuDirectRecover.TIME_ONLY_START_TRIES, size = f.length() + 1L)
-        rescanned(f)
-        relaunch()
-        assertEquals(1, reads)
-        assertTrue(fixes.isEmpty())
-        assertTrue(AzuDirectJournal.all().isEmpty())
-    }
-
-    @Test
-    fun afterManyTries_contentThatCannotBeReadNow_isLeftForNextTime() {
-        val f = photo()
-        val e = record(f, tries = AzuDirectRecover.TIME_ONLY_START_TRIES)
-        rescanned(f)
-        val done = relaunch(readable = false)
-        assertTrue(fixes.isEmpty())
-        assertEquals("紀錄留著，下次再看", e, AzuDirectJournal.all().single())
-        assertEquals(1, done.timePending)
-        assertTrue(told(done).isEmpty())
-    }
-
-    @Test
-    fun recordAboutToExpire_isPutBackOneLastTime() {
+    fun recordAboutToExpire_isStillMentionedOnce_beforeItGoes() {
         val longAgo = System.currentTimeMillis() - AzuDirectRecover.TIME_ONLY_KEEP_MS - 60_000L
         // 試過很多次的
         val f = photo()
         record(f, tries = AzuDirectRecover.TIME_ONLY_START_TRIES, at = longAgo)
         rescanned(f)
         val done = relaunch()
-        assertEquals(1, fixes.size)
-        assertEquals(Now(want / 1000L, valueA), rows[f.absolutePath])
-        assertEquals(1, done.mediaFixed)
-        assertTrue("過期了：補完最後一次才收掉", AzuDirectJournal.all().isEmpty())
+        assertEquals(mapOf(Tell.MEDIA_CHANGED to 1), said(done))
+        assertTrue("過期了：收掉", AzuDirectJournal.all().isEmpty())
         // 還在試的
         val g = photo("IMG_G.jpg")
         record(g, at = longAgo)
         rescanned(g)
         val done2 = relaunch()
-        assertEquals(listOf(Triple(g.name, want, valueA as Taken?)), fixes)
-        assertEquals(1, done2.mediaFixed)
+        assertEquals(listOf(g.name), done2.mediaChanged)
         assertTrue(AzuDirectJournal.all().isEmpty())
-    }
-
-    // ================================================================ 保證不了的要明講（每一筆只說一次）
-
-    @Test
-    fun unknownDateTaken_onlyTheModifiedTimeIsPutBack_andTheUserIsToldOnce() {
-        // 這一版以前留下的紀錄：沒記媒體庫該有的拍攝時間
-        val f = photo()
-        record(f, mediaTaken = null)
-        rescanned(f)
-        val done = relaunch()
-        assertEquals(listOf(Triple(f.name, want, null as Taken?)), fixes)
-        assertEquals("修改時間補了；拍攝時間不知道原本是什麼，不寫任何值", Now(want / 1000L, valueB), rows[f.absolutePath])
-        assertEquals(1, done.mediaFixed)
-        assertEquals(listOf(f.name), done.mediaUnsure)
-        assertEquals(mapOf(Tell.MEDIA_UNSURE to 1), told(done))
-        val left = AzuDirectJournal.all().single()
-        assertEquals(AzuDirectJournal.MEDIA_TOLD_UNSURE, left.mediaNote)
-        assertEquals("次數照加，記號也要留著（不能被整筆蓋掉）", 1, left.tries)
-        // 之後又被重掃：照樣補，但不再說
-        rescanned(f)
-        val again = relaunch()
-        assertEquals(1, fixes.size)
-        assertEquals(1, again.mediaFixed)
-        assertTrue(again.mediaUnsure.isEmpty())
-        assertTrue(told(again).isEmpty())
-        val later = AzuDirectJournal.all().single()
-        assertEquals(AzuDirectJournal.MEDIA_TOLD_UNSURE, later.mediaNote)
-        assertEquals(2, later.tries)
+        assertEquals(Now(wrote / 1000L), rows[g.absolutePath])
     }
 
     @Test
-    fun dateTakenThatCouldNotBeLearned_isNeverWritten() {
-        // 當時查詢失敗、查到的是 0（壞資料）：不知道原本是什麼——只補修改時間，說一次
-        for ((i, code) in listOf("failed", "zero", "看不懂的字").withIndex()) {
+    fun recordMarkedByTheRound11TestBuild_countsAsAlreadyTold() {
+        for ((i, note) in listOf("u", "f").withIndex()) {
             val f = photo("IMG_$i.jpg")
-            record(f, mediaTaken = code)
+            record(f, mediaNote = note)
             rescanned(f)
         }
         val done = relaunch()
-        assertEquals(3, fixes.size)
-        assertTrue("都不帶拍攝時間", fixes.all { it.third == null })
-        assertEquals(3, done.mediaUnsure.size)
-        assertEquals(mapOf(Tell.MEDIA_UNSURE to 3), told(done))
-    }
-
-    @Test
-    fun placeThatHadNoRowWhenItWasSaved_hasNothingToGuarantee() {
-        // 當時媒體庫沒有那一筆（新檔、隱藏資料夾裡系統不算拍攝時間的那種）：沒有「原本的拍攝時間」可言——只補修改時間，不用說
-        val f = photo()
-        record(f, mediaTaken = "absent")
-        rescanned(f)
-        val done = relaunch()
-        assertEquals(listOf(Triple(f.name, want, null as Taken?)), fixes)
-        assertEquals(Now(want / 1000L, valueB), rows[f.absolutePath])
-        assertTrue(done.mediaUnsure.isEmpty())
-        assertTrue(told(done).isEmpty())
-        assertNull(AzuDirectJournal.all().single().mediaNote)
-    }
-
-    @Test
-    fun dateTakenThatWasEmpty_isPutBackEmpty() {
-        val f = photo()
-        record(f, mediaTaken = "null")
-        rescanned(f)
-        val done = relaunch()
-        assertEquals(listOf(Triple(f.name, want, Taken.Null as Taken?)), fixes)
-        assertEquals("原本就是空的：補回空的", Now(want / 1000L, Taken.Null), rows[f.absolutePath])
-        assertTrue(told(done).isEmpty())
-    }
-
-    @Test
-    fun userWhoSetTheDateThemselves_isNotOverruled_andNotTold() {
-        val f = photo()
-        val e = record(f)
-        AzuDirectJournal.userSetTaken(listOf(f.absolutePath))
-        rescanned(f, systemTaken = valueB)
-        val done = relaunch()
-        assertEquals("只補修改時間：記的拍攝時間已經作廢", listOf(Triple(f.name, want, null as Taken?)), fixes)
-        assertEquals(Now(want / 1000L, valueB), rows[f.absolutePath])
-        assertEquals(1, done.mediaFixed)
-        assertTrue(done.mediaUnsure.isEmpty())
-        assertTrue(told(done).isEmpty())
-        assertEquals(e.copy(mediaTaken = AzuDirectJournal.MEDIA_TAKEN_USER, tries = 1), AzuDirectJournal.all().single())
-    }
-
-    @Test
-    fun fixThatFails_isToldOnce_andTriedAgainWhileTheContentIsBeingReadAnyway() {
-        val f = photo()
-        record(f)
-        rescanned(f)
-        val done = relaunch(fix = { _, _, _ -> Fix.FAILED })
-        assertEquals(0, done.mediaFixed)
-        assertEquals(listOf(f.name), done.mediaFailed)
-        assertEquals(mapOf(Tell.MEDIA_FAILED to 1), told(done))
-        assertEquals(AzuDirectJournal.MEDIA_TOLD_FAILED, AzuDirectJournal.all().single().mediaNote)
-        // 下次開 App：再試一次（這次本來就整份讀過內容），還是不行——不再說
-        val again = relaunch(fix = { _, _, _ -> Fix.FAILED })
-        assertEquals(1, fixes.size)
-        assertTrue(again.mediaFailed.isEmpty())
-        assertTrue(told(again).isEmpty())
-        assertEquals(AzuDirectJournal.MEDIA_TOLD_FAILED, AzuDirectJournal.all().single().mediaNote)
-        // 之後補成了：記號拿掉，不用說
-        val ok = relaunch()
-        assertEquals(1, ok.mediaFixed)
-        assertEquals(Now(want / 1000L, valueA), rows[f.absolutePath])
-        assertTrue(told(ok).isEmpty())
-        val left = AzuDirectJournal.all().single()
-        assertNull(left.mediaNote)
-        assertEquals(3, left.tries)
-    }
-
-    @Test
-    fun fixThatThrows_countsAsFailed_andTheRestGoesOn() {
-        val f = photo()
-        val g = photo("IMG_G.jpg")
-        record(f)
-        record(g)
-        rescanned(f)
-        rescanned(g)
-        val done = relaunch(fix = { e, w, t -> if (e.name == f.name) throw IOException("媒體庫壞了") else applyFix(e, w, t) })
-        assertEquals(listOf(f.name), done.mediaFailed)
-        assertEquals(1, done.mediaFixed)
-        assertEquals(Now(want / 1000L, valueA), rows[g.absolutePath])
-        assertEquals(2, done.timePending)
-        assertEquals(mapOf(Tell.MEDIA_FAILED to 1), told(done))
-    }
-
-    @Test
-    fun afterManyTries_aRowThatCouldNotBeFixed_isNotReadAgainEveryLaunch() {
-        val f = photo()
-        val e = record(f, tries = AzuDirectRecover.TIME_ONLY_START_TRIES, mediaNote = AzuDirectJournal.MEDIA_TOLD_FAILED)
-        rescanned(f)
-        val done = relaunch()
-        assertEquals("說過補不回去的，不再每次開 App 都為它整份讀一次", 0, reads)
-        assertTrue(fixes.isEmpty())
-        assertEquals(e, AzuDirectJournal.all().single())
-        assertTrue(told(done).isEmpty())
-    }
-
-    @Test
-    fun afterManyTries_aFixThatFails_isToldOnce() {
-        val f = photo()
-        record(f, tries = AzuDirectRecover.TIME_ONLY_START_TRIES)
-        rescanned(f)
-        val done = relaunch(fix = { _, _, _ -> Fix.FAILED })
-        assertEquals(listOf(f.name), done.mediaFailed)
-        assertEquals(mapOf(Tell.MEDIA_FAILED to 1), told(done))
-        val left = AzuDirectJournal.all().single()
-        assertEquals(AzuDirectJournal.MEDIA_TOLD_FAILED, left.mediaNote)
-        assertEquals(AzuDirectRecover.TIME_ONLY_START_TRIES, left.tries)
-    }
-
-    @Test
-    fun timeSetThisTime_withADateThatWasNeverRecorded_stillTellsOnce() {
-        val f = photo()
-        record(f, mediaTaken = null)
-        rescanned(f)
-        val done = relaunch(canSetTime = true)
-        assertEquals(1, done.timeFixed)
-        assertTrue(AzuDirectJournal.all().isEmpty())
-        assertEquals(listOf(f.name), done.mediaUnsure)
-        assertEquals(mapOf(Tell.MEDIA_UNSURE to 1), told(done))
+        assertTrue(said(done).isEmpty())
+        assertEquals("記號照舊，不改寫", setOf("u", "f"), AzuDirectJournal.all().map { it.mediaNote }.toSet())
     }
 
     // ================================================================ 不該碰的、查詢的次數
 
     @Test
-    fun addressTargets_areNeverAskedAbout_andNeverFixed() {
+    fun addressTargets_areNeverAskedAbout_andNeverMentioned() {
         val f = photo()
         val u = record(f, op = "op-uri", isUri = true)
         val g = photo("IMG_G.jpg")
         val e = record(g)
         rescanned(f)
         rescanned(g)
-        relaunch()
+        val done = relaunch()
         assertEquals("網址目標不查媒體庫", listOf(setOf(e.op)), asks)
-        assertEquals(listOf(g.name), fixes.map { it.first })
-        // 就算查到了它的那一筆，也不補（照路徑改媒體庫只適用路徑目標）
-        rescanned(g)
-        relaunch(mediaOf = { _ -> mapOf(u.op to rows.getValue(f.absolutePath), e.op to rows.getValue(g.absolutePath)) })
-        assertEquals(listOf(g.name), fixes.map { it.first })
-        assertEquals(Now(wrote / 1000L, valueB), rows[f.absolutePath])
+        assertEquals(listOf(g.name), done.mediaChanged)
+        // 就算查到了它的那一筆，也不提（照路徑看媒體庫只適用路徑目標）
+        val h = photo("IMG_H.jpg")
+        val eh = record(h)
+        rescanned(h)
+        val done2 = relaunch(mediaOf = { _ -> mapOf(u.op to rows.getValue(f.absolutePath), eh.op to rows.getValue(h.absolutePath)) })
+        assertEquals(listOf(h.name), done2.mediaChanged)
+        assertNull(stored(u.op)!!.mediaNote)
     }
 
     @Test
@@ -838,8 +716,8 @@ class AzuMediaRescanTest {
         files.forEach { rescanned(it) }
         val done = relaunch()
         assertEquals("不是每一筆查一次", listOf(ops), asks)
-        assertEquals(7, done.mediaFixed)
-        assertEquals(7, fixes.size)
+        assertEquals(files.map { it.name }.toSet(), done.mediaChanged.toSet())
+        assertEquals("七張合成一句", mapOf(Tell.MEDIA_CHANGED to 7), said(done))
     }
 
     @Test
@@ -857,138 +735,58 @@ class AzuMediaRescanTest {
         record(f)
         rescanned(f)
         val done = relaunch(canSetTime = true, mediaOf = { throw IOException("媒體庫沒回應") })
-        assertTrue(fixes.isEmpty())
         assertEquals("修改時間照樣補", 1, done.timeFixed)
         assertEquals(want, f.lastModified())
-        assertEquals(0, done.mediaFixed)
-    }
-
-    // ================================================================ 補完之後記什麼、說什麼（對照表）
-
-    @Test
-    fun afterTheFix_whatIsNotedAndWhatIsTold() {
-        val unsure = AzuDirectJournal.MEDIA_TOLD_UNSURE
-        val failed = AzuDirectJournal.MEDIA_TOLD_FAILED
-        fun after(result: Fix, takenSettled: Boolean, note: String?) = AzuDirectRecover.afterMediaFix(result, takenSettled, note)
-        // 沒有東西要補：照舊
-        assertEquals(Pair<String?, Tell?>(null, null), after(Fix.NOT_NEEDED, true, null))
-        assertEquals(Pair<String?, Tell?>(unsure, null), after(Fix.NOT_NEEDED, false, unsure))
-        assertEquals(Pair<String?, Tell?>(failed, null), after(Fix.NOT_NEEDED, true, failed))
-        // 沒補成：說一次
-        assertEquals(Pair<String?, Tell?>(failed, Tell.MEDIA_FAILED), after(Fix.FAILED, true, null))
-        assertEquals(Pair<String?, Tell?>(failed, Tell.MEDIA_FAILED), after(Fix.FAILED, false, unsure))
-        assertEquals(Pair<String?, Tell?>(failed, null), after(Fix.FAILED, true, failed))
-        // 補好了、拍攝時間不用擔心：不用說，之前記的拿掉
-        assertEquals(Pair<String?, Tell?>(null, null), after(Fix.DONE, true, null))
-        assertEquals(Pair<String?, Tell?>(null, null), after(Fix.DONE, true, failed))
-        assertEquals(Pair<String?, Tell?>(null, null), after(Fix.DONE, true, unsure))
-        // 補好了、拍攝時間當初沒記到：說一次（之前說過補不回去的也算說過）
-        assertEquals(Pair<String?, Tell?>(unsure, Tell.MEDIA_UNSURE), after(Fix.DONE, false, null))
-        assertEquals(Pair<String?, Tell?>(unsure, null), after(Fix.DONE, false, unsure))
-        assertEquals(Pair<String?, Tell?>(unsure, null), after(Fix.DONE, false, failed))
+        assertTrue("查不到就當成沒有那一筆：不說", said(done).isEmpty())
     }
 
     @Test
-    fun whatIsTold_hasALineForEachOfTheTwo() {
-        val done = AzuDirectRecover.Done(mediaFixed = 5, mediaUnsure = listOf("a.jpg", "b.jpg"), mediaFailed = listOf("c.jpg"))
-        assertEquals(listOf(Tell.MEDIA_UNSURE to 2, Tell.MEDIA_FAILED to 1), AzuDirectRecover.tell(done).map { it.tell to it.count })
-        assertTrue("補好了的不用說", AzuDirectRecover.tell(AzuDirectRecover.Done(mediaFixed = 5)).isEmpty())
+    fun whatIsTold_isOneLineWithTheCount() {
+        val done = AzuDirectRecover.Done(mediaChanged = listOf("a.jpg", "b.jpg"))
+        assertEquals(listOf(Tell.MEDIA_CHANGED to 2), AzuDirectRecover.tell(done).map { it.tell to it.count })
+        assertTrue(AzuDirectRecover.tell(AzuDirectRecover.Done()).isEmpty())
     }
 
-    // ================================================================ 補媒體庫那一筆的做法（AzuMediaRow.fix）
+    @Test
+    fun rowWithoutAModifiedTime_countsAsNotThere() {
+        assertNull("空的", AzuMediaRow.known(isNull = true, modified = 0L))
+        assertNull("0：看不出來", AzuMediaRow.known(isNull = false, modified = 0L))
+        assertNull(AzuMediaRow.known(isNull = false, modified = -5L))
+        assertEquals(Now(1684030831L), AzuMediaRow.known(isNull = false, modified = 1684030831L))
+    }
 
-    /** 假的一筆：[now] 是它現在的樣子；每一步照順序記在 [steps] */
-    private class Row(var now: Now?) {
-        val steps = ArrayList<Any>()
-        var modifiedSticks = true
-        var takenWrites = true
-        var takenSticks = true
-        var goneAfterWriting = false
+    // ================================================================ App 沒有任何寫媒體庫的入口
 
-        fun fix(wantMs: Long, taken: Taken?) = AzuMediaRow.fix(
-            wantMs, taken,
-            read = {
-                steps.add("讀")
-                now
-            },
-            setModified = { ms ->
-                steps.add(ms)
-                if (modifiedSticks) now = now?.copy(modified = ms / 1000L)
-                if (goneAfterWriting) now = null
-            },
-            writeTaken = { action ->
-                steps.add(action)
-                if (takenWrites && takenSticks) now = now?.copy(taken = written(now!!.taken, action))
-                takenWrites
-            },
+    /** 類別自己宣告的欄位／函式名（編譯器加的不算） */
+    private fun fieldsOf(c: Class<*>) = c.declaredFields.map { it.name }.filter { !it.contains("$") && it != "INSTANCE" }.toSet()
+
+    private fun methodsOf(c: Class<*>) = c.declaredMethods.map { it.name }.filter { !it.contains("$") }.toSet()
+
+    @Test
+    fun recovery_hasNoWayToWriteTheLibrary() {
+        // 救回拿到的那一組動作裡，跟媒體庫有關的只有「查」（mediaOf）。第十一輪還有一個 fixMedia（照路徑把那一筆補回去）
+        assertEquals(
+            setOf("read", "open", "discard", "timeOf", "setTime", "export", "exists", "sizeOf", "beatOf", "openKept", "mediaOf"),
+            fieldsOf(AzuDirectRecover.Io::class.java),
         )
     }
 
     @Test
-    fun fix_doesNothing_whenThereIsNoRow_orTheModifiedTimeIsAlreadyRight() {
-        val none = Row(null)
-        assertEquals(Fix.NOT_NEEDED, none.fix(want, valueA))
-        assertEquals(listOf<Any>("讀"), none.steps)
-        // 修改時間本來就對：拍攝時間不一樣也不動（沒被重掃過的話，那是使用者自己改的）
-        val right = Row(Now(want / 1000L, valueB))
-        assertEquals(Fix.NOT_NEEDED, right.fix(want, valueA))
-        assertEquals(listOf<Any>("讀"), right.steps)
-        assertEquals(Now(want / 1000L, valueB), right.now)
+    fun libraryHelper_canOnlyLook() {
+        // 看媒體庫的那個小模組只會查（第十一輪還有兩個 fix）；查到的那一筆只有修改時間
+        assertEquals(setOf("query", "known"), methodsOf(AzuMediaRow::class.java))
+        assertEquals(setOf("CHUNK"), fieldsOf(AzuMediaRow::class.java))
+        assertEquals(setOf("modified"), fieldsOf(Now::class.java))
     }
 
     @Test
-    fun fix_putsBackTheDateTakenFirst_andTheModifiedTimeLast_thenReadsBack() {
-        val row = Row(Now(wrote / 1000L, valueB))
-        assertEquals(Fix.DONE, row.fix(want, valueA))
-        assertEquals(listOf("讀", AzuTakenKeep.Action.Write(valueA.millis), want, "讀"), row.steps)
-        assertEquals(Now(want / 1000L, valueA), row.now)
-    }
-
-    @Test
-    fun fix_doesNotWriteADateTakenThatIsAlreadyRight() {
-        val row = Row(Now(wrote / 1000L, valueA))
-        assertEquals(Fix.DONE, row.fix(want, valueA))
-        assertEquals(listOf<Any>("讀", want, "讀"), row.steps)
-        val empty = Row(Now(wrote / 1000L, Taken.Null))
-        assertEquals(Fix.DONE, empty.fix(want, Taken.Null))
-        assertEquals(listOf<Any>("讀", want, "讀"), empty.steps)
-    }
-
-    @Test
-    fun fix_withoutAKnownDate_onlyTouchesTheModifiedTime() {
-        val row = Row(Now(wrote / 1000L, valueB))
-        assertEquals(Fix.DONE, row.fix(want, null))
-        assertEquals(listOf<Any>("讀", want, "讀"), row.steps)
-        assertEquals(Now(want / 1000L, valueB), row.now)
-    }
-
-    @Test
-    fun fix_writesBackAnEmptyDate_asEmpty() {
-        val row = Row(Now(wrote / 1000L, valueB))
-        assertEquals(Fix.DONE, row.fix(want, Taken.Null))
-        assertEquals(listOf("讀", AzuTakenKeep.Action.WriteNull, want, "讀"), row.steps)
-        assertEquals(Now(want / 1000L, Taken.Null), row.now)
-    }
-
-    @Test
-    fun fix_whenTheDateTakenCannotBeWritten_leavesTheModifiedTimeAlone_soItIsTriedAgain() {
-        val row = Row(Now(wrote / 1000L, valueB)).apply { takenWrites = false }
-        assertEquals(Fix.FAILED, row.fix(want, valueA))
-        assertEquals("拍攝時間沒寫成就不改修改時間", listOf("讀", AzuTakenKeep.Action.Write(valueA.millis)), row.steps)
-        assertEquals("下次還看得出這一筆沒補好", Now(wrote / 1000L, valueB), row.now)
-    }
-
-    @Test
-    fun fix_isOnlyDone_whenBothReadBackRight() {
-        val modified = Row(Now(wrote / 1000L, valueA)).apply { modifiedSticks = false }
-        assertEquals("修改時間沒改成", Fix.FAILED, modified.fix(want, valueA))
-        val taken = Row(Now(wrote / 1000L, valueB)).apply { takenSticks = false }
-        assertEquals("拍攝時間說寫成了、讀回來不是", Fix.FAILED, taken.fix(want, valueA))
-        val gone = Row(Now(wrote / 1000L, valueB)).apply { goneAfterWriting = true }
-        assertEquals("補完那一筆不見了", Fix.FAILED, gone.fix(want, valueA))
-        // 不知道拍攝時間的：只看修改時間
-        val unknown = Row(Now(wrote / 1000L, valueB)).apply { takenSticks = false }
-        assertEquals(Fix.DONE, unknown.fix(want, null))
+    fun record_andResult_haveNoPlaceForALibraryDate() {
+        // 紀錄裡沒有地方記「媒體庫該有的拍攝時間」；救回的結果只有「哪幾張不一樣了」，沒有「補了幾張」
+        val entry = fieldsOf(Entry::class.java)
+        assertTrue(entry.contains("mediaNote") && entry.contains("editedTaken"))
+        assertFalse(entry.contains("mediaTaken"))
+        assertEquals(setOf("mediaChanged"), fieldsOf(AzuDirectRecover.Done::class.java).filter { it.startsWith("media") }.toSet())
+        assertEquals(listOf("MEDIA_CHANGED"), Tell.values().map { it.name }.filter { it.startsWith("MEDIA") })
     }
 
     // ================================================================ 接線的釘子
@@ -1000,70 +798,107 @@ class AzuMediaRescanTest {
     private fun res(rel: String) = File(root, "res/$rel").readText().replace("\r\n", "\n")
 
     @Test
-    fun app_touchesTheLibraryOnlyOnTheVersionsWhereItMay_andOnlyForPaths() {
-        val run = code("azu/AzuDirectRecover.kt").substringAfter("    fun run(context: Context): Done {").substringBefore("\n    }\n")
-        // Android 11 以上（App 不能改媒體庫的拍攝時間，修改時間也一律跟著檔案）：不查、不補
+    fun app_asksTheLibraryOnlyOnAndroid8To10_andOnlyAboutPaths() {
+        val recover = code("azu/AzuDirectRecover.kt")
+        val run = recover.substringAfter("    fun run(context: Context): Done {").substringBefore("\n    }\n")
+        // Android 11 以上（媒體庫的修改時間一律跟著檔案，沒有 App 補的值可以比）：不查；網址目標不查
         assertTrue(
             run.contains(
                 "            mediaOf = { list ->\n" +
                     "                if (!AzuTakenKeep.mayWriteTaken()) {\n" +
                     "                    emptyMap()\n" +
                     "                } else {\n" +
-                    "                    val rows = AzuMediaRow.query(app, list.filter { !it.isUri }.map { it.target })\n"
+                    "                    val rows = AzuMediaRow.query(app, list.filter { !it.isUri }.map { it.target })\n" +
+                    "                    list.mapNotNull { e -> rows[e.target]?.let { e.op to it } }.toMap()\n" +
+                    "                }\n" +
+                    "            },\n"
             )
         )
-        assertTrue(
-            run.contains(
-                "            fixMedia = { e, want, taken ->\n" +
-                    "                if (e.isUri || !AzuTakenKeep.mayWriteTaken()) AzuMediaRow.Fix.NOT_NEEDED else AzuMediaRow.fix(app, e.target, want, taken)\n"
-            )
-        )
-        assertEquals(2, Regex("""AzuTakenKeep\.mayWriteTaken\(\)""").findAll(run.substringAfter("mediaOf = { list ->").substringBefore("        )\n")).count())
+        assertEquals("整個救回只有這一個地方用到看媒體庫的模組", 1, Regex("""AzuMediaRow\.\w+\(""").findAll(recover).count())
     }
 
     @Test
-    fun app_fixesTheRowByPath_withTheFileIdentityTakenBeforeItStarts() {
+    fun libraryHelper_asksByPath_inBatches_andHasNoWriteInItsSource() {
         val row = code("azu/AzuMediaRow.kt")
-        val real = row.substringAfter("    fun fix(context: Context, path: String, wantMs: Long, taken: AzuTakenKeep.Taken?): Fix {")
-        assertTrue(real.indexOf("val id = AzuTakenKeep.fileId(path)") in 0 until real.indexOf("return fix("))
-        assertTrue(real.contains("read = { query(context, listOf(path))[path] },"))
-        assertTrue(real.contains("setModified = { context.updateLastModified(path, it) },"))
-        assertTrue(real.contains("writeTaken = { action -> AzuTakenKeep.write(context, path, action, expectId = id) },"))
-        // 查詢：照路徑、一批一個查詢
-        val query = row.substringAfter("    fun query(context: Context, paths: Collection<String>): Map<String, Now> {").substringBefore("\n    }\n")
-        assertTrue(query.contains("val uri = MediaStore.Files.getContentUri(\"external\")"))
-        assertTrue(query.contains("paths.distinct().chunked(CHUNK).forEach { chunk ->"))
+        assertTrue(row.contains("val uri = MediaStore.Files.getContentUri(\"external\")"))
+        assertTrue(row.contains("val projection = arrayOf(MediaStore.MediaColumns.DATA, MediaStore.MediaColumns.DATE_MODIFIED)"))
+        assertTrue(row.contains("paths.distinct().chunked(CHUNK).forEach { chunk ->"))
+        assertTrue(row.contains("known(c.isNull(1), c.getLong(1))?.let { out[path] = it }"))
         assertEquals(200, AzuMediaRow.CHUNK)
+        for (word in listOf(".update(", ".insert(", ".delete(", "ContentValues", "setLastModified", "updateLastModified", "AzuTakenKeep")) {
+            assertFalse(word, row.contains(word))
+        }
     }
 
     @Test
-    fun manualFixOfTheDate_tellsTheRecords() {
-        val act = code("extensions/Activity.kt")
-        val manual = act.substringAfter("fun AppCompatActivity.fixDateTakenByUser(").substringBefore("for (path in paths)")
-        val forget = manual.indexOf("org.fossify.commons.helpers.AzuTakenKeep.forget(paths)")
-        val mark = manual.indexOf("org.fossify.gallery.azu.AzuDirectJournal.userSetTaken(paths)")
-        assertTrue(forget >= 0)
-        assertTrue("使用者手動修正拍攝日期時，紀錄裡記的值要作廢", mark > forget)
+    fun noteMedia_onlyLooksAndRemembers_andRunsWhereTheRecordStillCounts() {
+        val recover = code("azu/AzuDirectRecover.kt")
+        assertFalse(recover.contains("fixMedia"))
+        // 提示的那一步：不一樣、沒說過才記「說過了」，記成了才說；整段沒有別的動作
+        val note = recover.substringAfter("    private fun noteMedia(e: AzuDirectJournal.Entry, tally: Tally, seen: AzuMediaRow.Now?) {\n")
+            .substringBefore("\n    }")
+        assertEquals(
+            "        if (seen == null || e.isUri) return\n" +
+                "        if (seen.modified == e.wantTime / 1000L) return\n" +
+                "        if (e.mediaNote != null) return\n" +
+                "        if (AzuDirectJournal.amendTimeOnly(e.op) { it.copy(mediaNote = AzuDirectJournal.MEDIA_TOLD) }) tally.mediaChanged.add(e.name)",
+            note,
+        )
+        // 查到的那一筆只交給提示的那一步，一共兩個地方
+        val timeOnly = recover.substringAfter("    private fun timeOnly(").substringBefore("\n    }\n")
+        val call = "noteMedia(e, tally, media)"
+        assertEquals(2, recover.split(call).size - 1)
+        assertEquals(2, timeOnly.split(call).size - 1)
+        assertEquals(3, Regex("""\bmedia\b""").findAll(timeOnly).count())
+        // 第一個：試過很多次的那種（不讀檔）。第二個：整份讀過、核對通過之後，改時間（紀錄可能跟著收掉）之前
+        val many = timeOnly.indexOf("if (e.tries >= TIME_ONLY_START_TRIES) {")
+        val first = timeOnly.indexOf(call)
+        val read = timeOnly.indexOf("val shaNow = AzuHash.sha256(")
+        val checked = timeOnly.indexOf("if (shaNow != e.wantSha || readSize != e.wantSize || timeOrZero(io, e) != cur) {")
+        val second = timeOnly.lastIndexOf(call)
+        val set = timeOnly.indexOf("io.setTime(e, want)")
+        assertTrue(listOf(many, first, read, checked, second, set).toString(), many in 0 until first && first < read && read < checked && checked < second && second < set)
     }
 
     @Test
-    fun notice_namesAPhoto_andSaysThePhotoItselfWasNotTouched() {
+    fun savingNoLongerRecordsADateForTheLibrary() {
+        // 留「只差修改時間」紀錄的地方（存檔、記憶卡存檔、記憶卡交換救回）都不再帶別的值
+        val safe = code("azu/AzuSafeWrite.kt")
+        assertTrue(safe.contains("    private fun notePendingTime(target: File, time: Long, applied: Boolean, beforeTime: Long) {\n"))
+        assertTrue(safe.contains("    private fun stampWritten(target: File, time: Long, stamp: Stamp?, beforeTime: Long) {\n"))
+        assertEquals(2, safe.split("stampWritten(target, time, stamp, actual)\n").size - 1)
+        assertEquals(1, safe.split("stampWritten(fileOf(path), meta.newTime, null, meta.beforeTime)\n").size - 1)
+        for (file in listOf("azu/AzuSafeWrite.kt", "azu/AzuDirectRecover.kt", "azu/AzuDirectJournal.kt", "azu/AzuTempFiles.kt", "extensions/Activity.kt")) {
+            val text = code(file)
+            for (word in listOf("mediaTaken", "mediaCode", "userSetTaken", "MEDIA_TAKEN_USER")) assertFalse("$file 不該再有 $word", text.contains(word))
+        }
+    }
+
+    @Test
+    fun notice_namesAPhoto_saysTheAppWillNotChangeItBack_andClaimsNothingMore() {
         val temp = code("azu/AzuTempFiles.kt")
-        assertTrue(temp.contains("AzuDirectRecover.Tell.MEDIA_UNSURE -> app.getString(R.string.azu_direct_media_unsure, line.count, done.mediaUnsure.firstOrNull() ?: \"\")"))
-        assertTrue(temp.contains("AzuDirectRecover.Tell.MEDIA_FAILED -> app.getString(R.string.azu_direct_media_failed, line.count, done.mediaFailed.firstOrNull() ?: \"\")"))
+        assertTrue(
+            temp.contains(
+                "AzuDirectRecover.Tell.MEDIA_CHANGED -> app.getString(R.string.azu_direct_media_changed, line.count, done.mediaChanged.firstOrNull() ?: \"\")"
+            )
+        )
         fun text(xml: String, name: String) = Regex("<string name=\"$name\">(.*?)</string>").find(xml)?.groupValues?.get(1)
             ?: throw AssertionError("沒有字串 $name")
         val zh = res("values-zh-rTW/azu_strings.xml")
         val en = res("values/azu_strings.xml")
-        for (name in listOf("azu_direct_media_unsure", "azu_direct_media_failed")) {
-            for (xml in listOf(zh, en)) {
-                val body = text(xml, name)
-                assertTrue("$name 要有張數和一個檔名", body.contains("%1\$d") && body.contains("%2\$s"))
-            }
-            assertTrue(name, text(zh, name).contains("照片檔本身沒有動") && text(zh, name).contains("被系統重新掃描過"))
-            assertTrue(name, text(en, name).contains("The photo files themselves are unchanged"))
+        for (xml in listOf(zh, en)) {
+            val body = text(xml, "azu_direct_media_changed")
+            assertTrue("要有張數和一個檔名", body.contains("%1\$d") && body.contains("%2\$s"))
+            // 第十一輪那兩句（「App 已經補回去」「沒能把它改回去」）不能留著
+            assertFalse(xml.contains("azu_direct_media_unsure") || xml.contains("azu_direct_media_failed"))
         }
-        assertTrue(text(zh, "azu_direct_media_unsure").let { it.contains("修改時間 App 已經補回去") && it.contains("沒辦法確認") })
-        assertTrue(text(zh, "azu_direct_media_failed").contains("沒能把它改回去"))
+        val z = text(zh, "azu_direct_media_changed")
+        assertTrue(z.contains("不會自動改回去"))
+        assertTrue("兩種可能都要講，不能說死是系統重掃", z.contains("系統重新掃描") && z.contains("別的 App"))
+        assertTrue("只說 App 自己做了什麼、沒做什麼", z.contains("也沒有動照片的內容"))
+        assertFalse("什麼都沒補，不能說補了", z.contains("補回") || z.contains("已經"))
+        val e = text(en, "azu_direct_media_changed")
+        assertTrue(e.contains("won\\'t change them back") && e.contains("another app") && e.contains("rescanned"))
+        assertFalse(e.contains("put back"))
     }
 }

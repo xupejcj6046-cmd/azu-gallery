@@ -26,6 +26,8 @@ import java.io.IOException
  * 現在的順序：核對開圖版本 → 補欠的修改時間 → 才記存檔版本（AzuPhotoOp.baselineForSave）。
  *
  * 這裡照情境跑（真的檔案、真的紀錄資料夾）；最後一項才是接線的釘子（畫面上的流程單元測試跑不到）。
+ *
+ * 二、手動「修復拍攝日期」一開始就把選到的每一張之前登記的拍攝時間全部作廢（Codex 抽查 A4），在檔案最後一段。
  */
 class AzuRound12Test {
     @get:Rule
@@ -481,5 +483,284 @@ class AzuRound12Test {
                     "    }\n"
             )
         )
+    }
+
+    // ================================================================ 二、手動「修復拍攝日期」（Codex 抽查 A4）
+    // 原本一按下去，就把選到的每一張之前登記的拍攝時間（AzuTakenKeep）全部作廢——那時候一張都還沒改成。
+    // 沒有 EXIF 日期、算不出來、寫不進去的那幾張，之後的掃描也就放不回原本的拍攝時間。
+    // 現在一張一張做（AzuDateTaken.fixOne）：媒體庫那一筆真的改成了，登記的值換成修好的值；只改到 App 自己的表的才作廢；
+    // 什麼都沒改成的原樣留著。這裡用真的 AzuTakenKeep 照情境跑，最後五項才是 fixDateTakenByUser 接線的釘子。
+
+    private val shot = "/storage/emulated/0/DCIM/azu27g_fix.jpg"
+
+    /** 之前的動作（旋轉、編輯……）替這張登記的「原本的拍攝時間」 */
+    private val before = AzuTakenKeep.Taken.Value(1_500_000_000_000L)
+
+    /** 照 EXIF 算出來的 */
+    private val exif = 1_684_030_830_000L
+
+    private fun registered(path: String = shot) = AzuTakenKeep.keepCommitted(path, before, id = id)
+
+    /** 之後晚到的掃描會拿去放回的值（沒有可用的登記是 null） */
+    private fun wouldPutBack(path: String = shot): AzuTakenKeep.Taken? = AzuTakenKeep.peekForTest(path, System.currentTimeMillis(), id).second
+
+    /** 照 fixDateTakenByUser 的接法修一張；[steps] 記下實際做了哪些事、順序 */
+    private fun fix(
+        steps: ArrayList<String> = ArrayList(),
+        path: String = shot,
+        stamp: () -> Long? = { exif },
+        missing: Boolean = false,
+        store: ((Long) -> Boolean)? = { true },
+        app: (Long) -> Unit = {},
+    ): AzuDateTaken.Fixed? = AzuDateTaken.fixOne(
+        stamp = {
+            steps.add("stamp")
+            stamp()
+        },
+        missing = {
+            steps.add("missing")
+            missing
+        },
+        writeStore = store?.let { s ->
+            { t: Long ->
+                steps.add("store")
+                s(t)
+            }
+        },
+        writeApp = { t ->
+            steps.add("app")
+            app(t)
+        },
+        replace = { t ->
+            steps.add("replace")
+            AzuTakenKeep.keepCommitted(path, AzuTakenKeep.Taken.Value(t), id = id)
+        },
+        forget = {
+            steps.add("forget")
+            AzuTakenKeep.forget(listOf(path))
+        },
+    )
+
+    private fun failing(block: () -> Unit) {
+        try {
+            block()
+        } catch (e: IllegalStateException) {
+            return
+        }
+        throw AssertionError("應該把錯誤丟出去（這一張算沒修）")
+    }
+
+    @Test
+    fun manualFix_ofAPhotoWithNoDate_changesNothing_andItsRegisteredDateStays() {
+        registered()
+        val steps = ArrayList<String>()
+        assertNull(fix(steps, stamp = { null }))
+        assertEquals("算不出日期：什麼都不問、不寫", listOf("stamp"), steps)
+        assertEquals("之前登記的拍攝時間照舊有效（原本一開始就被作廢）", before, wouldPutBack())
+    }
+
+    @Test
+    fun manualFix_ofSeveralPhotos_onlyTouchesTheOnesItFixed() {
+        // Codex 抽查 A4 的情境：一次選三張——甲修好了，乙沒有 EXIF 日期，丙寫媒體庫時出錯
+        val a = "/storage/emulated/0/DCIM/azu27g_a.jpg"
+        val b = "/storage/emulated/0/DCIM/azu27g_b.jpg"
+        val c = "/storage/emulated/0/DCIM/azu27g_c.jpg"
+        listOf(a, b, c).forEach { registered(it) }
+        assertEquals(exif, fix(path = a)!!.taken)
+        assertNull(fix(path = b, stamp = { null }))
+        failing { fix(path = c, store = { throw IllegalStateException("媒體庫沒回應") }) }
+        assertEquals("修好的那一張：登記的值換成修好的", AzuTakenKeep.Taken.Value(exif), wouldPutBack(a))
+        assertEquals("沒有日期的那一張：保護還在", before, wouldPutBack(b))
+        assertEquals("寫不進去的那一張：保護還在", before, wouldPutBack(c))
+    }
+
+    @Test
+    fun manualFix_thatChangesTheLibraryRow_registersTheFixedDate_inThisOrder() {
+        registered()
+        val steps = ArrayList<String>()
+        val fixed = fix(steps)!!
+        assertEquals(exif, fixed.taken)
+        assertFalse(fixed.missing)
+        assertEquals(listOf("stamp", "missing", "store", "replace", "app"), steps)
+        assertEquals(AzuTakenKeep.Taken.Value(exif), wouldPutBack())
+    }
+
+    @Test
+    fun lateScan_afterAManualFix_putsBackTheFixedDate_notTheOldOne() {
+        registered()
+        fix()
+        val (found, wanted) = AzuTakenKeep.takeForTest(shot, System.currentTimeMillis(), id)
+        assertTrue("修好的值登記著，晚到的掃描用得到", found)
+        // 掃描照 EXIF 又算成別的值（沒寫時區的差 8 小時）：放回的是使用者修好的，不是更早登記的舊值
+        val rescanned = AzuTakenKeep.Taken.Value(exif - 8 * 3_600_000L)
+        assertEquals(AzuTakenKeep.Action.Write(exif), AzuTakenKeep.decide(wanted!!, rescanned))
+        assertEquals("掃描出來就是修好的值：不用寫", AzuTakenKeep.Action.None, AzuTakenKeep.decide(wanted, AzuTakenKeep.Taken.Value(exif)))
+    }
+
+    @Test
+    fun manualFix_whenTheLibraryHasNoRowForThePhoto_dropsTheRegisteredDate() {
+        // 媒體庫沒有那一筆（更新了 0 筆）：只改到 App 自己的表。登記的舊值作廢（跟原本一樣），也不登記媒體庫裡根本沒有的值
+        registered()
+        fix(store = { false })
+        assertNull(AzuTakenKeep.entryForTest(shot))
+    }
+
+    @Test
+    fun manualFix_whenTheLibraryHasNoRowForThePhoto_goesInThisOrder() {
+        registered()
+        val steps = ArrayList<String>()
+        val fixed = fix(steps, missing = true, store = { false })!!
+        assertTrue("改之前媒體庫沒有值：呼叫的人要請系統重新掃描、掃完再修一次", fixed.missing)
+        assertEquals(listOf("stamp", "missing", "store", "app", "forget"), steps)
+    }
+
+    @Test
+    fun manualFix_onAndroid11_neverRegistersADateTheLibraryWasNotGiven() {
+        // Android 11 以上不寫媒體庫（writeStore 是 null）：沒有「修好的值」可以登記
+        registered()
+        val steps = ArrayList<String>()
+        assertEquals(exif, fix(steps, store = null)!!.taken)
+        assertFalse(steps.contains("store") || steps.contains("replace"))
+        assertTrue(steps.contains("app"))
+    }
+
+    @Test
+    fun manualFix_onAndroid11_goesInThisOrder_andDropsTheRegisteredDate() {
+        registered()
+        val steps = ArrayList<String>()
+        fix(steps, store = null)
+        assertEquals(listOf("stamp", "missing", "app", "forget"), steps)
+        assertNull(AzuTakenKeep.entryForTest(shot))
+    }
+
+    @Test
+    fun manualFix_whenWritingTheLibraryFails_leavesTheRegisteredDateAlone() {
+        registered()
+        val steps = ArrayList<String>()
+        failing { fix(steps, store = { throw IllegalStateException("媒體庫沒回應") }) }
+        assertEquals(listOf("stamp", "missing", "store"), steps)
+        assertEquals("什麼都沒改成：登記的值原樣", before, wouldPutBack())
+    }
+
+    @Test
+    fun manualFix_whenTheAppsTableFails_theRegisteredDateAlreadyFollowsTheLibrary() {
+        // 媒體庫那一筆已經改成了，接著 App 自己的表寫不進去：登記的值要已經是修好的（不然晚到的掃描會把舊值放回媒體庫）
+        registered()
+        failing { fix(app = { throw IllegalStateException("資料庫寫不進去") }) }
+        assertEquals(AzuTakenKeep.Taken.Value(exif), wouldPutBack())
+    }
+
+    @Test
+    fun manualFix_onAndroid11_whenTheAppsTableFails_keepsTheRegisteredDate() {
+        // 只改 App 自己的表（Android 11 以上）卻寫不進去：什麼都沒改成，登記的值不能先作廢
+        registered()
+        failing { fix(store = null, app = { throw IllegalStateException("資料庫寫不進去") }) }
+        assertEquals(before, wouldPutBack())
+    }
+
+    @Test
+    fun manualFix_withNoRowInTheLibrary_whenTheAppsTableFails_keepsTheRegisteredDate() {
+        // 媒體庫沒有那一筆（更新了 0 筆）、App 自己的表也寫不進去：一樣什麼都沒改成
+        registered()
+        failing { fix(store = { false }, app = { throw IllegalStateException("資料庫寫不進去") }) }
+        assertEquals(before, wouldPutBack())
+    }
+
+    @Test
+    fun manualFix_asksWhetherTheDateWasMissing_beforeItWritesAnything() {
+        var stored = 0L // 假的媒體庫那一筆的拍攝時間（0＝沒有）
+        val fixed = AzuDateTaken.fixOne(
+            stamp = { exif },
+            missing = { stored == 0L },
+            writeStore = { t ->
+                stored = t
+                true
+            },
+            writeApp = {},
+            replace = {},
+            forget = {},
+        )!!
+        assertEquals(exif, stored)
+        assertTrue("改之前沒有值（原本有幾張是寫完才看，永遠看到有值）", fixed.missing)
+    }
+
+    private fun manualFix() = code("extensions/Activity.kt")
+        .substringAfter("fun AppCompatActivity.fixDateTakenByUser(")
+        .substringBefore("\nfun BaseSimpleActivity.saveRotatedImageToFile(")
+
+    /** 修一張的那一段：整個在這張照片的操作鎖裡 */
+    private fun lockedPart() = manualFix().substringAfter("val fixed = AzuPhotoOp.run(path) {\n").substringBefore("\n                    } ?: continue")
+
+    @Test
+    fun manualFix_touchesNoRegisteredDate_beforeItHasFixedAPhoto() {
+        val fn = manualFix()
+        assertTrue(fn.length > 1500)
+        val head = fn.substringBefore("for (path in paths) {")
+        assertTrue(head.contains("val writeStore = org.fossify.commons.helpers.AzuTakenKeep.mayWriteTaken()"))
+        assertFalse("迴圈之前不准碰之前登記的拍攝時間（原本這裡一口氣作廢全部）", head.contains("AzuTakenKeep.forget") || head.contains("AzuTakenKeep.keep"))
+        assertEquals(1, Regex("""AzuTakenKeep\.forget\(""").findAll(fn).count())
+        assertEquals(1, Regex("""AzuTakenKeep\.keep""").findAll(fn).count())
+        assertFalse(fn.contains("userSetTaken"))
+    }
+
+    @Test
+    fun manualFix_fixesEachPhoto_underThatPhotosOperationLock() {
+        val fn = manualFix()
+        assertEquals(1, Regex("""AzuPhotoOp\.run\(""").findAll(fn).count())
+        val locked = lockedPart()
+        assertTrue(locked.trimStart().startsWith("org.fossify.gallery.azu.AzuDateTaken.fixOne(\n"))
+        assertTrue(locked.trimEnd().endsWith(")"))
+        // 讀 EXIF、看媒體庫原本的值、兩個寫入、動登記的值，全部在鎖裡面，而且整個函式只有這一份
+        for (inside in listOf(
+            "ExifInterface(path)", "getFileDateTaken(path)", "store.takeIf {", "mediaDB.updateFavoriteDateTaken(",
+            "AzuTakenKeep.keepCommitted(", "AzuTakenKeep.forget(",
+        )) {
+            assertEquals(inside, 1, fn.split(inside).size - 1)
+            assertTrue(inside, locked.contains(inside))
+        }
+    }
+
+    @Test
+    fun manualFix_writesTheLibraryOnlyThroughTheEntryThatAndroid11Closes() {
+        val fn = manualFix()
+        assertEquals(1, Regex("""Images\.Media\.DATE_TAKEN""").findAll(fn).count())
+        assertEquals(1, Regex("""contentResolver\.update\(""").findAll(fn).count())
+        val store = fn.substringAfter("val store: (Long) -> Boolean = { taken ->\n").substringBefore("\n                    }\n")
+        assertEquals(
+            "                        val values = ContentValues().apply { put(Images.Media.DATE_TAKEN, taken) }\n" +
+                "                        contentResolver.update(getFileUri(path), values, \"\${Images.Media.DATA} = ?\", arrayOf(path)) > 0",
+            store,
+        )
+        assertEquals("store 只交給 writeStore 把關的那一個入口", 2, Regex("""\bstore\b""").findAll(fn).count())
+        assertTrue(lockedPart().contains("                            writeStore = store.takeIf { writeStore },\n"))
+        assertFalse(fn.contains("applyBatch") || fn.contains("ContentProviderOperation"))
+    }
+
+    @Test
+    fun manualFix_wiresTheRegisteredDate_toTheFixedValueOrToNothing() {
+        val locked = lockedPart()
+        assertTrue(
+            locked.contains(
+                "                            replace = { taken ->\n" +
+                    "                                org.fossify.commons.helpers.AzuTakenKeep.keepCommitted(path, org.fossify.commons.helpers.AzuTakenKeep.Taken.Value(taken))\n" +
+                    "                            },\n"
+            )
+        )
+        assertTrue(locked.contains("                            forget = { org.fossify.commons.helpers.AzuTakenKeep.forget(listOf(path)) },\n"))
+        assertTrue(locked.contains("                            writeApp = { taken -> mediaDB.updateFavoriteDateTaken(path, taken) },\n"))
+    }
+
+    @Test
+    fun manualFix_countsOnlyThePhotosItFixed() {
+        val fn = manualFix()
+        assertTrue(lockedPart().contains("                            missing = { !hasRescanned && getFileDateTaken(path) == 0L },\n"))
+        // 修好的才算數：有沒有修到、App 的日期表、要不要重新掃描，都在 fixOne 回傳之後、拿它回傳的值
+        val after = fn.substringAfter("\n                    } ?: continue\n").substringBefore("\n                } catch (e: Exception) {")
+        assertTrue(after.trimStart().startsWith("didUpdateFile = true\n"))
+        assertEquals(1, Regex("""didUpdateFile = true""").findAll(fn).count())
+        assertTrue(after.contains("                        fixed.taken,\n"))
+        assertTrue(after.contains("                    if (fixed.missing) {\n                        pathsToRescan.add(path)\n                    }"))
+        assertEquals(1, Regex("""pathsToRescan\.add\(""").findAll(fn).count())
+        assertEquals(1, Regex("""dateTakens\.add\(""").findAll(fn).count())
     }
 }

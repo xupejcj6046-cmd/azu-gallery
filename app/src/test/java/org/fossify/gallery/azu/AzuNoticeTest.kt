@@ -129,10 +129,15 @@ class AzuNoticeTest {
             "azu_direct_recovered_edited", "azu_direct_recovered_damaged", "azu_direct_recovered_lost", "azu_direct_recovered_waiting",
             "azu_direct_recovered_time", "azu_direct_export_time_lost", "azu_direct_export_taken_differs", "azu_direct_recovered_taken",
             "azu_direct_put_back_time_not_kept", "azu_direct_rescued_edited_too", "azu_direct_rescue_full",
-            // azu27 第十一輪（Codex 抽查 (i)）：媒體庫被系統重掃改掉、App 保證不了或補不回去的
-            "azu_direct_media_unsure", "azu_direct_media_failed",
+            // azu27 第十二輪（Codex 抽查 A2、A3）：媒體庫那一筆的日期跟 App 存檔時設的不一樣了（只說、不改回去）。
+            // 第十一輪這裡釘的是「補回去了但拍攝時間保證不了」「補不回去」兩句；自動補回整段拿掉了，換成釘新的一句，
+            // 並且多釘一條：舊的兩句不准再用、也不准留在字串檔裡（比原本嚴）
+            "azu_direct_media_changed",
         )))
         for (name in used) assertEquals(name, args(zh, name), args(en, name))
+        for (gone in listOf("azu_direct_media_unsure", "azu_direct_media_failed")) {
+            assertFalse(gone, used.contains(gone) || zh.contains(gone) || en.contains(gone))
+        }
         // 上限是 1 GB、照片沒被動到，要講清楚（Codex 第 25 項）
         assertTrue(Regex("<string name=\"azu_direct_rescue_full\">(.*?)</string>").find(zh)!!.groupValues[1].let { it.contains("1 GB") && it.contains("照片沒有動") })
     }
