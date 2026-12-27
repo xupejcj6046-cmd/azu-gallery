@@ -697,7 +697,8 @@ object AzuOriginals {
      * 原本這一段寫在看圖頁裡（測不到），而且靠拍攝日期接不接近來認照片（Codex 第 11 項）。
      */
     fun revert(path: String, backup: File, confirmed: Revert, io: RevertIo): Reverted = AzuPhotoOp.run(path) {
-        val seen = AzuPhotoOp.versionOf(path)
+        // azu27 第十二輪：記版本之前先補上一次欠的修改時間（跟編輯頁同一個根因，見 AzuPhotoOp.baselineForSave）
+        val seen = AzuPhotoOp.versionForWrite(path)
         val marks = io.marks()
         val plan = planRevert(marks, hashOf(backup), hashOf(File(path)))
         if (plan != confirmed) return@run Reverted.Changed

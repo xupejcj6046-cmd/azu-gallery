@@ -80,7 +80,9 @@ object AzuSafeWrite {
      * 有些 Android 8.0 的記憶卡，剛換過內容的檔資料夾回報的大小還是舊的：原本先拿它跟記下的比，對不上就當成被動過，
      * 內容明明還是那一份，紀錄卻提前作廢、修改時間補不上
      */
-    private fun settlePendingTime(target: String, timeOf: () -> Long, contentOf: () -> AzuHash.Copied?, setTime: (Long) -> Boolean) {
+    private fun settlePendingTime(target: String, timeOf: () -> Long, contentOf: () -> AzuHash.Copied?, setTime: (Long) -> Boolean): Long {
+        // azu27 第十二輪：回傳這次補成的修改時間（0＝沒有補成任何一筆），見 [settleOwedTime]
+        var set = 0L
         for (e in AzuDirectJournal.timeOnly(target)) {
             try {
                 val cur = timeOf()
@@ -96,13 +98,28 @@ object AzuSafeWrite {
                             content == null -> Unit
                             // 內容不是那一份（雜湊、讀到的大小都要一樣）、或讀的時候有人正在動它：作廢，不碰
                             content.sha != e.wantSha || content.size != e.wantSize || timeOf() != cur -> AzuDirectJournal.remove(e.op)
-                            e.wantTime > 0L && setTime(e.wantTime) -> AzuDirectJournal.remove(e.op)
+                            e.wantTime > 0L && setTime(e.wantTime) -> {
+                                AzuDirectJournal.remove(e.op)
+                                set = e.wantTime
+                            }
                         }
                     }
                 }
             } catch (_: Exception) {
             }
         }
+        return set
+    }
+
+    /**
+     * azu27 第十二輪（Codex 抽查：Android 11 以上編輯頁第一次「覆蓋原檔」失敗）：這張上一次沒改成的修改時間現在先補上
+     * （在這張的寫入鎖裡，跟 [replace] 一開始做的是同一件事），回傳這次補成的時間（毫秒）；沒有欠的、補不成、目標不在都是 0。
+     * 給「先記下這張現在的版本、之後可能要等授權才直接寫」的流程在記版本**之前**叫（[AzuPhotoOp.baselineForSave]、
+     * [AzuPhotoOp.versionForWrite]）。原本這些流程先記版本，進了 [replace] 才補：手上已經有系統寫入授權的時候補得成，
+     * 修改時間就在記完版本之後變了——改名換不上、退到直接寫的那條，等授權回來核對版本，把自己補的這一下當成「被別人改過」而拒絕
+     */
+    fun settleOwedTime(target: File): Long = synchronized(lockFor(target.absolutePath)) {
+        settlePendingTime(target.absolutePath, { target.lastModified() }, { hashOf(target) }) { setTimeChecked(target, it) }
     }
 
     /** 這個目標之前留的「只差修改時間」紀錄作廢（內容已經換過，或已經不是那一份） */

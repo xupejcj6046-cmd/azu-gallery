@@ -379,8 +379,13 @@ class AzuPhotoOpTest {
         )
         assertTrue(resize.indexOf("AzuPhotoOp.holds(photos)") in 0 until resize.indexOf("AzuTakenKeep."))
         assertTrue(resize.indexOf("AzuPhotoOp.holds(photos)") in 0 until resize.indexOf("AzuSafeWrite."))
-        // 等授權之前記下這張的版本，交給直接寫的入口
-        assertTrue(resize.contains("val seen = AzuPhotoOp.versionOf(newPath)"))
+        // 等授權之前記下這張的版本，交給直接寫的入口。
+        // azu27 第十二輪：這一行原本釘的是 versionOf(newPath)。記版本之前要先補上一次欠的修改時間（versionForWrite），
+        // 不然 AzuSafeWrite.replace 進去補的那一下會讓等授權回來的核對誤判成「被別人改過」。換成更嚴的：
+        // 整行要一樣、舊的寫法不能留著、而且要在拿到操作鎖之後
+        assertTrue(resize.contains("\n    val seen = AzuPhotoOp.versionForWrite(newPath)\n"))
+        assertFalse(resize.contains("AzuPhotoOp.versionOf(newPath)"))
+        assertTrue(resize.indexOf("AzuPhotoOp.versionForWrite(newPath)") > resize.indexOf("AzuPhotoOp.holds(photos)"))
         assertTrue(resize.contains("azuDirectWrite(\n                    newPath, sourceTime, stamp,\n                    seen = seen, takenOp = takenOp,"))
         // 直接寫的入口：等授權回來重新拿鎖，在鎖裡核對版本和登記，可以才寫；結果的回呼也在鎖裡叫
         val direct = act.substringAfter("fun BaseSimpleActivity.azuDirectWrite(").substringBefore("\nfun ")
@@ -407,13 +412,20 @@ class AzuPhotoOpTest {
         assertTrue(toPath.indexOf("AzuPhotoOp.holds(photos)") in 0 until toPath.indexOf("AzuTakenKeep."))
         // 打開編輯器之後原圖被寫過就不蓋（存到路徑比版本；存回網址比修改時間）
         assertTrue(edit.contains("azuSourceVersion = azuSourceFile()?.let { org.fossify.gallery.azu.AzuPhotoOp.versionOf(it.absolutePath) }"))
-        assertTrue(
-            toPath.contains(
-                "if (overwritingSource && !org.fossify.gallery.azu.AzuPhotoOp.same(azuSourceVersion, seen)) {\n" +
-                    "                    toast(R.string.azu_edit_source_changed, android.widget.Toast.LENGTH_LONG)\n" +
-                    "                    return@ensureBackgroundThread"
-            )
+        // azu27 第十二輪：這裡原本釘的是「先記版本（versionOf）、再跟開圖版本比（same）」。順序改成
+        // 「核對開圖版本 → 補上一次欠的修改時間 → 才記存檔版本」，三步都在 AzuPhotoOp.baselineForSave 裡
+        // （行為見 AzuRound12Test）；它說不行（null）一樣不蓋。換成更嚴的：不行就不蓋之外，存檔版本只能從它拿、
+        // 這個函式裡不能自己再量一次版本
+        val base = toPath.indexOf(
+            "val baseline = org.fossify.gallery.azu.AzuPhotoOp.baselineForSave(file.absolutePath, if (overwritingSource) azuSourceVersion else null)\n" +
+                "                if (baseline == null) {\n" +
+                "                    toast(R.string.azu_edit_source_changed, android.widget.Toast.LENGTH_LONG)\n" +
+                "                    return@ensureBackgroundThread"
         )
+        assertTrue(base > toPath.indexOf("AzuPhotoOp.holds(photos)"))
+        assertTrue(toPath.indexOf("val seen = baseline.seen\n") > base)
+        assertFalse(toPath.contains("AzuPhotoOp.versionOf("))
+        assertFalse(toPath.contains("AzuPhotoOp.same("))
         assertTrue(toPath.contains("azuDirectWrite(path, job.newFileTime, job.stamp, staged = encoded, seen = seen, takenOp = job.takenOp)"))
         val toUri = edit.substringAfter("private fun saveBitmapToContentUri(").substringBefore("\n    private fun ")
         assertTrue(toUri.contains("val opKey = listOf(lockPath ?: uri.toString())"))

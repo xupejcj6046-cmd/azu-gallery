@@ -189,6 +189,8 @@ class EditActivity : BaseCropActivity() {
 
     // azu27 第七輪（Codex 第 16 項）：打開編輯器時原圖的版本（見 AzuPhotoOp.versionOf）。「儲存」要蓋掉原圖之前在操作鎖裡再看一次，
     // 變了（別的操作、別的 App 寫過）就不蓋——手上這份是照舊的內容編輯的，蓋下去那次修改就不見了
+    // azu27 第十二輪：存檔時補上了上一次欠的修改時間（證明得了是 App 自己補的）就跟著換成補完的版本，見 AzuPhotoOp.baselineForSave
+    @Volatile
     private var azuSourceVersion: org.fossify.gallery.azu.AzuPhotoOp.Version? = null
     private val azuHistory = ArrayList<Uri>()   // 編輯步驟：第 0 個是原圖，後面是接力做出來的暫存圖
     private var azuHistoryPos = 0               // 目前停在哪一步（上一步／下一步會移動它）
@@ -1390,15 +1392,21 @@ class EditActivity : BaseCropActivity() {
             val freshBackup = AzuOriginals.Fresh()
             try {
                 val file = File(path)
-                val seen = org.fossify.gallery.azu.AzuPhotoOp.versionOf(file.absolutePath)
-                // Codex 審查 12/25 第 5 項：原圖 EXIF 讀不到（出錯，不是本來就沒有）就不寫。
-                // azu27 審查（Codex 第 6 項）：另存新檔也一樣（副本的拍攝日期也不能不見），只有裁切給別的 App 不管
                 val overwritingSource = azuIsSourcePath(file.absolutePath)
-                // azu27 第七輪（Codex 第 16 項）：要蓋掉的就是正在編輯的這張，可是它從打開編輯器到現在被寫過：不蓋，請使用者存副本
-                if (overwritingSource && !org.fossify.gallery.azu.AzuPhotoOp.same(azuSourceVersion, seen)) {
+                // azu27 第七輪（Codex 第 16 項）：要蓋掉的就是正在編輯的這張，可是它從打開編輯器到現在被寫過：不蓋，請使用者存副本。
+                // azu27 第十二輪（Codex 抽查：Android 11 以上第一次覆蓋原檔失敗）：順序改成「核對開圖版本 → 補上一次欠的修改時間 →
+                // 才記這次存檔的版本」（AzuPhotoOp.baselineForSave）。原本先記版本，AzuSafeWrite.replace 進去才補：這裡已經拿到
+                // 系統的寫入授權所以補得成，修改時間就在記完之後變了，退到直接寫的那條核對版本時被當成「被別人改過」，
+                // 開圖版本也從此對不上。補完版本有變、又證明不了是這次補成的（回傳 null），照「被改過」處理
+                val baseline = org.fossify.gallery.azu.AzuPhotoOp.baselineForSave(file.absolutePath, if (overwritingSource) azuSourceVersion else null)
+                if (baseline == null) {
                     toast(R.string.azu_edit_source_changed, android.widget.Toast.LENGTH_LONG)
                     return@ensureBackgroundThread
                 }
+                if (overwritingSource) azuSourceVersion = baseline.opened
+                val seen = baseline.seen
+                // Codex 審查 12/25 第 5 項：原圖 EXIF 讀不到（出錯，不是本來就沒有）就不寫。
+                // azu27 審查（Codex 第 6 項）：另存新檔也一樣（副本的拍攝日期也不能不見），只有裁切給別的 App 不管
                 if (!org.fossify.gallery.azu.AzuIntentGuard.mayWrite(!isCropIntent, azuExifReadFailed, datesVerified = true)) {
                     toast(azuDateFailedMessage(overwritingSource), android.widget.Toast.LENGTH_LONG)
                     return@ensureBackgroundThread

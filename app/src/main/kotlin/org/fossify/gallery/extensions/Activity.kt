@@ -1720,7 +1720,8 @@ fun BaseSimpleActivity.resizeImage(
         AzuPhotoOp.run(photos) { resizeImage(oldPath, newPath, size, quiet, stamp, callback) }
         return
     }
-    val seen = AzuPhotoOp.versionOf(newPath)
+    // azu27 第十二輪：記版本之前先補上一次欠的修改時間（跟編輯頁同一個根因，見 AzuPhotoOp.baselineForSave）
+    val seen = AzuPhotoOp.versionForWrite(newPath)
     // Azu 相簿：要寫的檔存不回它的格式（HEIC、AVIF、GIF、會動的圖…）不縮：寫回去會變成 JPG 內容配錯的副檔名、動畫只剩一格
     // （縮成另一個新的 .jpg／.png 檔不受影響，原檔不動）
     if (!AzuSafeWrite.canRewriteInPlace(newPath)) {

@@ -541,14 +541,20 @@ class AzuWriteTimeTest {
     @Test
     fun pendingTime_theCheck_takesOnlyOneReadOfTheContent_andNoFolderSize() {
         // 核對的函式沒有另外問資料夾大小的參數，交進來的只有「整份讀一次」的結果；呼叫它的就三個地方
-        // （改名換上、記憶卡存檔、直接寫——各有會跑的測試）
+        // （改名換上、記憶卡存檔、直接寫——各有會跑的測試）。
+        // azu27 第十二輪：多了回傳值（這次補成的修改時間）和第四個呼叫的地方（settleOwedTime：存檔流程記版本之前先補，
+        // 會跑的測試在 AzuRound12Test）。釘的東西跟著換、沒有放鬆：參數還是那四個；第四個地方的讀法要跟改名換上、
+        // 記憶卡存檔逐字一樣（多釘這一條）
         val safe = code("azu/AzuSafeWrite.kt")
         val wrong = ArrayList<String>()
         fun count(s: String) = safe.split(s).size - 1
-        if (count("    private fun settlePendingTime(target: String, timeOf: () -> Long, contentOf: () -> AzuHash.Copied?, setTime: (Long) -> Boolean) {\n") != 1) {
+        if (count("    private fun settlePendingTime(target: String, timeOf: () -> Long, contentOf: () -> AzuHash.Copied?, setTime: (Long) -> Boolean): Long {\n") != 1) {
             wrong.add("核對的函式只收：路徑、現在的時間、整份讀一次的結果、改時間")
         }
-        if (count("settlePendingTime(") != 4) wrong.add("除了那三個地方沒有別人呼叫")
+        if (count("settlePendingTime(") != 5) wrong.add("除了那四個地方沒有別人呼叫")
+        if (count("settlePendingTime(target.absolutePath, { target.lastModified() }, { hashOf(target) }) { setTimeChecked(target, it) }\n") != 3) {
+            wrong.add("settleOwedTime 的讀法跟改名換上、記憶卡存檔一樣")
+        }
         // 整份讀一次：大小是讀的時候數出來的，不是問檔案系統的
         if (count("        AzuHash.sha256(open) { size = it }?.let { AzuHash.Copied(size, it) }\n") != 1) wrong.add("readOnce 的大小是讀的時候數的")
         assertEquals(emptyList<String>(), wrong)
