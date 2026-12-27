@@ -1204,4 +1204,55 @@ class AzuSafRound11Test {
         assertEquals(t0 + 1000L, rec.wantTime)
         assertOnlyAboutTheTime(rec)
     }
+
+    // ================================================================ 第十五輪：上次救回之後，別人在原本的位置放了一模一樣的新內容
+    // 窮舉測試只在第一次開 App 之前放別人的檔；這兩項是「救回做到一半（記了計畫、延後），下次開 App 之前才有人放」的情況。
+    // 釘的是「之前記下的判斷」（目標不是這次換上的、那次編輯的結果已經改名留著）在下次開 App 時一定要用上（規則：先寫進紀錄再動檔）
+
+    @Test
+    fun placeTakenBySameBytes_originalCouldNotBeMoved_thenTheTempIsCleanedAway_theOriginalIsStillNeverDeleted() {
+        val f = photo()
+        savingAOverB(f)
+        killedBetweenTheRenames(f)
+        // 別人在空著的原位置放了一份跟那次新內容一模一樣的檔（日期不同）
+        f.writeBytes(new)
+        f.setLastModified(t9)
+        val oldName = oldFile().name
+        // 第一次開 App：三個都在，記下「目標不是這次換上的」；原檔改名被拒，什麼都沒動
+        assertTrue(relaunch(DirDocs(card).apply { refuse = { it.endsWith(".azuold.tmp") } }).isEmpty())
+        assertArrayEquals(old, File(card, oldName).readBytes())
+        assertEquals(1, records().size)
+        // 之後暫存檔被別的程式清掉了：下次開 App 只看到目標和舊檔
+        tmpFile().delete()
+        val docs = DirDocs(card)
+        val items = relaunch(docs)
+        assertFalse("舊檔名上的原檔是唯一的一份，不能當成換下來的舊檔刪掉", docs.deleted.contains(oldName))
+        assertArrayEquals("原檔改名留著", old, File(card, asideOriginal).readBytes())
+        assertArrayEquals("別人的檔沒動", new, f.readBytes())
+        assertEquals("別人的檔沒動", t9, f.lastModified())
+        assertTrue("別人的檔不收尾", items.none { File(it.path).name == "乙.jpg" })
+        assertEquals(setOf("乙.jpg", asideOriginal), card.list()!!.toSet())
+    }
+
+    @Test
+    fun keptEditThatCouldNotBeReadYet_thenSomeoneLeavesSameBytesAtTheEmptyPlace_thatFileIsNeverTouched() {
+        val f = photo()
+        savingAOverB(f)
+        killedBetweenTheRenames(f)
+        oldFile().delete()
+        // 第一次開 App：只剩暫存檔、原本有檔 → 改名「-編輯後」留著；改名之後這次讀不到，收尾延後、紀錄留著
+        assertTrue(relaunch(DirDocs(card).apply { unreadable = { it == asideEdited } }).isEmpty())
+        assertArrayEquals(new, File(card, asideEdited).readBytes())
+        assertEquals(1, records().size)
+        // 之後有人在空著的原位置放了一份跟那次新內容一模一樣的檔
+        f.writeBytes(new)
+        f.setLastModified(t9)
+        val items = relaunch()
+        assertEquals("別人的檔的修改時間沒動", t9, f.lastModified())
+        assertTrue("別人的檔不收尾（那次編輯的結果已經改名留著，目標不會是換上的新內容）", items.none { File(it.path).name == "乙.jpg" })
+        val kept = itemOf(items, asideEdited)
+        assertEquals("改名留著的編輯結果這次讀得到：照新內容收尾", t0 + 1000L, kept.time)
+        assertEquals(valueA, kept.plan.keep)
+        assertTrue("收尾做完，紀錄收掉", records().isEmpty())
+    }
 }
