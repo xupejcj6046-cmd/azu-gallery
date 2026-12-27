@@ -181,7 +181,14 @@ class AzuTakenOriginalTest {
         // 掃描後沒有登記的值才用快照的；掃描後現在的值照舊讀那一筆現在的樣子
         val after = keep.substringAfter("fun afterScan(context: Context, paths: List<String>, snapshot: Snapshot): Map<String, Boolean> {").substringBefore("\n    }\n")
         assertTrue(after.contains("val afterTaken = after.taken(path)"))
-        assertTrue(after.contains("val wanted = entry?.taken ?: snapshot.taken(path, id)"))
+        // azu27 第十二輪（Codex 抽查 B）：原本釘 afterScan 裡的 val wanted = entry?.taken ?: snapshot.taken(path, id)
+        // （沒有能用的登記就用快照的——登記已經失效的也算在內）。那一行搬到 wantedAfterScan 並收緊：真的沒有登記才用快照的，
+        // 登記已經失效的什麼都不放回；afterScan 自己不再看快照
+        val wantedFn = keep.substringAfter("internal fun wantedAfterScan(").substringBefore("    /** 掃描完呼叫：")
+        assertTrue(wantedFn.contains("Found.None -> Wanted(snapshot.taken(path, id), null)"))
+        assertTrue(wantedFn.contains("Found.Stale -> null"))
+        assertTrue(after.contains("val wanted = wantedAfterScan(path, snapshot, now, id)"))
+        assertFalse(after.contains("snapshot.taken("))
     }
 
     @Test
@@ -207,7 +214,7 @@ class AzuTakenOriginalTest {
                 "AzuTakenKeep.kt: fun stored(context: Context, path: String): Taken = queryRows(context, listOf(path)).taken(path)",
                 "AzuTakenKeep.kt: val afterTaken = after.taken(path)",
                 // 快照自己的 taken（裡面讀的是 original，上一項測試釘住）
-                "AzuTakenKeep.kt: val wanted = entry?.taken ?: snapshot.taken(path, id)",
+                "AzuTakenKeep.kt: Found.None -> Wanted(snapshot.taken(path, id), null)",
                 // 只看是不是查詢失敗（兩種讀法在查詢失敗時一樣）
                 "BaseSimpleActivity.kt: if (org.fossify.commons.helpers.AzuTakenKeep.mustStop(takenBefore.taken(oldFileDirItem.path))) {",
             ).sorted(),

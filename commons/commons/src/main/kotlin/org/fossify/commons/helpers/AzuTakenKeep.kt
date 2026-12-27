@@ -293,26 +293,42 @@ object AzuTakenKeep {
 
     private fun generation(path: String): Long = synchronized(lock) { generations[path] ?: 0L }
 
-    private fun take(path: String, consume: Boolean, now: Long, currentId: FileId?): Entry? = synchronized(lock) {
-        val e = entries[path] ?: return@synchronized null
+    /**
+     * 找 [path] 登記的那一筆的結果（azu27 第十二輪，Codex 抽查 B）。原本只分「有」和「沒有」，登記過但已經失效的也算「沒有」，
+     * 掃描完就照沒登記的走（退回去看掃描前查到的值）。可是登記會失效，正是因為這個路徑的檔已經不是登記時那一份了，
+     * 掃描前查到的值是之前那份內容的——見 [wantedAfterScan]
+     */
+    private sealed class Found {
+        /** 沒有登記；或有登記但現在不能用、也沒有理由懷疑檔案：動作還在做（還沒 commit）、放太久 */
+        object None : Found()
+
+        /** 登記過、寫完了、還在保留時間內，可是現在這份檔已經不是登記時那一份（檔案身分變了、登記時附的條件不成立了） */
+        object Stale : Found()
+
+        class Live(val entry: Entry) : Found()
+    }
+
+    private fun take(path: String, consume: Boolean, now: Long, currentId: FileId?): Found = synchronized(lock) {
+        val e = entries[path] ?: return@synchronized Found.None
         if (!usable(e.at, e.committedAt, e.id, currentId, e.usedAt, now)) {
             // 沒 commit 的（動作還在做）留著；其他（過期、檔案換了）作廢
             if (e.committedAt != null || now - e.at > KEEP_MS || now < e.at) entries.remove(path)
-            return@synchronized null
+            // 檔案換了＝只差檔案身分這一項（當成檔案沒換來問就能用）；其他的（還沒 commit、放太久）都不是檔案的事
+            return@synchronized if (usable(e.at, e.committedAt, e.id, e.id, e.usedAt, now)) Found.Stale else Found.None
         }
         if (consume && e.usedAt == null) entries[path] = Entry(e.op, e.taken, e.source, e.at, e.committedAt, e.id, now, still = e.still)
-        e
+        Found.Live(e)
     }
 
     /**
-     * [take]，再看這一筆登記時附的條件（azu27 第十一輪，Codex 抽查 A-4）：不成立就作廢這一筆、回傳 null。
+     * [take]，再看這一筆登記時附的條件（azu27 第十一輪，Codex 抽查 A-4）：不成立就作廢這一筆、回傳「已經失效」（第十二輪；原本回傳 null）。
      * 條件在鎖外面問（它會去看檔案）；作廢時只拿掉問的那一筆（帶操作編號的 [forget]）——這段時間別的操作新登記的不受影響
      */
-    private fun live(path: String, consume: Boolean, now: Long, currentId: FileId?): Entry? {
-        val e = take(path, consume, now, currentId) ?: return null
-        if (holds(e.still)) return e
-        forget(path, e.op)
-        return null
+    private fun live(path: String, consume: Boolean, now: Long, currentId: FileId?): Found {
+        val found = take(path, consume, now, currentId)
+        if (found !is Found.Live || holds(found.entry.still)) return found
+        forget(path, found.entry.op)
+        return Found.Stale
     }
 
     private fun trim(now: Long) {
@@ -553,6 +569,24 @@ object AzuTakenKeep {
         Snapshot(Rows(emptyMap(), paths.toSet()), emptyMap())
     }
 
+    /** 掃描完要放回 [taken]；[still] 是登記時附的條件（值是掃描前查到的、登記時沒附條件的都是 null） */
+    class Wanted(val taken: Taken, val still: (() -> Boolean)?)
+
+    /**
+     * 掃描完 [path] 要放回什麼（[afterScan] 用；azu27 第十二輪，Codex 抽查 B）：
+     * - 有能用的登記：登記的值，連登記時附的條件
+     * - 沒有登記：掃描前查到的（[snapshot]，它自己還會看檔案身分和大小）
+     * - 登記已經失效（寫完之後檔案換過、登記時附的條件不成立了）：null，這次什麼都不放回。
+     *   原本這種也退回去看掃描前查到的值。那個值是失效之前那份內容的；同一個檔原地改寫成一樣大小的，
+     *   掃描前後檔案身分、大小都沒變，快照自己的檢查看不出來，就把舊內容的拍攝時間寫到新內容上
+     */
+    internal fun wantedAfterScan(path: String, snapshot: Snapshot, now: Long, id: FileId?): Wanted? =
+        when (val found = live(path, consume = true, now = now, currentId = id)) {
+            is Found.Live -> Wanted(found.entry.taken, found.entry.still)
+            Found.Stale -> null
+            Found.None -> Wanted(snapshot.taken(path, id), null)
+        }
+
     /** 掃描完呼叫：把拍攝時間放回原本的值（見 [decide]），回傳每個有寫的路徑成功沒有 */
     fun afterScan(context: Context, paths: List<String>, snapshot: Snapshot): Map<String, Boolean> {
         val result = HashMap<String, Boolean>()
@@ -564,22 +598,26 @@ object AzuTakenKeep {
                 val afterTaken = after.taken(path)
                 if (afterTaken is Taken.Failed || afterTaken is Taken.Absent) continue // 記的值留著給下一次掃描
                 val id = fileId(path)
-                // azu27 第十一輪（Codex 抽查 A-4）：登記時附了條件的（開 App 的救回），先問條件還成不成立，不成立的那一筆作廢、不放回
-                val entry = live(path, consume = true, now = now, currentId = id)
-                val wanted = entry?.taken ?: snapshot.taken(path, id)
-                val action = decide(wanted, afterTaken)
+                // azu27 第十一輪（Codex 抽查 A-4）：登記時附了條件的（開 App 的救回），先問條件還成不成立，不成立的那一筆作廢、不放回。
+                // azu27 第十二輪（Codex 抽查 B）：登記已經失效的，這次什麼都不放回，也不退回去看掃描前查到的值（[wantedAfterScan]）
+                val wanted = wantedAfterScan(path, snapshot, now, id)
+                if (wanted == null) {
+                    Log.i(TAG, "不放回：$path 登記的拍攝時間已經不是這份檔的，掃描前查到的值也不能用")
+                    continue
+                }
+                val action = decide(wanted.taken, afterTaken)
                 if (action is Action.None) continue
                 if (!mayWriteTaken()) {
                     // azu27 審查（Codex 第 2 項）：Android 11 以上只讀、比對、記 log，不送出寫入請求
-                    Log.i(TAG, "只記錄：$path 動作前 $wanted、掃描後 $afterTaken（Android ${android.os.Build.VERSION.SDK_INT} 不改媒體庫的拍攝時間）")
+                    Log.i(TAG, "只記錄：$path 動作前 ${wanted.taken}、掃描後 $afterTaken（Android ${android.os.Build.VERSION.SDK_INT} 不改媒體庫的拍攝時間）")
                     result[path] = false
                     continue
                 }
                 val rowId = after.rows[path]?.id
-                val ok = write(context, path, action, expectId = id, expectRowId = rowId, still = entry?.still)
+                val ok = write(context, path, action, expectId = id, expectRowId = rowId, still = wanted.still)
                 result[path] = ok
                 // 防晚到的掃描蓋掉：3 秒後再看一次（檔案身分、媒體庫那一筆都要還是同一個；登記時附的條件也要還成立）
-                scheduleRecheck(context, path, wanted, id, rowId, entry?.still)
+                scheduleRecheck(context, path, wanted.taken, id, rowId, wanted.still)
             }
         } catch (e: Exception) {
             Log.w(TAG, "掃描後寫回出錯", e)
@@ -641,12 +679,12 @@ object AzuTakenKeep {
 
     /** 跟 [afterScan] 一樣「用掉」記的值；回傳（有沒有可用的記錄, 記的值） */
     fun takeForTest(path: String, now: Long, currentId: FileId?): Pair<Boolean, Taken?> {
-        val e = live(path, consume = true, now = now, currentId = currentId)
+        val e = (live(path, consume = true, now = now, currentId = currentId) as? Found.Live)?.entry
         return (e != null) to e?.taken
     }
 
     fun peekForTest(path: String, now: Long, currentId: FileId?): Pair<Boolean, Taken?> {
-        val e = live(path, consume = false, now = now, currentId = currentId)
+        val e = (live(path, consume = false, now = now, currentId = currentId) as? Found.Live)?.entry
         return (e != null) to e?.taken
     }
 

@@ -356,7 +356,7 @@ class AzuTakenKeepTest {
         assertTrue(query in 0 until check)
         assertTrue(check < write.indexOf("contentResolver.update("))
         val after = keep.substringAfter("fun afterScan(").substringBefore("\n    /** 晚到的掃描")
-        assertTrue(after.contains("write(context, path, action, expectId = id, expectRowId = rowId, still = entry?.still)"))
+        assertTrue(after.contains("write(context, path, action, expectId = id, expectRowId = rowId, still = wanted.still)"))
         assertTrue(keep.substringAfter("private fun scheduleRecheck(").contains("write(app, path, action, expectId = id, expectRowId = rowId, still = still)"))
     }
 
@@ -375,7 +375,7 @@ class AzuTakenKeepTest {
         assertTrue(gate.contains("return false"))
         // 掃描後也是先判斷、只記 log，不叫 write
         val after = keep.substringAfter("fun afterScan(").substringBefore("\n    /** 晚到的掃描")
-        assertTrue(after.indexOf("if (!mayWriteTaken()) {") in 0 until after.indexOf("write(context, path, action, expectId = id, expectRowId = rowId, still = entry?.still)"))
+        assertTrue(after.indexOf("if (!mayWriteTaken()) {") in 0 until after.indexOf("write(context, path, action, expectId = id, expectRowId = rowId, still = wanted.still)"))
         assertTrue(after.substringAfter("if (!mayWriteTaken()) {").substringBefore("\n                }").contains("continue"))
         // 整個檔案裡會改 DATE_TAKEN 的只有 write() 那一份 ContentValues
         assertEquals(1, Regex("""put\(MediaStore\.Images\.ImageColumns\.DATE_TAKEN""").findAll(keep).count())
@@ -484,8 +484,15 @@ class AzuTakenKeepTest {
         val keep = src("org/fossify/commons/helpers/AzuTakenKeep.kt")
         assertTrue(keep.contains("val ids = paths.associateWith { fileId(it) }"))
         val after = keep.substringAfter("fun afterScan(").substringBefore("\n    /** 晚到的掃描")
-        assertTrue(after.contains("snapshot.taken(path, id)"))
-        assertTrue(after.contains("write(context, path, action, expectId = id, expectRowId = rowId, still = entry?.still)"))
+        // azu27 第十二輪（Codex 抽查 B）：看掃描前查到的值（連檔案身分一起交給快照比）搬到 wantedAfterScan，
+        // 而且只有「沒有登記」才看——原本釘在 afterScan 裡，登記已經失效的也會走到。這個檔另外三處釘的寫入那一行，
+        // 條件跟著改從 wantedAfterScan 給的拿（still = wanted.still，原本是 entry?.still）
+        val wantedFn = keep.substringAfter("internal fun wantedAfterScan(").substringBefore("    /** 掃描完呼叫：")
+        assertTrue(wantedFn.contains("Found.None -> Wanted(snapshot.taken(path, id), null)"))
+        assertEquals(1, wantedFn.split("snapshot.taken(").size - 1)
+        assertFalse(after.contains("snapshot.taken("))
+        assertTrue(after.contains("val wanted = wantedAfterScan(path, snapshot, now, id)"))
+        assertTrue(after.contains("write(context, path, action, expectId = id, expectRowId = rowId, still = wanted.still)"))
         // 寫之前再核對一次
         val write = keep.substringAfter(WRITE_SIGNATURE).substringBefore("\n    fun ")
         assertTrue(write.indexOf("if (expectId != null && !sameFile(expectId, fileId(path))) {") in 0 until write.indexOf("contentResolver.update("))
