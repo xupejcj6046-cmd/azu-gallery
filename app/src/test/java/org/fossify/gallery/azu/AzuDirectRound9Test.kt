@@ -226,9 +226,12 @@ class AzuDirectRound9Test {
     }
 
     @Test
-    fun startupCleanup_keepsAFolderThatStillHoldsARecordedFile_andKeepsEverythingWhenTheRecordsCannotBeListed() {
-        // 資料夾裡還有紀錄要用的檔：那個檔和資料夾留著，旁邊沒人要的照清
-        val dir = File(cache(), "azu_share/一包").apply { mkdirs() }
+    fun startupCleanup_keepsAFolderThatStillHoldsARecordedFile_andKeepsWhatMayHoldWritesWhenTheRecordsCannotBeListed() {
+        // 資料夾裡還有紀錄要用的檔：那個檔和資料夾留著，旁邊沒人要的照清。
+        // azu27 第十一輪（Codex 抽查 A5）：這一項原本把紀錄指著的檔放在 azu_share 裡（實際上直接寫的內容不會放在那裡），
+        // 並要求「紀錄列不出來時連 azu_share 也什麼都不清」。現在分享、上傳那幾個資料夾不再因為紀錄的狀態暫停清理，
+        // 所以情境搬到真的會放直接寫內容的編碼暫存：原本的每一個檢查都照舊，另外多檢查不相關的資料夾這時候照常清
+        val dir = File(cache(), AzuTempFiles.ENCODE_DIR + "/一包").apply { mkdirs() }
         val used = File(dir, "要用.img").apply { writeBytes(edited) }
         val unused = File(dir, "不用.img").apply { writeBytes(other) }
         val e = AzuDirectJournal.Entry(
@@ -249,9 +252,14 @@ class AzuDirectRound9Test {
             override fun listFiles(): Array<File>? = null
         })
         assertFalse(AzuDirectJournal.listed())
+        val shared = File(cache(), "azu_share/舊的分享.jpg").apply {
+            parentFile!!.mkdirs()
+            writeBytes(other)
+        }
         AzuTempFiles.cleanupCache(cache(), later)
         assertTrue(loose.isFile)
         assertTrue(used.isFile)
+        assertFalse("不會放直接寫內容的資料夾照常清", shared.exists())
         // 讀得到了、而且沒有紀錄指著：照常清
         AzuDirectJournal.resetForTest(journalDir)
         AzuDirectJournal.remove("op-1")

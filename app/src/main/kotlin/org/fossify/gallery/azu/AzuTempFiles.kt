@@ -27,6 +27,12 @@ object AzuTempFiles {
     internal val DAY_OLD_DIRS = listOf(TEMP_FOLDER_NAME, "azu_share", "azu_motion", "azu_upload", ENCODE_DIR)
 
     /**
+     * [DAY_OLD_DIRS] 裡會放直接寫「這次要寫的內容」的（azu27 第十一輪，Codex 抽查 A5）：只有編輯器的編碼暫存。
+     * 其他幾個（編輯後分享的圖、分享去位置的複本、動態相片抽出來的影片、上傳圖床的複本）從來不會被直接寫的紀錄指到
+     */
+    internal val WRITE_DIRS = setOf(ENCODE_DIR)
+
+    /**
      * 清暫存區 [cache]（開 App 時、救回做完之後叫）。
      * azu27 第九輪（Codex 抽查第 1 項）：[DAY_OLD_DIRS] 原本放超過一天的一律整個刪，沒問直接寫的處理中紀錄還要不要用（[AzuDirectJournal.uses]）。
      * 編輯器存檔寫到一半被砍掉時，紀錄的「這次要寫的內容」就是指著 [ENCODE_DIR] 裡那個檔：那次匯不出去、隔天才再開 App，
@@ -38,21 +44,30 @@ object AzuTempFiles {
         // 只能直接寫目標檔時先寫好的暫存檔（見 AzuSafeWrite.stageDirect）：正常抄完就刪，被砍掉才會留下
         AzuSafeWrite.cleanupDirectStage(File(cache, AzuSafeWrite.DIRECT_STAGE_DIR), now)
         for (name in DAY_OLD_DIRS) {
+            // azu27 第十一輪（Codex 抽查 A5）：還有讀不懂的紀錄沒處理完、或紀錄沒讀全的期間，原本這五個資料夾全部不清。
+            // 那種狀態可能拖很久（另存一直存不出去、紀錄一直讀不出來），分享、上傳留下的複本就越積越多。
+            // 會被直接寫的紀錄指到的只有 [WRITE_DIRS]：只有它們照舊「不確定就不清」；其他幾個只避開讀得懂的紀錄點名的檔
+            val mayHoldWrites = name in WRITE_DIRS
             File(cache, name).listFiles()?.forEach { entry ->
-                if (now - entry.lastModified() > DAY_MS) removeUnlessInUse(entry)
+                if (now - entry.lastModified() > DAY_MS) removeUnlessInUse(entry, mayHoldWrites)
             }
         }
     }
 
-    /** 刪掉 [f]（資料夾連裡面一起）；直接寫的處理中紀錄還要用的檔不刪。回傳有沒有整個刪掉 */
-    private fun removeUnlessInUse(f: File): Boolean {
+    /**
+     * 刪掉 [f]（資料夾連裡面一起）；直接寫的處理中紀錄還要用的檔不刪。回傳有沒有整個刪掉。
+     * [mayHoldWrites]：這個資料夾會放直接寫的內容——問 [AzuDirectJournal.uses]（還有讀不懂的紀錄、紀錄沒讀全時一律當成還要用）；
+     * 不會放的只問 [AzuDirectJournal.named]（讀得懂的紀錄有沒有點名它）
+     */
+    private fun removeUnlessInUse(f: File, mayHoldWrites: Boolean): Boolean {
         if (f.isDirectory) {
             val children = f.listFiles() ?: return false
             var all = true
-            children.forEach { if (!removeUnlessInUse(it)) all = false }
+            children.forEach { if (!removeUnlessInUse(it, mayHoldWrites)) all = false }
             return all && f.delete()
         }
-        return !AzuDirectJournal.uses(f) && f.delete()
+        val inUse = if (mayHoldWrites) AzuDirectJournal.uses(f) else AzuDirectJournal.named(f)
+        return !inUse && f.delete()
     }
 
     /**

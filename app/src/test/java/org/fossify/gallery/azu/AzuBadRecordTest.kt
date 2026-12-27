@@ -389,6 +389,90 @@ class AzuBadRecordTest {
         assertTrue(enc.isFile)
     }
 
+    // ---------------------------------------------------------------- azu27 第十一輪（Codex 抽查 A5）：不相關的暫存照常清
+
+    /** 分享、動態相片、上傳圖床、編輯後分享這四個暫存資料夾各放一個舊檔（直接寫的紀錄從來不會指到這裡） */
+    private fun unrelatedLeftovers(): List<File> = AzuTempFiles.DAY_OLD_DIRS.filter { it !in AzuTempFiles.WRITE_DIRS }.map { name ->
+        File(cache(), "$name/舊的.jpg").apply {
+            parentFile!!.mkdirs()
+            writeBytes(other)
+        }
+    }
+
+    @Test
+    fun unrelatedTempFolders_areCleanedAsUsual_whileTheUnreadableRecordIsPending() {
+        // 原本：還有讀不懂的紀錄沒處理完（另存一直存不出去），五個暫存資料夾全部不清——分享、上傳留下的複本越積越多
+        val f = photo()
+        val enc = encoded()
+        writeAndDie(f, staged = enc)
+        goesBad()
+        val shared = unrelatedLeftovers()
+        assertEquals(4, shared.size)
+        val later = System.currentTimeMillis() + 2 * day
+        relaunch(now = later, exportWorks = { false })
+        assertTrue(AzuDirectJournal.pendingBad())
+        AzuTempFiles.cleanupCache(cache(), later)
+        assertEquals("不相關的四個照常清掉", emptyList<String>(), shared.filter { it.exists() }.map { it.parentFile!!.name })
+        assertTrue("那次編輯唯一的一份照舊不能清", enc.isFile)
+        assertArrayEquals(edited, enc.readBytes())
+        // 一直存不出去、再開幾次都一樣
+        relaunch(now = later + day, exportWorks = { false })
+        sweep(later + day, exportWorks = { false })
+        val again = unrelatedLeftovers()
+        AzuTempFiles.cleanupCache(cache(), later + 3 * day)
+        assertEquals(emptyList<String>(), again.filter { it.exists() }.map { it.parentFile!!.name })
+        assertTrue(enc.isFile)
+    }
+
+    @Test
+    fun unrelatedTempFolders_areCleanedAsUsual_whenTheRecordsCannotBeListed() {
+        val enc = encoded()
+        val shared = unrelatedLeftovers()
+        AzuDirectJournal.resetForTest(unlistable(journalDir))
+        assertFalse(AzuDirectJournal.listed())
+        val later = System.currentTimeMillis() + 2 * day
+        AzuTempFiles.cleanupCache(cache(), later)
+        assertEquals(emptyList<String>(), shared.filter { it.exists() }.map { it.parentFile!!.name })
+        assertTrue("不知道還有哪些紀錄：會放直接寫內容的那個資料夾照舊不清", enc.isFile)
+    }
+
+    @Test
+    fun unrelatedTempFolders_stillSpareAFileThatAReadableRecordNames() {
+        // 照理不會有紀錄指到這幾個資料夾；真的有讀得懂的紀錄點名，還是不刪（旁邊沒人要的照清）
+        val shared = unrelatedLeftovers()
+        val used = shared.first()
+        val e = AzuDirectJournal.Entry(
+            "op-1", File(tmp.root, "IMG.jpg").path, false, "IMG.jpg", "", 0L, "", 0L,
+            used.path, false, other.size.toLong(), "aa", t0, "別的行程", 5L,
+        )
+        assertTrue(AzuDirectJournal.put(e))
+        AzuTempFiles.cleanupCache(cache(), System.currentTimeMillis() + 2 * day)
+        assertTrue(used.isFile)
+        assertEquals(emptyList<String>(), shared.drop(1).filter { it.exists() }.map { it.parentFile!!.name })
+    }
+
+    @Test
+    fun unrelatedTempFolders_youngFilesAreLeftAlone() {
+        // 對照組：照舊只清放超過一天的（收檔案的那個 App 可能還沒讀完）
+        badLeftEarlier()
+        AzuDirectJournal.resetForTest(journalDir)
+        val shared = unrelatedLeftovers()
+        AzuTempFiles.cleanupCache(cache(), System.currentTimeMillis() + day / 2)
+        assertEquals(4, shared.count { it.isFile })
+    }
+
+    @Test
+    fun onlyTheFoldersThatHoldDirectWrites_arePaused() {
+        assertEquals(setOf(AzuTempFiles.ENCODE_DIR), AzuTempFiles.WRITE_DIRS)
+        assertTrue(AzuTempFiles.DAY_OLD_DIRS.containsAll(AzuTempFiles.WRITE_DIRS))
+        // 跟收拾讀不懂的紀錄時翻的資料夾對得上：它翻的（直接寫的暫存、編碼暫存）就是清理要暫停的
+        val startup = code("azu/AzuTempFiles.kt")
+        assertTrue(startup.contains("listOf(File(cache, AzuSafeWrite.DIRECT_STAGE_DIR), File(cache, ENCODE_DIR)),"))
+        // 編輯器要寫的內容放在編碼暫存，沒有放到別的暫存資料夾
+        val edit = code("activities/EditActivity.kt")
+        assertTrue(edit.contains("val dir = File(cacheDir, org.fossify.gallery.azu.AzuTempFiles.ENCODE_DIR).apply { mkdirs() }"))
+    }
+
     @Test
     fun withoutAnUnreadableRecord_theCleanupWorksAsBefore() {
         // 對照組：沒有讀不懂的紀錄時，沒有紀錄指著的照常清（上面那幾項不是靠「什麼都不清」過的）
@@ -855,7 +939,19 @@ class AzuBadRecordTest {
         val temp = code("azu/AzuTempFiles.kt")
         val wrong = ArrayList<String>()
         if (!safe.contains("stageDir.listFiles()?.forEach { if (now - it.lastModified() > 60 * 60 * 1000L && !AzuDirectJournal.uses(it)) it.delete() }")) wrong.add("暫存區")
-        if (!temp.contains("        return !AzuDirectJournal.uses(f) && f.delete()\n")) wrong.add("放超過一天的暫存資料夾")
+        // azu27 第十一輪（Codex 抽查 A5）：原本釘的是「這五個資料夾一律問 uses()」。換成更嚴的：會放直接寫內容的照舊問 uses()，
+        // 而且哪幾個算、怎麼傳下去（連資料夾裡面那一層）都釘住；其他的改問 named()（行為在上面 unrelatedTempFolders_… 那幾項）
+        if (!temp.contains(
+                "        val inUse = if (mayHoldWrites) AzuDirectJournal.uses(f) else AzuDirectJournal.named(f)\n" +
+                    "        return !inUse && f.delete()\n",
+            )
+        ) {
+            wrong.add("放超過一天的暫存資料夾")
+        }
+        if (!temp.contains("    internal val WRITE_DIRS = setOf(ENCODE_DIR)\n")) wrong.add("哪些資料夾會放直接寫的內容")
+        if (!temp.contains("            val mayHoldWrites = name in WRITE_DIRS\n")) wrong.add("照資料夾分")
+        if (!temp.contains("                if (now - entry.lastModified() > DAY_MS) removeUnlessInUse(entry, mayHoldWrites)\n")) wrong.add("傳給清理")
+        if (!temp.contains("            children.forEach { if (!removeUnlessInUse(it, mayHoldWrites)) all = false }\n")) wrong.add("資料夾裡面那一層")
         val leftovers = safe.substringAfter("    fun cleanupLeftovers(").substringBefore("    private fun keepsTmpEntry(")
         if (!leftovers.contains(
                 "                val copying = copyJournalFor(tmp)?.exists() == true\n" +
