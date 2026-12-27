@@ -6,6 +6,7 @@ import android.os.Environment
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import androidx.documentfile.provider.DocumentFile
+import org.fossify.commons.helpers.AzuFolderGrant
 import org.fossify.commons.helpers.EXTERNAL_STORAGE_PROVIDER_AUTHORITY
 import org.fossify.commons.helpers.isRPlus
 import org.fossify.commons.helpers.isSPlus
@@ -18,7 +19,12 @@ private val DIRS_INACCESSIBLE_WITH_SAF_SDK_30 = listOf(DOWNLOAD_DIR, ANDROID_DIR
 
 fun Context.hasProperStoredFirstParentUri(path: String): Boolean {
     val firstParentUri = createFirstParentTreeUri(path)
-    return contentResolver.persistedUriPermissions.any { it.uri.toString() == firstParentUri.toString() }
+    // Azu 相簿（azu27 第十一輪，Codex 抽查 B A3）：保留著的授權要有「寫入」權限才算。原本只比網址：系統保留的是只能讀的授權時
+    // 也當成可以寫，呼叫的人就跳過要授權的那一步直接動手（留原圖備份、旋轉），到真的寫的時候才失敗
+    return AzuFolderGrant.writable(
+        firstParentUri.toString(),
+        contentResolver.persistedUriPermissions.map { AzuFolderGrant.Kept(it.uri.toString(), it.isWritePermission) },
+    )
 }
 
 fun Context.isAccessibleWithSAFSdk30(path: String): Boolean {
