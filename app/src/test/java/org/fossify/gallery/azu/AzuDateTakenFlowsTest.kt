@@ -187,7 +187,8 @@ class AzuDateTakenFlowsTest {
         assertNull(AzuTrashTaken.encode(AzuTrashTaken.Saved(null, null)))
         assertNull(AzuTrashTaken.encode(AzuTrashTaken.Saved(null, 0L)))
         // 舊版存的 Long 照樣讀
-        assertEquals(AzuTrashTaken.Saved(Taken.Value(utc), null), AzuTrashTaken.decode(utc))
+        // azu27 第十輪（Codex 抽查 (c)）：讀進來的舊紀錄標成「不是第十輪起記的」（有值的照樣放回，見 AzuTrashRound10Test）
+        assertEquals(AzuTrashTaken.Saved(Taken.Value(utc), null, trusted = false), AzuTrashTaken.decode(utc))
         assertNull(AzuTrashTaken.decode(0L))
         assertNull(AzuTrashTaken.decode("壞資料"))
         // 原本 NULL：還原掃描後系統補了值，寫回 NULL
@@ -224,7 +225,11 @@ class AzuDateTakenFlowsTest {
             .substringAfter("fun revert(path: String, backup: File, confirmed: Revert, io: RevertIo): Reverted = AzuPhotoOp.run(path) {")
             .substringBefore("\n    /** 復原完成後呼叫")
         assertTrue(revert.length > 200)
-        assertTrue(revert.indexOf("keepForRevert(path, dates, io.sdk, identity = { true }, current = io.takenNow)") in 0 until revert.indexOf("io.write(backup, File(path), stamp, expect)"))
+        // azu27 第十輪（Codex 抽查 (a)）：這裡原本釘的是 identity = { true }（現在的值一律當成這張自己的）。換成更嚴的：
+        // 要身分紀錄說「App 沒把別張的內容寫進過這個路徑」才算，而且整個檔不能再有「一律成立」的寫法
+        assertTrue(revert.indexOf("keepForRevert(path, dates, io.sdk, identity = { ownDate }, current = io.takenNow)") in 0 until revert.indexOf("io.write(backup, File(path), stamp, expect)"))
+        assertTrue(revert.indexOf("val ownDate = marks?.own == true") in 0 until revert.indexOf("keepForRevert(path, dates, io.sdk,"))
+        assertFalse(code("azu/AzuOriginals.kt").contains("identity = { true }"))
         assertEquals(1, Regex("""AzuTakenKeep\.commit\(""").findAll(revert).count())
         val afterWrite = revert.substringAfter("when (safe) {")
         assertTrue(afterWrite.indexOf("AzuTakenKeep.commit(path, takenOp)") in afterWrite.indexOf("AzuSafeWrite.Result.OK -> {") until afterWrite.indexOf("AzuSafeWrite.Result.FAILED -> {"))

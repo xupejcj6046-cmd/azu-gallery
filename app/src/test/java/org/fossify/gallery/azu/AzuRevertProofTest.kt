@@ -74,7 +74,9 @@ class AzuRevertProofTest {
         AzuSafeWrite.tracked = { path -> backupOf.containsKey(path) }
         AzuSafeWrite.onWritten = { path, before, wrote ->
             backupOf[path]?.let { b ->
-                AzuOriginals.notedMarks(marksOf[b.name], before, wrote) { AzuOriginals.hashOf(File(path)) }?.let { marksOf[b.name] = it }
+                // azu27 第十輪（Codex 抽查 (a)）：身分紀錄多記「寫進來的是不是照這張自己編輯的」。這個檔的 appSaves 都是覆蓋原檔的編輯、
+                // 復原寫回去的也是這個路徑自己的原圖，所以一律是；另存蓋到別張上、照登記分辨的情境在 AzuRevertRound10Test
+                AzuOriginals.notedMarks(marksOf[b.name], before, wrote, own = true) { AzuOriginals.hashOf(File(path)) }?.let { marksOf[b.name] = it }
             }
         }
     }
@@ -577,6 +579,13 @@ class AzuRevertProofTest {
             good.replace(h1.sha, h1.sha.uppercase()), good.replace(h1.sha, h1.sha.dropLast(1)), good.replace("o:6000", "o:-1"),
             good.replace("l:7000", "l:seven"),
         ).forEach { assertNull("$it", AzuOriginals.decodeMarks(it)) }
+        // azu27 第十輪（Codex 抽查 (a)）：多一段「App 寫進來的每一份是不是都是照這張自己編輯的」。是、不是都存得回來；
+        // 第七～九輪記的（只有前兩段）照樣讀得進來，但那一項當成「不是」（證明不了）；上面的 "$good|extra" 現在是四段，一樣不認
+        for (m in listOf(AzuOriginals.Marks(h1, h2, own = false), AzuOriginals.Marks(h1, null, own = false), AzuOriginals.Marks(h1, h2, own = true))) {
+            assertEquals(m, AzuOriginals.decodeMarks(AzuOriginals.encodeMarks(m)))
+        }
+        assertTrue(good.endsWith("|self:1"))
+        assertEquals(AzuOriginals.Marks(h1, h2, own = false), AzuOriginals.decodeMarks(good.removeSuffix("|self:1")))
     }
 
     @Test
@@ -585,14 +594,16 @@ class AzuRevertProofTest {
         val x = AzuHash.Copied(7000L, AzuHash.sha256(e1))
         val y = AzuHash.Copied(6500L, AzuHash.sha256(e2))
         val fresh = AzuOriginals.Marks(o, o)
-        assertEquals(AzuOriginals.Marks(o, x), AzuOriginals.nextMarks(fresh, before = o, wrote = x))
-        assertEquals(AzuOriginals.Marks(o, y), AzuOriginals.nextMarks(AzuOriginals.Marks(o, x), before = x, wrote = y))
+        // azu27 第十輪：nextMarks 多一個必填的 own（這次寫的是不是照這張自己編輯的）。這裡都是覆蓋原檔的編輯（own = true），
+        // 斷言沒有變；own 那一項自己的規則在 AzuRevertRound10Test
+        assertEquals(AzuOriginals.Marks(o, x), AzuOriginals.nextMarks(fresh, before = o, wrote = x, own = true))
+        assertEquals(AzuOriginals.Marks(o, y), AzuOriginals.nextMarks(AzuOriginals.Marks(o, x), before = x, wrote = y, own = true))
         // 寫入前不是上次記的那一份、沒看到寫入前的內容、不知道寫了什麼：接不上
-        assertEquals(AzuOriginals.Marks(o, null), AzuOriginals.nextMarks(AzuOriginals.Marks(o, x), before = o, wrote = y))
-        assertEquals(AzuOriginals.Marks(o, null), AzuOriginals.nextMarks(AzuOriginals.Marks(o, x), before = null, wrote = y))
-        assertEquals(AzuOriginals.Marks(o, null), AzuOriginals.nextMarks(AzuOriginals.Marks(o, x), before = x, wrote = null))
+        assertEquals(AzuOriginals.Marks(o, null), AzuOriginals.nextMarks(AzuOriginals.Marks(o, x), before = o, wrote = y, own = true))
+        assertEquals(AzuOriginals.Marks(o, null), AzuOriginals.nextMarks(AzuOriginals.Marks(o, x), before = null, wrote = y, own = true))
+        assertEquals(AzuOriginals.Marks(o, null), AzuOriginals.nextMarks(AzuOriginals.Marks(o, x), before = x, wrote = null, own = true))
         // 已經接不上的不會自己接回去
-        assertEquals(AzuOriginals.Marks(o, null), AzuOriginals.nextMarks(AzuOriginals.Marks(o, null), before = x, wrote = y))
+        assertEquals(AzuOriginals.Marks(o, null), AzuOriginals.nextMarks(AzuOriginals.Marks(o, null), before = x, wrote = y, own = true))
     }
 
     @Test
@@ -601,13 +612,14 @@ class AzuRevertProofTest {
         val x = AzuHash.Copied(7000L, AzuHash.sha256(e1))
         val raw = AzuOriginals.encodeMarks(AzuOriginals.Marks(o, o))
         // 改名換上的那條不另外算寫了什麼（wrote = null）：讀照片現在的內容
-        assertEquals(AzuOriginals.encodeMarks(AzuOriginals.Marks(o, x)), AzuOriginals.notedMarks(raw, before = o, wrote = null) { x })
-        assertEquals("讀不到就記成接不上", AzuOriginals.encodeMarks(AzuOriginals.Marks(o, null)), AzuOriginals.notedMarks(raw, before = o, wrote = null) { null })
+        // azu27 第十輪：notedMarks 多一個必填的 own（同上，這裡都是 own = true，斷言沒有變）
+        assertEquals(AzuOriginals.encodeMarks(AzuOriginals.Marks(o, x)), AzuOriginals.notedMarks(raw, before = o, wrote = null, own = true) { x })
+        assertEquals("讀不到就記成接不上", AzuOriginals.encodeMarks(AzuOriginals.Marks(o, null)), AzuOriginals.notedMarks(raw, before = o, wrote = null, own = true) { null })
         var read = 0
-        assertEquals(AzuOriginals.encodeMarks(AzuOriginals.Marks(o, x)), AzuOriginals.notedMarks(raw, before = o, wrote = x) { read++; null })
+        assertEquals(AzuOriginals.encodeMarks(AzuOriginals.Marks(o, x)), AzuOriginals.notedMarks(raw, before = o, wrote = x, own = true) { read++; null })
         assertEquals("知道寫了什麼就不用再讀一次檔", 0, read)
-        assertNull("舊版備份沒有紀錄：不會憑空生出一筆", AzuOriginals.notedMarks(null, before = o, wrote = x) { x })
-        assertNull("沒有變就不用重寫", AzuOriginals.notedMarks(AzuOriginals.encodeMarks(AzuOriginals.Marks(o, null)), before = o, wrote = x) { x })
+        assertNull("舊版備份沒有紀錄：不會憑空生出一筆", AzuOriginals.notedMarks(null, before = o, wrote = x, own = true) { x })
+        assertNull("沒有變就不用重寫", AzuOriginals.notedMarks(AzuOriginals.encodeMarks(AzuOriginals.Marks(o, null)), before = o, wrote = x, own = true) { x })
     }
 
     @Test

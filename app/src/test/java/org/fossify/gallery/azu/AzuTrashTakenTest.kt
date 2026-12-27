@@ -22,9 +22,12 @@ class AzuTrashTakenTest {
     @Test
     fun movedValue_keepsTheRecordOrClearsTheNewName() {
         val raw = AzuTrashTaken.encode(AzuTrashTaken.Saved(Taken.Value(1684059630000L), null))
-        assertEquals("v:1684059630000", raw)
+        // azu27 第十輪（Codex 抽查 (c)）：現在記的紀錄多一段版本記號（這裡原本釘的是沒有記號的 "v:1684059630000"）
+        assertEquals("v:1684059630000|r:2", raw)
         assertEquals(raw, AzuTrashTaken.movedValue(raw))
         assertEquals("null|a:1700000000000", AzuTrashTaken.movedValue("null|a:1700000000000"))
+        // 舊紀錄改名搬家還是舊紀錄：不會因此多出版本記號（見 AzuTrashRound10Test）
+        assertEquals("v:1684059630000", AzuTrashTaken.movedValue("v:1684059630000"))
         assertNull(AzuTrashTaken.movedValue(null))
         assertNull(AzuTrashTaken.movedValue("壞掉的記錄"))
     }
@@ -41,8 +44,9 @@ class AzuTrashTakenTest {
         assertNull(AzuTrashTaken.storeToSave(Taken.Failed))
         assertNull(AzuTrashTaken.storeToSave(null))
         // 四種都存得回來，而且彼此分得開
-        assertEquals("zero|o:op-1", AzuTrashTaken.encode(AzuTrashTaken.Saved(Taken.Zero, null, "op-1")))
-        assertEquals("absent|a:1684030830000|o:op-9", AzuTrashTaken.encode(AzuTrashTaken.Saved(Taken.Absent, 1684030830000L, "op-9")))
+        // azu27 第十輪（Codex 抽查 (c)）：現在記的多一段版本記號 |r:2（原本釘的是沒有記號的字串）
+        assertEquals("zero|o:op-1|r:2", AzuTrashTaken.encode(AzuTrashTaken.Saved(Taken.Zero, null, "op-1")))
+        assertEquals("absent|a:1684030830000|o:op-9|r:2", AzuTrashTaken.encode(AzuTrashTaken.Saved(Taken.Absent, 1684030830000L, "op-9")))
         for (store in listOf(Taken.Value(utc), Taken.Null, Taken.Zero, Taken.Absent)) {
             val saved = AzuTrashTaken.Saved(store, 1684030830000L, "op-9")
             assertEquals("$store", saved, AzuTrashTaken.decode(AzuTrashTaken.encode(saved)))
@@ -53,18 +57,27 @@ class AzuTrashTakenTest {
         assertNull(AzuTrashTaken.encode(AzuTrashTaken.Saved(AzuTrashTaken.storeToSave(Taken.Failed), null, "op-1")))
         // 還原時放回什麼：有值、NULL 放回同一個；0 放回 NULL（一樣是「沒有日期」，不寫成 1970）；
         // 沒有這一筆、沒記到：不放回任何值（照系統掃描）
-        assertEquals(Taken.Value(utc), AzuTrashTaken.toPutBack(Taken.Value(utc)))
-        assertEquals(Taken.Null, AzuTrashTaken.toPutBack(Taken.Null))
-        assertEquals(Taken.Null, AzuTrashTaken.toPutBack(Taken.Zero))
-        assertNull(AzuTrashTaken.toPutBack(Taken.Absent))
-        assertNull(AzuTrashTaken.toPutBack(Taken.Failed))
-        assertNull(AzuTrashTaken.toPutBack(null))
-        // 還原的兩個地方（登記要放回的值、掃描完讀回確認）都走 toPutBack，不能直接拿記的值去寫
+        // azu27 第十輪（Codex 抽查 (c)）：toPutBack 改收整筆紀錄（原本只收記的值，新舊紀錄分不出來）。原本這六條照樣成立
+        // （這裡的紀錄都是現在記的）；多出來的「舊紀錄的 NULL 不放回」在 AzuTrashRound10Test
+        fun put(store: Taken?) = AzuTrashTaken.toPutBack(AzuTrashTaken.Saved(store, null))
+        assertEquals(Taken.Value(utc), put(Taken.Value(utc)))
+        assertEquals(Taken.Null, put(Taken.Null))
+        assertEquals(Taken.Null, put(Taken.Zero))
+        assertNull(put(Taken.Absent))
+        assertNull(put(Taken.Failed))
+        assertNull(put(null))
+        // 存起來再讀回來也一樣（還原時拿到的是讀回來的那一筆）
+        for (store in listOf(Taken.Value(utc), Taken.Null, Taken.Zero, Taken.Absent)) {
+            assertEquals("$store", put(store), AzuTrashTaken.toPutBack(AzuTrashTaken.decode(AzuTrashTaken.encode(AzuTrashTaken.Saved(store, null, "op-1")))!!))
+        }
+        // 還原的兩個地方（登記要放回的值、掃描完讀回確認）都走 toPutBack，不能直接拿記的值去寫。
+        // 第十輪起給的是整筆紀錄（原本釘的是 toPutBack(azuSaved.store)、toPutBack(saved.store)，那兩種寫法不能再有）
         val restore = source("extensions/Activity.kt").substringAfter("fun BaseSimpleActivity.azuRestoreRecycleBinPaths(").substringBefore("\n}\n")
-        assertTrue(restore.contains("org.fossify.gallery.azu.AzuTrashTaken.toPutBack(azuSaved.store)?.let { org.fossify.commons.helpers.AzuTakenKeep.keepCommitted(destination, it) }"))
-        assertTrue(restore.contains("val store = org.fossify.gallery.azu.AzuTrashTaken.toPutBack(saved.store)"))
+        assertTrue(restore.contains("org.fossify.gallery.azu.AzuTrashTaken.toPutBack(azuSaved)?.let { org.fossify.commons.helpers.AzuTakenKeep.keepCommitted(destination, it) }"))
+        assertTrue(restore.contains("val store = org.fossify.gallery.azu.AzuTrashTaken.toPutBack(saved)"))
         assertTrue(restore.contains("if (store == null || org.fossify.commons.helpers.AzuTakenKeep.settled(this, destination, store)) {"))
         assertEquals(1, Regex("""keepCommitted\(""").findAll(restore).count())
+        assertFalse(restore.contains(".toPutBack(azuSaved.store)") || restore.contains(".toPutBack(saved.store)"))
     }
 
     /** 記的紀錄要等真的寫到儲存裝置上才算數（commit，不是排到背景的 apply）；寫不進去回傳 false */

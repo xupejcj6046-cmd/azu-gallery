@@ -308,7 +308,8 @@ class AzuTrashBatchTest {
         // 改名搬家時編號跟著走
         assertEquals(first, AzuTrashTaken.movedValue(first))
         // 編號裡有分隔符號就不記編號（不能弄壞整筆）
-        assertEquals("v:5", AzuTrashTaken.encode(AzuTrashTaken.Saved(Taken.Value(5L), null, "a|b")))
+        // azu27 第十輪（Codex 抽查 (c)）：現在記的紀錄多一段版本記號（原本是 "v:5"）；編號照舊不記
+        assertEquals("v:5|r:2", AzuTrashTaken.encode(AzuTrashTaken.Saved(Taken.Value(5L), null, "a|b")))
     }
 
     // ---------------- Codex 第 3 項：處理中的那幾份（azu27 第六輪：記在檔案裡、不會逾時） ----------------

@@ -67,18 +67,29 @@ object AzuOriginals {
      * [original]：備份檔本身的大小和雜湊（備份時邊抄邊算、讀回確認過）。
      * [last]：App 最後寫進那張照片的內容；剛備份、還沒寫的時候就是原圖。null = 接不上了——那張照片在 App 兩次寫入之間
      * 被別的程式改過（或 App 寫的時候沒看到寫入前的內容），現在那個位置的內容不保證是照這份原圖編輯出來的。
+     * [own]（azu27 第十輪，Codex 抽查 (a)）：App 寫進那張照片的每一份，都是照那張自己編輯出來的（原地旋轉、縮小、編輯器覆蓋原檔）。
+     * false = App 把別張的內容寫進過這個路徑（另存時蓋到它上面、來源不明），或是第七～九輪記的紀錄（那時沒記，不知道）：
+     * 這個路徑現在在媒體庫裡的拍攝時間不保證是這份原圖的。只用在「備份時沒記到拍攝時間」的復原能不能沿用現在的值（[keepForRevert]），
+     * 能不能把原圖寫回原位照舊只看 [last]（[planRevert]）。
      */
-    data class Marks(val original: AzuHash.Copied, val last: AzuHash.Copied?)
+    data class Marks(val original: AzuHash.Copied, val last: AzuHash.Copied?, val own: Boolean = true)
 
-    /** 存成字串：`o:<大小>:<雜湊>|l:<大小>:<雜湊>`，接不上了是 `l:-` */
+    /** 存成字串：`o:<大小>:<雜湊>|l:<大小>:<雜湊>|self:<1 或 0>`，接不上了是 `l:-`；第七～九輪記的沒有第三段 */
     internal fun encodeMarks(m: Marks): String =
-        "o:${m.original.size}:${m.original.sha}|l:" + (m.last?.let { "${it.size}:${it.sha}" } ?: "-")
+        "o:${m.original.size}:${m.original.sha}|l:" + (m.last?.let { "${it.size}:${it.sha}" } ?: "-") + "|self:" + (if (m.own) "1" else "0")
 
     /** 沒有記（舊版留下的備份）、讀不懂回傳 null */
     internal fun decodeMarks(raw: Any?): Marks? {
         if (raw !is String) return null
         val parts = raw.split('|')
-        if (parts.size != 2 || !parts[0].startsWith("o:") || !parts[1].startsWith("l:")) return null
+        if (parts.size !in 2..3 || !parts[0].startsWith("o:") || !parts[1].startsWith("l:")) return null
+        // 第三段（azu27 第十輪）：沒有＝第七～九輪記的，不知道有沒有被別張蓋過，不算；有但讀不懂＝整筆不認
+        val own = when (parts.getOrNull(2)) {
+            null -> false
+            "self:1" -> true
+            "self:0" -> false
+            else -> return null
+        }
         fun hash(s: String): AzuHash.Copied? {
             val size = s.substringBefore(':', "").toLongOrNull() ?: return null
             val sha = s.substringAfter(':', "")
@@ -86,7 +97,7 @@ object AzuOriginals {
         }
         val original = hash(parts[0].removePrefix("o:")) ?: return null
         val last = parts[1].removePrefix("l:")
-        return if (last == "-") Marks(original, null) else Marks(original, hash(last) ?: return null)
+        return if (last == "-") Marks(original, null, own) else Marks(original, hash(last) ?: return null, own)
     }
 
     /** 這份備份的身分紀錄；舊版留下的備份沒有記回傳 null */
@@ -109,9 +120,13 @@ object AzuOriginals {
     /**
      * App 又寫了這張照片一次：寫入前是 [before]、寫進去的是 [wrote]（不知道是 null）。
      * 寫入前就是上次記的那一份（[Marks.last]）才接得下去，改記成這次寫的；對不上、不知道就記成接不上了。
+     * [own]（azu27 第十輪）：這次寫進去的內容是不是照這張自己編輯出來的。只要有一次不是（或不知道），[Marks.own] 就一直是 false：
+     * 之後就算又照它自己編輯，這個路徑在媒體庫裡的拍攝時間也已經是別張的了。
      */
-    internal fun nextMarks(marks: Marks, before: AzuHash.Copied?, wrote: AzuHash.Copied?): Marks =
-        if (marks.last != null && before != null && before == marks.last && wrote != null) marks.copy(last = wrote) else marks.copy(last = null)
+    internal fun nextMarks(marks: Marks, before: AzuHash.Copied?, wrote: AzuHash.Copied?, own: Boolean): Marks = marks.copy(
+        last = if (marks.last != null && before != null && before == marks.last && wrote != null) wrote else null,
+        own = marks.own && own,
+    )
 
     /**
      * AzuSafeWrite 把 [path] 的內容換好之後叫（還在那張的寫入鎖裡，見 AzuSafeWrite.onWritten）：
@@ -124,7 +139,10 @@ object AzuOriginals {
             noLongerFresh(key(path))
             val name = prefs(context).getString(key(path), null) ?: return
             val store = marksPrefs(context)
-            val next = notedMarks(store.getString(name, null), before, wrote) { hashOf(File(path)) } ?: return
+            // azu27 第十輪（Codex 抽查 (a)）：這次寫進來的內容是不是照這張自己編輯的——看寫之前登記在 AzuTakenKeep、還沒提交的那一筆
+            // （旋轉、縮小、編輯器存檔、復原都會先登記）。另存蓋過來的、來源不明、查不到登記的都不算
+            val own = AzuTakenKeep.plannedOwn(path) == true
+            val next = notedMarks(store.getString(name, null), before, wrote, own) { hashOf(File(path)) } ?: return
             store.edit().putString(name, next).commit()
         } catch (e: Exception) {
         }
@@ -132,11 +150,11 @@ object AzuOriginals {
 
     /**
      * [noteWritten] 的判斷（不碰偏好設定）：[raw] 現在存的身分紀錄 → 要改存成什麼；沒有紀錄（舊版備份）、不用改回傳 null。
-     * [wrote] 不知道（改名換上的那條不另外算）就用 [current] 讀照片現在的內容
+     * [wrote] 不知道（改名換上的那條不另外算）就用 [current] 讀照片現在的內容；[own] 見 [nextMarks]
      */
-    internal fun notedMarks(raw: String?, before: AzuHash.Copied?, wrote: AzuHash.Copied?, current: () -> AzuHash.Copied?): String? {
+    internal fun notedMarks(raw: String?, before: AzuHash.Copied?, wrote: AzuHash.Copied?, own: Boolean, current: () -> AzuHash.Copied?): String? {
         val marks = decodeMarks(raw) ?: return null
-        val next = nextMarks(marks, before, wrote ?: current())
+        val next = nextMarks(marks, before, wrote ?: current(), own)
         return if (next != marks) encodeMarks(next) else null
     }
 
@@ -178,12 +196,15 @@ object AzuOriginals {
 
     /**
      * 備份當下原圖的拍攝日期：[store] 媒體庫的（azu27 第五輪 Codex 第 7 項：查詢失敗、沒有這一筆、NULL、0、有值五種分開記；
-     * null = 舊版記的「-」，不知道是哪一種），[app] App 日期表的值（null = 沒有紀錄），[appKnown] App 日期表有沒有查成功（查失敗就不動它）
+     * null = 舊版記的「-」，不知道是哪一種），[app] App 日期表的值（null = 沒有紀錄），[appKnown] App 日期表有沒有查成功（查失敗就不動它）。
+     * [trusted]（azu27 第十輪，Codex 抽查 (a)）：這一筆是第十輪起記的。更早的版本把「放在隱藏資料夾、系統還沒替它算過拍攝時間」的
+     * 那一筆也記成 NULL，所以舊紀錄的 NULL 來源不明，不能當成「原圖本來就沒有拍攝時間」（[recordedForRevert]、[copyTakenCode]）
      */
-    data class Dates(val store: Taken?, val app: Long?, val appKnown: Boolean)
+    data class Dates(val store: Taken?, val app: Long?, val appKnown: Boolean, val trusted: Boolean = true)
 
     /**
-     * 存成字串：`s:<媒體庫>|<App 表>`，媒體庫是 `v:<毫秒>`、`null`、`zero`、`absent`（沒有這一筆）、`failed`（查詢失敗）、
+     * 存成字串：`s2:<媒體庫>|<App 表>`（第十輪起；更早記的開頭是 `s:`，讀進來 [Dates.trusted] 是 false），
+     * 媒體庫是 `v:<毫秒>`、`null`、`zero`、`absent`（沒有這一筆）、`failed`（查詢失敗）、
      * `-`（舊版的「不知道」），App 表是 `a:<毫秒>`、`none`、`-`（不知道）
      */
     internal fun encodeDates(d: Dates): String {
@@ -200,13 +221,15 @@ object AzuOriginals {
             d.app != null && d.app > 0L -> "a:${d.app}"
             else -> "none"
         }
-        return "s:$store|$app"
+        return (if (d.trusted) "s2:" else "s:") + "$store|$app"
     }
 
     /** 讀不懂（舊版備份沒有記）回傳 null */
     internal fun decodeDates(raw: Any?): Dates? {
-        if (raw !is String || !raw.startsWith("s:")) return null
-        val parts = raw.removePrefix("s:").split('|')
+        if (raw !is String) return null
+        val trusted = raw.startsWith("s2:")
+        if (!trusted && !raw.startsWith("s:")) return null
+        val parts = raw.removePrefix(if (trusted) "s2:" else "s:").split('|')
         if (parts.size != 2) return null
         val store: Taken? = when {
             parts[0] == "null" -> Taken.Null
@@ -222,7 +245,7 @@ object AzuOriginals {
             parts[1].startsWith("a:") -> parts[1].removePrefix("a:").toLongOrNull()?.takeIf { it > 0L }
                 ?.let { Dates(store, it, appKnown = true) } ?: Dates(store, null, appKnown = false)
             else -> Dates(store, null, appKnown = false)
-        }
+        }.copy(trusted = trusted)
     }
 
     /** 現在（還沒覆蓋）這張照片的拍攝日期（背景執行緒）；媒體庫的照查到的樣子記（Codex 第 7 項：原本查詢失敗、沒有這一筆、0 都併成「不知道」） */
@@ -243,31 +266,60 @@ object AzuOriginals {
     }
 
     /**
+     * 備份時記的媒體庫拍攝時間裡，復原時「確定要放回去」的值；null = 不知道原圖當初是什麼（[keepForRevert] 會改看現在的值）。
+     * - 有值：放回同一個。
+     * - NULL：第十輪起記的（[Dates.trusted]）才放回 NULL；更早記的來源不明（可能只是那時系統還沒替它算），當成不知道。
+     * - 0（1970 年的壞資料）：放回 NULL（azu27 第六輪的規則，照舊：一樣是「沒有日期」，不寫成 1970）。
+     * - 媒體庫沒有這一筆、查詢失敗、舊版的「-」：不知道。
+     *   azu27 第十輪（Codex 抽查 (a)）：「沒有這一筆」原本跟 0 一樣放回 NULL——照片放在隱藏資料夾時建的備份記到的就是它
+     *   （系統沒替隱藏的檔算拍攝時間），取消隱藏、系統掃出日期之後復原，日期就被寫成空的。沒有這一筆不代表原圖沒有拍攝日期。
+     */
+    internal fun recordedForRevert(dates: Dates?): Taken? = when (val store = dates?.store) {
+        is Taken.Value -> store
+        Taken.Null -> if (dates?.trusted == true) store else null
+        Taken.Zero -> Taken.Null
+        else -> null
+    }
+
+    /**
+     * 原圖另存出去時要帶的拍攝時間（AzuDirectJournal.takenCode；[AzuDirectJournal.NO_TAKEN] = 不帶，另存的那一份照系統掃描）：
+     * 備份時記到什麼就帶什麼，只有舊版記的 NULL 不帶（來源不明，見 [Dates.trusted]）——帶了，Android 8～10 會把另存那一份
+     * 掃出來的日期寫成空的，Android 11 以上會回報成「拍攝時間跟原本的不一樣」。
+     */
+    internal fun copyTakenCode(dates: Dates?): String {
+        val store = dates?.store ?: return AzuDirectJournal.NO_TAKEN
+        if (store is Taken.Null && dates?.trusted != true) return AzuDirectJournal.NO_TAKEN
+        return AzuDirectJournal.takenCode(store)
+    }
+
+    /**
      * 復原前呼叫（背景執行緒，寫回之前）：媒體庫的拍攝時間要放回哪個值，登記成這次操作（寫完要 commit），回傳操作編號。
-     * - 備份時記到有值或 NULL：放回記的值。
-     * - azu27 第六輪（原則 6；Codex 第 11 項）：備份時記到 0（1970 年的壞資料）或媒體庫沒有這一筆：原圖本來就沒有能用的
-     *   拍攝日期。0 不寫成 1970（第五輪的規則），改放回 NULL（一樣是「沒有日期」）；不再借用現在這張的值
-     *   （原本照舊保留現在的值：被別張蓋過的話，復原後的原圖會拿到別張的日期）。
-     * - 不知道原本是什麼（舊版的「-」、查詢失敗）：Android 8～10 先查現在的值（[current]，查不到停手），
-     *   而且要已經證明現在這張就是這份原圖編輯出來的（[identity]；azu27 第七輪起由內容雜湊證明，見 [planRevert]，
-     *   呼叫的地方證明過才進得來）才保留，不然回傳 null（呼叫的地方停手、原圖留著）。
-     *   Android 11 以上本來就不寫，照做。
+     * - 備份時確定記到的（[recordedForRevert]：有值、第十輪起記的 NULL、0 改放 NULL）：放回，不查現在的值。
+     * - 不知道原圖當初是什麼（備份時媒體庫沒有這一筆、查詢失敗、舊版的「-」、舊版記的 NULL）：沿用現在的值——
+     *   Android 8～10 先查現在的值（[current]，查不到停手），而且要確認現在的值是這張自己的（[identity]）才沿用；
+     *   確認不了回傳 null（呼叫的地方停手、原圖留著，什麼都沒寫）。現在的值本身是「沒有這一筆」或 0 的（[wouldWrite]），
+     *   登記了也不會寫，沒有借到別張日期的問題，不用確認、照做——等於保留系統掃描的值。Android 11 以上本來就不寫，照做。
+     *   [identity] 由呼叫的地方給：內容已經用雜湊證明是 App 最後寫進去的那一份（[planRevert]），而且 App 沒把別張的內容
+     *   寫進過這個路徑（[Marks.own]）——被別張蓋過的話，現在的值是別張的，不能借來用（azu27 第六輪，Codex 第 11 項）。
+     * 登記時標成「照這張自己的」（AzuTakenKeep.keep 的 own）：寫回去的是這個路徑自己的原圖。
      */
     fun keepForRevert(
         path: String, dates: Dates?, sdk: Int = android.os.Build.VERSION.SDK_INT,
         identity: (Taken) -> Boolean = { false }, current: () -> Taken,
     ): Long? {
-        val recorded: Taken? = when (val store = dates?.store) {
-            is Taken.Value, Taken.Null -> store
-            Taken.Zero, Taken.Absent -> Taken.Null
-            else -> null
-        }
-        if (recorded != null) return AzuTakenKeep.newOp().also { AzuTakenKeep.keep(path, recorded, it) }
+        val recorded = recordedForRevert(dates)
+        if (recorded != null) return AzuTakenKeep.newOp().also { AzuTakenKeep.keep(path, recorded, it, own = true) }
         val now = current()
         if (AzuTakenKeep.mustStop(now, sdk)) return null
-        if (AzuTakenKeep.mayWriteTaken(sdk) && !identity(now)) return null
-        return AzuTakenKeep.newOp().also { AzuTakenKeep.keep(path, now, it) }
+        if (AzuTakenKeep.mayWriteTaken(sdk) && wouldWrite(now) && !identity(now)) return null
+        return AzuTakenKeep.newOp().also { AzuTakenKeep.keep(path, now, it, own = true) }
     }
+
+    /**
+     * 登記成「原本的值」之後，掃描完真的會被寫進媒體庫的只有兩種：有值（掃描後不一樣就寫回）、空的（掃描後有值就寫回空的）。
+     * 沒有這一筆、0、查詢失敗登記了也不會寫（AzuTakenKeep.decide），所以不會把別張的日期帶到這張上
+     */
+    internal fun wouldWrite(now: Taken): Boolean = now is Taken.Value || now is Taken.Null
 
     /** 復原寫好之後呼叫（背景執行緒）：App 日期表放回備份時的樣子（備份時沒有紀錄就刪掉；沒查成功、舊版備份不動） */
     fun restoreAppDate(context: Context, path: String, dates: Dates?) {
@@ -613,7 +665,10 @@ object AzuOriginals {
         /** 沒寫成，照片還是原樣（原因在 [stamp] 的 direct）；登記的拍攝時間已經拿掉 */
         class WriteFailed(val stamp: AzuSafeWrite.Stamp) : Reverted()
 
-        /** Android 8～10 查不到現在的拍攝時間：沒寫 */
+        /**
+         * 沒寫：備份時沒記到原圖的拍攝時間，而且（Android 8～10）現在的值查不到，或確認不了是這張自己的
+         * （App 把別張的內容寫進過這個路徑、第七～九輪留下的紀錄沒記這件事）
+         */
         object DateUnsure : Reverted()
 
         /** 照片的內容已經跟原圖一模一樣：什麼都沒寫，留著的那一份拿掉了 */
@@ -655,7 +710,8 @@ object AzuOriginals {
             }
 
             is Revert.SaveCopy -> {
-                val taken = io.dates()?.store?.let { AzuDirectJournal.takenCode(it) } ?: AzuDirectJournal.NO_TAKEN
+                // azu27 第十輪（Codex 抽查 (a)）：舊版記的 NULL 來源不明，不帶（另存的那一份照系統掃描），見 copyTakenCode
+                val taken = copyTakenCode(io.dates())
                 val request = AzuRescueCopy.Request(backup, AzuRescueCopy.originalName(File(path).name), backup.lastModified(), taken)
                 val saved = try {
                     io.export(request)
@@ -672,8 +728,11 @@ object AzuOriginals {
                 val dates = io.dates()
                 val stamp = AzuSafeWrite.Stamp()
                 // 寫回原圖前登記拍攝時間，寫好了才 commit，掃描完放回（見 AzuTakenKeep）。放回的是「備份原圖當下」記的值；
-                // 備份時沒查到的保留現在的值——這張已經用內容雜湊證明是照這份原圖編輯出來的（identity 一律成立）
-                val takenOp = keepForRevert(path, dates, io.sdk, identity = { true }, current = io.takenNow) ?: return@run Reverted.DateUnsure
+                // 備份時沒記到的沿用現在的值。azu27 第十輪（Codex 抽查 (a)）：沿用之前要確認現在的值是這張自己的——
+                // 內容已經用雜湊證明是 App 最後寫的那一份，還要 App 沒把別張的內容寫進過這個路徑（marks.own；原本 identity 一律成立，
+                // 所以第六輪改成「沒有這一筆就放回 NULL」來避開借到別張的日期，結果隱藏時建的備份復原後日期被寫成空的）
+                val ownDate = marks?.own == true
+                val takenOp = keepForRevert(path, dates, io.sdk, identity = { ownDate }, current = io.takenNow) ?: return@run Reverted.DateUnsure
                 val safe = io.write(backup, File(path), stamp, expect).let { r ->
                     if (r != AzuSafeWrite.Result.NO_DIRECT_ACCESS) r else try {
                         io.viaSaf(stamp, expect)

@@ -863,8 +863,9 @@ fun BaseSimpleActivity.azuRestoreRecycleBinPaths(paths: ArrayList<String>, callb
                     // 「對不上」的那份還原出來、回收桶那份也刪掉了：它的處理中紀錄可以拿掉了
                     if (trashRemoved) org.fossify.gallery.azu.AzuTrashLock.clearDamaged(source)
                     if (azuSaved != null) {
-                        // azu27 第七輪（Codex 第 13 項）：原本是 0 放回 NULL、原本沒有這一筆就照系統掃描（AzuTrashTaken.toPutBack）
-                        org.fossify.gallery.azu.AzuTrashTaken.toPutBack(azuSaved.store)?.let { org.fossify.commons.helpers.AzuTakenKeep.keepCommitted(destination, it) }
+                        // azu27 第七輪（Codex 第 13 項）：原本是 0 放回 NULL、原本沒有這一筆就照系統掃描（AzuTrashTaken.toPutBack）。
+                        // azu27 第十輪（Codex 抽查 (c)）：給整筆紀錄——舊紀錄的 NULL 來源不明，不強制寫空
+                        org.fossify.gallery.azu.AzuTrashTaken.toPutBack(azuSaved)?.let { org.fossify.commons.helpers.AzuTakenKeep.keepCommitted(destination, it) }
                         org.fossify.gallery.azu.AzuDateTakenKeep.applyAppEntry(
                             this, destination,
                             azuSaved.app?.let { org.fossify.gallery.azu.AzuDateTakenKeep.AppEntry.Put(it) } ?: org.fossify.gallery.azu.AzuDateTakenKeep.AppEntry.Delete
@@ -897,7 +898,7 @@ fun BaseSimpleActivity.azuRestoreRecycleBinPaths(paths: ArrayList<String>, callb
             ensureBackgroundThread {
                 azuOriginalTimes.forEach { (path, time) -> AzuKeepDates.afterRestoreRescan(this, path, time) }
                 azuToVerify.forEach { (trashPath, destination, saved) ->
-                    val store = org.fossify.gallery.azu.AzuTrashTaken.toPutBack(saved.store)
+                    val store = org.fossify.gallery.azu.AzuTrashTaken.toPutBack(saved)
                     if (store == null || org.fossify.commons.helpers.AzuTakenKeep.settled(this, destination, store)) {
                         // azu27 第五輪（Codex 第 4 項）：掃描回呼可能很晚才到，這時同一路徑可能又丟進了另一張：
                         // 在鎖裡、只刪「還是這一次記的那筆」，另一張的紀錄不碰

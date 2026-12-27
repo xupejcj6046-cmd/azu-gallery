@@ -145,6 +145,11 @@ object AzuTakenKeep {
     private class Entry(
         val op: Long, val taken: Taken, val source: String?, val at: Long,
         val committedAt: Long? = null, val id: FileId? = null, val usedAt: Long? = null,
+        /**
+         * 這次要寫進去的內容是不是照這個路徑自己編輯出來的（[plannedOwn]；azu27 第十輪）。
+         * 只在寫完之前（還沒 [commit]）有人看；commit、用掉之後重建的那一筆不帶（回到 false）
+         */
+        val own: Boolean = false,
     )
 
     private val lock = Any()
@@ -154,11 +159,15 @@ object AzuTakenKeep {
 
     fun newOp(): Long = ops.incrementAndGet()
 
-    /** 動作前記下 [path] 原本的拍攝時間（[source] 是複製、搬移、另存的來源）；動作寫完要 [commit] 才會用 */
-    fun keep(path: String, taken: Taken, op: Long, source: String? = null, now: Long = System.currentTimeMillis()) {
+    /**
+     * 動作前記下 [path] 原本的拍攝時間（[source] 是複製、搬移、另存的來源）；動作寫完要 [commit] 才會用。
+     * [own]（azu27 第十輪）：這次要寫進 [path] 的內容是照 [path] 自己編輯出來的（原地旋轉、縮小、編輯器覆蓋原檔、
+     * 把留著的原圖寫回去）。另存時蓋到別張上、來源不明、沒特別說的都是 false（見 [plannedOwn]）
+     */
+    fun keep(path: String, taken: Taken, op: Long, source: String? = null, now: Long = System.currentTimeMillis(), own: Boolean = false) {
         synchronized(lock) {
             entries.remove(path)
-            entries[path] = Entry(op, taken, source, now)
+            entries[path] = Entry(op, taken, source, now, own = own)
             bump(path)
             trim(now)
         }
@@ -210,7 +219,7 @@ object AzuTakenKeep {
         val e = entries[path] ?: return@synchronized false
         if (e.op != op || e.committedAt != null) return@synchronized false
         entries.remove(path) // 排到最後面（清過期的從最前面清起）
-        entries[path] = Entry(e.op, e.taken, e.source, now)
+        entries[path] = Entry(e.op, e.taken, e.source, now, own = e.own)
         true
     }
 
@@ -234,6 +243,18 @@ object AzuTakenKeep {
         val e = entries[path] ?: return@synchronized null
         if (e.committedAt != null || now < e.at || now - e.at > KEEP_MS) return@synchronized null
         e.taken
+    }
+
+    /**
+     * [path] 這次動作登記、還沒寫完（還沒 [commit]）的那一筆：這次要寫進去的內容是不是照 [path] 自己編輯出來的
+     * （azu27 第十輪，Codex 抽查 (a)）。true＝原地旋轉、縮小、編輯器覆蓋原檔、把留著的原圖寫回去；
+     * false＝另存時蓋到別張上、來源不明（登記時沒說是自己的都算）。沒登記、已經 commit（那是上一個動作的）、過期的回傳 null（不知道）。
+     * 只看不動。原圖備份用它記「App 有沒有把別張的內容寫進過這個路徑」：有的話，這個路徑現在在媒體庫裡的拍攝時間就不是這份原圖的
+     */
+    fun plannedOwn(path: String, now: Long = System.currentTimeMillis()): Boolean? = synchronized(lock) {
+        val e = entries[path] ?: return@synchronized null
+        if (e.committedAt != null || now < e.at || now - e.at > KEEP_MS) return@synchronized null
+        e.own
     }
 
     /** 複製、搬移出來的檔的來源（App 自己的日期表要跟著抄）；檔案換過就查不到 */
@@ -384,7 +405,7 @@ object AzuTakenKeep {
     /** 動作前呼叫（背景執行緒）：記 [path] 原本的值，從 [from] 查（另存、縮小成別的檔時是原圖），回傳操作編號，寫完要 [commit] */
     fun start(context: Context, path: String, from: String = path): Long {
         val op = newOp()
-        keep(path, before(context, from), op, source = if (from == path) null else from)
+        keep(path, before(context, from), op, source = if (from == path) null else from, own = from == path)
         return op
     }
 
@@ -399,7 +420,7 @@ object AzuTakenKeep {
             return null
         }
         val op = newOp()
-        keep(path, taken, op, source = if (from == path) null else from)
+        keep(path, taken, op, source = if (from == path) null else from, own = from == path)
         return op
     }
 

@@ -24,21 +24,31 @@ import java.io.File
  *   原本排到背景慢慢寫、出錯也不管：原檔刪掉之後 App 剛好被砍，記的拍攝時間就沒了。
  * - 媒體庫原本是 0（1970 年的壞資料）、沒有這一筆，也照實記下來（原本這兩種不記，跟「沒記到」分不出來）。
  *   還原時要放回什麼看 [toPutBack]。
+ *
+ * azu27 第十輪（Codex 抽查 (c)）：紀錄加版本記號（[REV]）。第九輪補修三之前，放在隱藏資料夾的照片（媒體庫那一筆不是圖片／影片、
+ * 拍攝時間是空的——系統根本沒替它算）會被記成 NULL；還原之後系統掃出日期，App 再照紀錄把它寫成空的。
+ * 修好之前就丟進回收桶的照片，紀錄還是舊的：沒有版本記號的 NULL 證明不了「原本就是空的」，還原時不強制寫空（[Saved.trusted]）。
  */
 object AzuTrashTaken {
     private const val PREFS = "azu_trash_taken"
     private const val TRIM_OVER = 3000
 
+    /** 紀錄的版本（azu27 第十輪）：2 = 記的 NULL 確定是「圖片／影片那一筆、拍攝時間是空的」。沒有記號的是更早記的 */
+    const val REV = 2
+
     /**
      * 記下的值：[store] 媒體庫的（Value、Null、Zero、Absent；null = 沒記到），[app] App 日期表的（沒有是 null），
-     * [op] 這次丟的操作編號（azu27 第五輪 Codex 第 4 項：清紀錄時比對，只清自己那一次記的；舊版記的沒有編號）
+     * [op] 這次丟的操作編號（azu27 第五輪 Codex 第 4 項：清紀錄時比對，只清自己那一次記的；舊版記的沒有編號），
+     * [trusted]（azu27 第十輪）：這一筆是第十輪起記的（有版本記號，[REV]）；讀進來的舊紀錄是 false——
+     * 它記的 NULL 來源不明，還原時不放回（[toPutBack]）
      */
-    data class Saved(val store: Taken?, val app: Long?, val op: String? = null)
+    data class Saved(val store: Taken?, val app: Long?, val op: String? = null, val trusted: Boolean = true)
 
     fun key(trashPath: String): String = File(trashPath).path
 
     /**
-     * 存成字串：`v:<毫秒>`（有效值）或 `null`（原本 NULL），後面可接 `|a:<毫秒>`（App 表的值）、`|o:<編號>`（操作編號）；
+     * 存成字串：`v:<毫秒>`（有效值）或 `null`（原本 NULL），後面可接 `|a:<毫秒>`（App 表的值）、`|o:<編號>`（操作編號）、
+     * `|r:<版本>`（azu27 第十輪：第十輪起記的才有，[Saved.trusted]）；
      * 兩種值都沒有回傳 null（不記）。讀的時候不認得的部分略過（舊版讀新版的也不會壞）
      */
     fun encode(saved: Saved): String? {
@@ -52,17 +62,21 @@ object AzuTrashTaken {
         val app = saved.app?.takeIf { it > 0L }?.let { "a:$it" }
         if (store == null && app == null) return null
         val op = saved.op?.takeIf { it.isNotEmpty() && '|' !in it }?.let { "o:$it" }
-        return listOfNotNull(store ?: "-", app, op).joinToString("|")
+        // 舊紀錄改名搬家（movedValue）時照舊不帶記號：它還是舊紀錄
+        val rev = if (saved.trusted) "r:$REV" else null
+        return listOfNotNull(store ?: "-", app, op, rev).joinToString("|")
     }
 
     fun decode(raw: Any?): Saved? {
-        if (raw is Long) return if (raw > 0L) Saved(Taken.Value(raw), null) else null // 舊版
+        if (raw is Long) return if (raw > 0L) Saved(Taken.Value(raw), null, trusted = false) else null // 舊版
         if (raw !is String) return null
         var store: Taken? = null
         var app: Long? = null
         var op: String? = null
+        var rev = 0
         raw.split('|').forEach { part ->
             when {
+                part.startsWith("r:") -> rev = part.removePrefix("r:").toIntOrNull() ?: 0
                 part == "null" -> store = Taken.Null
                 part == "zero" -> store = Taken.Zero
                 part == "absent" -> store = Taken.Absent
@@ -71,7 +85,7 @@ object AzuTrashTaken {
                 part.startsWith("o:") -> op = part.removePrefix("o:").takeIf { it.isNotEmpty() }
             }
         }
-        return if (store == null && app == null) null else Saved(store, app, op)
+        return if (store == null && app == null) null else Saved(store, app, op, trusted = rev >= REV)
     }
 
     /**
@@ -101,13 +115,17 @@ object AzuTrashTaken {
 
     /**
      * 還原時媒體庫的拍攝時間要放回什麼（Android 8～10 才會真的寫；null = 不放回任何值，照系統掃描）：
-     * - 有值、NULL：放回同一個。
+     * - 有值：放回同一個。
+     * - NULL：第十輪起記的（[Saved.trusted]）才放回 NULL。azu27 第十輪（Codex 抽查 (c)）：更早記的 NULL 證明不了原本就是空的
+     *   （可能只是那時放在隱藏資料夾、系統沒替它算），不強制寫空，保留還原後系統掃描的結果。
      * - 0（1970 年的壞資料）：原本就沒有能用的拍攝日期，放回 NULL（一樣是「沒有日期」，不寫成 1970；跟原圖備份同一條規則）。
      * - 沒有這一筆（放在隱藏資料夾、系統還沒掃到）：原本媒體庫裡根本沒有這張，沒有值可以放回；還原後照系統掃描
      *   （跟「沒丟過、系統後來自己掃到」的結果一樣）。
+     * 要整筆紀錄（不是只給 [Saved.store]）：新舊紀錄的 NULL 要分開看。
      */
-    fun toPutBack(store: Taken?): Taken? = when (store) {
-        is Taken.Value, Taken.Null -> store
+    fun toPutBack(saved: Saved): Taken? = when (val store = saved.store) {
+        is Taken.Value -> store
+        Taken.Null -> if (saved.trusted) store else null
         Taken.Zero -> Taken.Null
         else -> null
     }

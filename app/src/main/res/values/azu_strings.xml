@@ -429,7 +429,7 @@
     <string name="azu_resized_time_not_kept">%1$d photo(s) were resized, but this location doesn\'t let the app set their modification time</string>
     <string name="azu_direct_recovered_restored">%1$d photo(s) whose saving was interrupted last time were put back the way they were</string>
     <string name="azu_direct_recovered_exported">%1$d photo(s) whose saving was interrupted last time: the version from before saving was saved to %2$s</string>
-    <string name="azu_revert_date_unsure">This original was backed up by an older version without its date taken, and the current date can\'t be confirmed as its own. To keep the date taken unchanged, it was not restored (the original is still kept)</string>
+    <string name="azu_revert_date_unsure">The kept original has no record of its date taken (the system didn\'t know this photo when it was backed up, or an older version made the backup), and the current date can\'t be confirmed as its own. To keep the date taken unchanged, it was not restored (the original is still kept)</string>
     <string name="azu_delete_forever_kept">%1$d item(s) could not be deleted and are still here</string>
     <!-- azu27 第七輪：直接寫、開 App 救回的提示補齊（放不回去時編輯結果也存一份、修改時間放不回去、還有沒救回的） -->
     <string name="azu_direct_rescued_edited_too">The result of this edit was saved too; its file name ends with -編輯後</string>

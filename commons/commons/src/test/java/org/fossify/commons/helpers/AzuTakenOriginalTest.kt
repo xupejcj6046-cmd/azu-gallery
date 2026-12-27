@@ -151,7 +151,9 @@ class AzuTakenOriginalTest {
         assertTrue(keep.contains("fun before(context: Context, path: String): Taken = (if (mayWriteTaken()) pendingOriginal(path) else null) ?: original(context, path)"))
         // 旋轉、編輯、縮小登記用的 start、startOrNull 都經過 before，從要查的那個檔（另存時是原圖）查
         val start = keep.substringAfter("fun start(context: Context, path: String, from: String = path): Long {").substringBefore("\n    }\n")
-        assertTrue(start.contains("keep(path, before(context, from), op, source = if (from == path) null else from)"))
+        // azu27 第十輪（Codex 抽查 (a)）：這裡原本釘的是不帶 own 的那一行。換成更嚴的——同一行還要說明「這次要寫的是不是照這個路徑
+        // 自己編輯的」（from == path 才是；另存時 from 是原圖，不是）。startOrNull 那一行在 AzuTakenOwnTest 釘住
+        assertTrue(start.contains("keep(path, before(context, from), op, source = if (from == path) null else from, own = from == path)"))
         val startOrNull = keep.substringAfter("fun startOrNull(context: Context, path: String, from: String = path): Long? {").substringBefore("\n    }\n")
         assertTrue(startOrNull.contains("val taken = before(context, from)"))
     }

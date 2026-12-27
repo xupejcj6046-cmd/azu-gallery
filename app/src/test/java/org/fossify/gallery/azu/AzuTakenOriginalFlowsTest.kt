@@ -38,8 +38,10 @@ class AzuTakenOriginalFlowsTest {
         assertFalse(AzuTakenKeep.mustStop(taken, 28))
         // 記下來的是「沒有這一筆」；還原時不放回任何值（照系統掃描）
         val raw = AzuTrashTaken.encode(AzuTrashTaken.Saved(AzuTrashTaken.storeToSave(taken), null, "op-9"))
-        assertEquals("absent|o:op-9", raw)
-        assertNull(AzuTrashTaken.toPutBack(AzuTrashTaken.decode(raw)?.store))
+        // azu27 第十輪（Codex 抽查 (c)）：現在記的紀錄多一段版本記號，toPutBack 改收整筆紀錄
+        // （原本釘的是 "absent|o:op-9"、只給記的值）
+        assertEquals("absent|o:op-9|r:2", raw)
+        assertNull(AzuTrashTaken.toPutBack(AzuTrashTaken.decode(raw)!!))
     }
 
     @Test
@@ -47,7 +49,10 @@ class AzuTakenOriginalFlowsTest {
         // 修之前記的是 NULL：還原時登記「放回 NULL」，掃描後系統算好的值就被寫回空的
         val old = rows(Taken.Null, 0).taken(hidden)
         assertEquals(Taken.Null, old)
-        assertEquals(Taken.Null, AzuTrashTaken.toPutBack(AzuTrashTaken.storeToSave(old)))
+        // azu27 第十輪（Codex 抽查 (c)）：toPutBack 改收整筆紀錄。現在記的 NULL（確定是圖片那一筆、本來就空的）照舊放回 NULL——
+        // 所以當初才要改記的方式；修之前就丟進回收桶的，紀錄是舊的（沒有版本記號），那個 NULL 現在不放回（原本這裡只有前一半）
+        assertEquals(Taken.Null, AzuTrashTaken.toPutBack(AzuTrashTaken.Saved(AzuTrashTaken.storeToSave(old), null)))
+        assertNull(AzuTrashTaken.toPutBack(AzuTrashTaken.decode("null|o:op-9")!!))
         assertEquals(AzuTakenKeep.Action.WriteNull, AzuTakenKeep.decide(Taken.Null, Taken.Value(fromExif)))
         // 現在記的「沒有這一筆」不會寫
         assertEquals(AzuTakenKeep.Action.None, AzuTakenKeep.decide(Taken.Absent, Taken.Value(fromExif)))
@@ -58,7 +63,7 @@ class AzuTakenOriginalFlowsTest {
         // 圖片、影片那一筆原本就是空的：照舊記 NULL、還原放回 NULL
         assertEquals(Taken.Null, batch(Taken.Null, 1).taken(hidden))
         assertEquals(Taken.Null, batch(Taken.Null, 3).taken(hidden))
-        assertEquals(Taken.Null, AzuTrashTaken.toPutBack(AzuTrashTaken.storeToSave(batch(Taken.Null, 1).taken(hidden))))
+        assertEquals(Taken.Null, AzuTrashTaken.toPutBack(AzuTrashTaken.Saved(AzuTrashTaken.storeToSave(batch(Taken.Null, 1).taken(hidden)), null)))
         // 隱藏資料夾裡、App 之前把值寫進去的那一筆：照舊記那個值
         assertEquals(Taken.Value(fromExif), batch(Taken.Value(fromExif), 0).taken(hidden))
         assertEquals(Taken.Zero, batch(Taken.Zero, 0).taken(hidden))

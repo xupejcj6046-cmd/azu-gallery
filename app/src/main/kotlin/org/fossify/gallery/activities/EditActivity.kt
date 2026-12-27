@@ -1430,8 +1430,10 @@ class EditActivity : BaseCropActivity() {
                 val job = AzuSaveJob(
                     takenBefore = snap,
                     // 裁切給別的 App 只照系統掃描，不登記
+                    // azu27 第十輪（Codex 抽查 (a)）：own＝這次寫進去的是照這個檔自己編輯的（覆蓋原圖）；另存蓋到別張上、
+                    // 原圖路徑不知道都不是——原圖備份靠它記「這個路徑有沒有被別張的內容蓋過」（AzuOriginals.noteWritten）
                     takenOp = if (isCropIntent) 0L else org.fossify.commons.helpers.AzuTakenKeep.newOp().also {
-                        org.fossify.commons.helpers.AzuTakenKeep.keep(file.absolutePath, snap.store, it, source = snap.from)
+                        org.fossify.commons.helpers.AzuTakenKeep.keep(file.absolutePath, snap.store, it, source = snap.from, own = snap.sameAs(file.absolutePath))
                     },
                     newFileTime = if (isCropIntent) 0L else azuSourceLastModified,
                     markCopy = markCopy,

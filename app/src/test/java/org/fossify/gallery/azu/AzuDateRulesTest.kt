@@ -44,6 +44,10 @@ class AzuDateRulesTest {
             AzuOriginals.Dates(null, null, appKnown = false),
         )
         cases.forEach { d -> assertEquals(d.toString(), d, AzuOriginals.decodeDates(AzuOriginals.encodeDates(d))) }
+        // azu27 第十輪（Codex 抽查 (a)）：現在記的開頭是 s2:；更早記的（s:）讀進來標成「不是第十輪起記的」，照原樣存回去也還是 s:
+        assertEquals("s2:v:$a2020|a:$a2020", AzuOriginals.encodeDates(cases[0]))
+        assertEquals(AzuOriginals.Dates(Taken.Null, null, appKnown = true, trusted = false), AzuOriginals.decodeDates("s:null|none"))
+        assertEquals("s:null|none", AzuOriginals.encodeDates(AzuOriginals.decodeDates("s:null|none")!!))
         // azu27 第五輪（Codex 第 7 項）：查詢失敗、沒有這一筆、0 分開記（原本都併成「不知道」），也不會記成 1970
         listOf(Taken.Failed, Taken.Absent, Taken.Zero).forEach { t ->
             assertEquals(t, AzuOriginals.decodeDates(AzuOriginals.encodeDates(AzuOriginals.Dates(t, null, appKnown = true)))!!.store)
@@ -79,26 +83,53 @@ class AzuDateRulesTest {
     }
 
     @Test
-    fun revert_zeroOrNoRowAtBackup_putsBackNull_neverBorrowsTheCurrentPhotosDate() {
-        // azu27 第六輪（原則 6；Codex 第 11 項）：B 備份時拍攝時間是 0、或媒體庫沒有這一筆；之後 2025 年的 A 另存蓋過 B，
+    fun revert_zeroAtBackup_putsBackNull_neverBorrowsTheCurrentPhotosDate() {
+        // azu27 第六輪（原則 6；Codex 第 11 項）：B 備份時拍攝時間是 0（1970 年的壞資料）；之後 2025 年的 A 另存蓋過 B，
         // 媒體庫現在是 A 的 2025。復原 B 不能拿 A 的日期（第五輪的測試把「保留現在的值」當成對的，這裡改成正確的行為）。
-        // 0 不寫成 1970，放回 NULL（一樣是「沒有日期」）；連現在的值都不查
-        listOf(Taken.Zero, Taken.Absent).forEachIndexed { i, store ->
-            val p = "/sdcard/DCIM/Z$i.jpg"
-            var asked = false
-            val op = AzuOriginals.keepForRevert(p, AzuOriginals.Dates(store, null, appKnown = true), sdk = 28, identity = { true }) {
-                asked = true
-                Taken.Value(b2025)
-            }
-            assertNotNull("$store", op)
-            assertFalse("$store：不查、不借用現在這張的", asked)
-            val t = System.currentTimeMillis()
-            assertTrue(AzuTakenKeep.commit(p, op!!, id = null, now = t))
-            assertEquals("$store", true to Taken.Null, AzuTakenKeep.peekForTest(p, t + 1, null))
-            // 掃描後是 A 的 2025：寫回 NULL；掃描後本來就是 NULL：不用寫；不會寫成 0
-            assertEquals(AzuTakenKeep.Action.WriteNull, AzuTakenKeep.decide(Taken.Null, Taken.Value(b2025)))
-            assertEquals(AzuTakenKeep.Action.None, AzuTakenKeep.decide(Taken.Null, Taken.Null))
+        // 0 不寫成 1970，放回 NULL（一樣是「沒有日期」）；連現在的值都不查。
+        // azu27 第十輪（Codex 抽查 (a)）：這一項原本把「媒體庫沒有這一筆」跟 0 放在一起、一樣放回 NULL。沒有這一筆不代表原圖沒有
+        // 拍攝日期（照片放在隱藏資料夾時建的備份記到的就是它），那一半搬到下一項、換成更嚴的；0 這一半的斷言一條都沒少
+        val p = "/sdcard/DCIM/Z0.jpg"
+        var asked = false
+        val op = AzuOriginals.keepForRevert(p, AzuOriginals.Dates(Taken.Zero, null, appKnown = true), sdk = 28, identity = { true }) {
+            asked = true
+            Taken.Value(b2025)
         }
+        assertNotNull(op)
+        assertFalse("不查、不借用現在這張的", asked)
+        val t = System.currentTimeMillis()
+        assertTrue(AzuTakenKeep.commit(p, op!!, id = null, now = t))
+        assertEquals(true to Taken.Null, AzuTakenKeep.peekForTest(p, t + 1, null))
+        // 掃描後是 A 的 2025：寫回 NULL；掃描後本來就是 NULL：不用寫；不會寫成 0
+        assertEquals(AzuTakenKeep.Action.WriteNull, AzuTakenKeep.decide(Taken.Null, Taken.Value(b2025)))
+        assertEquals(AzuTakenKeep.Action.None, AzuTakenKeep.decide(Taken.Null, Taken.Null))
+    }
+
+    @Test
+    fun revert_noRowAtBackup_neverBorrowsAnotherPhotosDate_andNeverWritesAnEmptyOne() {
+        // azu27 第十輪（Codex 抽查 (a)）。備份時媒體庫沒有這一筆（照片那時放在隱藏資料夾）。第六輪跟 0 一樣放回 NULL：
+        // 「不借用別張的日期」守住了，但取消隱藏、系統掃出日期之後復原，這張自己的日期也被寫成空的。換成更嚴的，兩條都要守：
+        val dates = AzuOriginals.Dates(Taken.Absent, null, appKnown = true)
+        // (1) 第六輪那個情境照舊：2025 年的 A 另存蓋過 B（確認不了現在的值是 B 自己的）。不借用 A 的 2025、也不寫成空的——
+        //     Android 8～10 什麼都不登記、停手（原圖留著）；Android 11 以上本來就不寫，照做
+        val covered = "/sdcard/DCIM/Z1.jpg"
+        assertNull(AzuOriginals.keepForRevert(covered, dates, sdk = 28, identity = { false }) { Taken.Value(b2025) })
+        assertNull(AzuOriginals.keepForRevert(covered, dates, sdk = 29, identity = { false }) { Taken.Value(b2025) })
+        assertNull("沒給確認方式也一樣", AzuOriginals.keepForRevert(covered, dates, sdk = 28) { Taken.Value(b2025) })
+        assertNull("沒有登記任何要放回的值（借來的、空的都沒有）", AzuTakenKeep.entryForTest(covered))
+        assertNotNull(AzuOriginals.keepForRevert(covered, dates, sdk = 30, identity = { false }) { Taken.Value(b2025) })
+        // (2) 一直是 B 自己（確認得了）：沿用現在查到的值——取消隱藏之後系統掃出來的 2020 年，復原後還是它，不會變成空的
+        val own = "/sdcard/DCIM/Z2.jpg"
+        var checked: Taken? = null
+        val op = AzuOriginals.keepForRevert(own, dates, sdk = 28, identity = { checked = it; true }) { Taken.Value(a2020) }
+        assertNotNull(op)
+        assertEquals("確認的是現在查到的值", Taken.Value(a2020), checked)
+        val t = System.currentTimeMillis()
+        assertTrue(AzuTakenKeep.commit(own, op!!, id = null, now = t))
+        assertEquals(true to Taken.Value(a2020), AzuTakenKeep.peekForTest(own, t + 1, null))
+        assertEquals("掃描後系統重算成別的值：放回 2020", AzuTakenKeep.Action.Write(a2020), AzuTakenKeep.decide(Taken.Value(a2020), Taken.Value(a2020 + 8 * 3600_000L)))
+        // 查不到現在的值：Android 8～10 停手
+        assertNull(AzuOriginals.keepForRevert("/sdcard/DCIM/Z3.jpg", dates, sdk = 28, identity = { true }) { Taken.Failed })
     }
 
     @Test
@@ -236,7 +267,11 @@ class AzuDateRulesTest {
         val inPlace = revert.substringAfter("Revert.InPlace -> {")
         val write = inPlace.indexOf("io.write(backup, File(path), stamp, expect)")
         assertTrue(inPlace.indexOf("val dates = io.dates()") in 0 until write)
-        assertTrue(inPlace.indexOf("keepForRevert(path, dates, io.sdk, identity = { true }, current = io.takenNow) ?: return@run Reverted.DateUnsure") in 0 until write)
+        // azu27 第十輪（Codex 抽查 (a)）：原本釘的是 identity = { true }（現在的值一律當成這張自己的）；
+        // 換成要身分紀錄說「App 沒把別張的內容寫進過這個路徑」才算
+        assertTrue(inPlace.indexOf("val ownDate = marks?.own == true") in 0 until write)
+        assertTrue(inPlace.indexOf("keepForRevert(path, dates, io.sdk, identity = { ownDate }, current = io.takenNow) ?: return@run Reverted.DateUnsure") in 0 until write)
+        assertFalse(orig.contains("identity = { true }"))
         val ok = inPlace.substringAfter("AzuSafeWrite.Result.OK -> {").substringBefore("}")
         assertTrue(ok.indexOf("AzuTakenKeep.commit(path, takenOp)") in 0 until ok.indexOf("io.restoreAppDate(dates)"))
         val pager = code("activities/ViewPagerActivity.kt")
