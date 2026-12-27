@@ -108,6 +108,20 @@ class AzuNoticeTest {
     private fun code(rel: String) = File(root, "kotlin/org/fossify/gallery/$rel").readText().replace("\r\n", "\n").replace(Regex("""//.*"""), "")
 
     @Test
+    fun postImportant_answersWhatTheStoreAnswered() {
+        // azu27 第十三輪（Codex 抽查第十二輪 B (i)）：postImportant 會碰 Android 的主執行緒（單元測試叫不到），
+        // 釘住整段：空白的不算、存檔那一步回答什麼就回答什麼（存檔的行為見 add_saysWhetherTheNoticeIsReallySaved）
+        val body = code("azu/AzuNotice.kt").substringAfter("    fun postImportant(text: String): Boolean {\n").substringBefore("\n    }\n")
+        assertEquals(
+            "        if (text.isBlank()) return false\n" +
+                "        val saved = store.add(text)\n" +
+                "        main.post { resumed?.get()?.let { showImportant(it) } }\n" +
+                "        return saved",
+            body,
+        )
+    }
+
+    @Test
     fun recoveryResults_goThroughTheSavedNotice_andEveryMessageExistsInBothLanguages() {
         val temp = code("azu/AzuTempFiles.kt")
         // 救回的結果、寫壞了放不回去的當下：都走存檔的通知（原本是一閃就過的提示）

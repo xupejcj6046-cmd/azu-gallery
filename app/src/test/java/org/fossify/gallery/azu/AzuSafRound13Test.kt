@@ -252,6 +252,19 @@ class AzuSafRound13Test {
         assertTrue(told.isEmpty())
     }
 
+    @Test
+    fun a5_stillWaitingToBeCopied_butTheTmpIsCertainlyGone_itsTmpRecordIsDropped() {
+        // 「抄」紀錄還在（這個行程自己的，補抄那段不碰）、暫存檔確定不在：記著暫存檔的那筆沒有東西要護，照樣收掉。
+        // 只有看不出來（讀不到）或暫存檔還在才留（見上面幾項）
+        val sd = Sd()
+        val c = copying(sd)
+        c.copyRecord.writeText(AzuSafeWrite.CopyRecord(c.left, c.photo, AzuSafeWrite.processToken, edit.size.toLong(), sha256(edit), t0).encode())
+        assertTrue(c.left.delete())
+        assertTrue(cleanup().isEmpty())
+        assertTrue("「抄」紀錄是這個行程的：補抄那段不碰", c.copyRecord.isFile)
+        assertFalse("暫存檔確定不在：記著它的那筆收掉", c.tmpRecord.exists())
+    }
+
     // ================================================================================================ 記憶卡交換（A1、A3）
 
     private class Killed : Error()
@@ -403,6 +416,27 @@ class AzuSafRound13Test {
         assertEquals("原檔沒碰：不重掃", listOf(asideEdited), namesOf(items))
         assertEquals(t0, f.lastModified())
         assertArrayEquals(old, f.readBytes())
+    }
+
+    @Test
+    fun a1_theEditsTakenWasUnknown_theCompleteEditIsSettledLikeASwappedInOne() {
+        // 存檔時媒體庫的拍攝時間查不到（紀錄記「failed」）：改名留著、證明得了的那一份跟換上新內容那條一樣收尾——
+        // 修改時間照補，拍攝時間登記成「沒有這一筆」（掃描後不寫任何值，也不讓掃描前那一筆被當成原本的值放回去），不比對
+        val f = photo()
+        AzuSafeWrite.takenProbe = { "failed" }
+        try {
+            AzuSafeWrite.replaceInDocs(DirDocs(card).apply { killAtRename = 1 }, f, verify = notEmpty, newFileTime = 0L, write = { it.write(new); true })
+            fail("應該被砍掉")
+        } catch (e: Killed) {
+        }
+        val items = launch()
+        val item = itemOf(items, asideEdited)
+        assertEquals(t0 + 1000L, item.time)
+        assertEquals(Taken.Absent, item.plan.keep)
+        assertNull(item.plan.check)
+        assertTrue(item.plan.scan)
+        assertTrue(item.confirmed)
+        assertEquals(t0 + 1000L, File(card, asideEdited).lastModified())
     }
 
     @Test
@@ -574,6 +608,7 @@ class AzuSafRound13Test {
             Triple("暫存檔證明不了：放回原檔", recoverIn(mapOf(n to theirs, o to old)), 1),
             Triple("只剩舊檔：放回原檔", recoverIn(mapOf(o to old)), 1),
             Triple("換上新內容改名失敗、放回原檔也失敗", recoverIn(mapOf(n to new, o to old), refuse = never), 0),
+            Triple("換上新內容改名失敗、放回原檔成功", recoverIn(mapOf(n to new, o to old), refuse = { it == n }), 1),
             Triple("三個都在", recoverIn(mapOf(t to theirs, n to new, o to old)), 0),
             Triple("三個都在、原檔改名失敗", recoverIn(mapOf(t to theirs, n to new, o to old), refuse = never), 0),
             Triple("目標是新內容＋舊檔：刪舊檔", recoverIn(mapOf(t to new, o to old)), 0),
