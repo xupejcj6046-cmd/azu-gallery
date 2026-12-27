@@ -72,44 +72,86 @@ object AzuDocSwap {
      * [beforeTime]：原檔寫入前的修改時間（毫秒；原本沒有這個檔是 0）。[newTime]：新內容換上之後該有的修改時間（原本的 + 1 秒；0＝不用改）。
      * [taken]／[editedTaken]：原檔寫入前、這次寫進去的內容各自該有的媒體庫拍攝時間（[AzuDirectJournal.takenCode] 的寫法；
      * 沒有值可記是 [AzuDirectJournal.NO_TAKEN]）——另存蓋到別張上時兩個不一樣，救回時照「現在留著的是哪一份」選。
-     * [newSize]／[newSha]：新內容的大小和雜湊，確認好、要開始交換之前才補記（[replace] 的 ready）；還沒記是 -1 和 ""
+     * [newSize]／[newSha]：新內容的大小和雜湊，確認好、要開始交換之前才補記（[replace] 的 ready）；還沒記是 -1 和 ""。
+     * [beforeSize]／[beforeSha]（azu27 第十四輪，Codex 抽查第十三輪 A1）：原檔的大小和雜湊，交換開始之前量的；量不到、
+     * 第十三輪以前的紀錄（m1）沒記是 -1 和 ""。救回時改名留著的「-原圖」核對得上，才照原檔的值收尾（[Proof.ofOriginal]）
      */
     data class Meta(
         val beforeTime: Long, val newTime: Long, val taken: String, val editedTaken: String,
         val newSize: Long = -1L, val newSha: String = "",
+        val beforeSize: Long = -1L, val beforeSha: String = "",
     ) {
         /** 新內容的大小和雜湊記了沒（交換是記好之後才開始的） */
         val hasContent: Boolean get() = newSize >= 0L && newSha.length == 64
 
-        fun encode() = listOf(TAG, beforeTime, newTime, taken, editedTaken, newSize, newSha).joinToString("|")
+        /** 原檔的大小和雜湊記了沒（azu27 第十四輪） */
+        val hasBefore: Boolean get() = beforeSize >= 0L && beforeSha.length == 64
+
+        /**
+         * 兩個時間合不合規則（azu27 第十四輪，Codex 抽查第十三輪 B）：原本有檔的，換上之後的修改時間一定是原本的＋1 秒
+         * （[AzuMediaDates.afterSave]）。原本沒有檔的是來源的時間，沒有規則可對
+         */
+        val timesAgree: Boolean get() = beforeTime <= 0L || newTime == AzuMediaDates.afterContentChange(beforeTime)
+
+        fun encode() = listOf(TAG, beforeTime, newTime, taken, editedTaken, newSize, newSha, beforeSize, beforeSha).joinToString("|")
 
         companion object {
-            private const val TAG = "m1"
+            private const val TAG = "m2"
+
+            /** 第十三輪以前的寫法：少最後兩欄（原檔的大小和雜湊），照樣讀 */
+            private const val OLD_TAG = "m1"
 
             /** 舊版的紀錄沒有這一行、看不懂的：回傳 null（救回時照舊只重新掃描，不補時間、不登記拍攝時間） */
             fun decode(line: String?): Meta? {
                 val p = line?.split('|') ?: return null
-                if (p.size != 7 || p[0] != TAG) return null
+                val fields = when (p[0]) {
+                    TAG -> 9
+                    OLD_TAG -> 7
+                    else -> return null
+                }
+                if (p.size != fields) return null
                 // 兩個拍攝時間欄一定有字（沒有值可記的是 [AzuDirectJournal.NO_TAKEN]）；空的就是寫壞了
                 if (p[3].isEmpty()) return null
                 if (p[4].isEmpty()) return null
                 val before = p[1].toLongOrNull() ?: return null
                 val new = p[2].toLongOrNull() ?: return null
                 val size = p[5].toLongOrNull() ?: return null
-                return Meta(before, new, p[3], p[4], size, p[6])
+                if (fields == 7) return Meta(before, new, p[3], p[4], size, p[6])
+                val beforeSize = p[7].toLongOrNull() ?: return null
+                return Meta(before, new, p[3], p[4], size, p[6], beforeSize, p[8])
             }
         }
     }
 
-    /** 一筆交換紀錄：資料夾、三個檔名，最後一行是 [Meta]（舊版的紀錄沒有那一行，照樣讀得進來） */
-    data class Record(val parentPath: String, val names: Names, val meta: Meta? = null) {
-        fun encode() = parentPath + "\n" + names.encode() + (meta?.let { "\n" + it.encode() } ?: "")
+    /**
+     * 一筆交換紀錄：資料夾、三個檔名，第五行是 [Meta]（舊版的紀錄沒有那一行，照樣讀得進來）。
+     * azu27 第十四輪（Codex 抽查第十三輪 B）：有 [Meta] 的多寫第六行，前五行的 SHA-256（[SEAL]）。
+     * [intact]：讀的時候這筆看起來完好——m2 的第六行對得上、兩個時間合規則（[Meta.timesAgree]，m1 也看）、
+     * 第五行有字的讀得懂。不完好的：[meta] 一律不信（null：不補時間、不登記拍攝時間），救回時也當成「原本可能有檔」
+     * （[Proof.unsure]：只剩暫存檔的時候不刪，改名留著）。原本只看欄位是不是數字，時間壞成另一個數字照樣寫進去
+     */
+    data class Record(val parentPath: String, val names: Names, val meta: Meta? = null, val intact: Boolean = true) {
+        fun encode(): String {
+            val body = parentPath + "\n" + names.encode() + (meta?.let { "\n" + it.encode() } ?: "")
+            return if (meta == null) body else body + "\n" + SEAL + AzuHash.sha256(body.toByteArray(Charsets.UTF_8))
+        }
 
         companion object {
+            /** 第六行的開頭 */
+            private const val SEAL = "k|"
+
             /** 看不懂（檔名不滿三行）回傳 null */
             fun decode(text: String): Record? {
                 val names = Names.decode(text.substringAfter('\n')) ?: return null
-                return Record(text.substringBefore('\n'), names, Meta.decode(text.split('\n').getOrNull(4)))
+                val lines = text.split('\n')
+                val meta = Meta.decode(lines.getOrNull(4))
+                val intact = when {
+                    lines.size <= 4 -> true
+                    meta == null -> false
+                    lines[4].startsWith("m1|") -> meta.timesAgree
+                    else -> meta.timesAgree && lines.getOrNull(5) == SEAL + AzuHash.sha256(lines.take(5).joinToString("\n").toByteArray(Charsets.UTF_8))
+                }
+                return Record(lines[0], names, meta.takeIf { intact }, intact)
             }
         }
     }
@@ -224,19 +266,39 @@ object AzuDocSwap {
      * [meta]：紀錄多記的那一行（舊紀錄是 null）；[content]：資料夾裡這個名字現在的大小和雜湊（打不開、讀不到是 null）。
      * 沒有預設值：每個叫 [recover] 的地方都要交代拿什麼認——漏了就等於沒驗
      */
-    class Proof(val meta: Meta?, val content: (String) -> AzuHash.Copied?) {
+    class Proof(val meta: Meta?, val unsure: Boolean, val content: (String) -> AzuHash.Copied?) {
+        /** 紀錄看起來完好（[unsure] 是 false）的寫法 */
+        constructor(meta: Meta?, content: (String) -> AzuHash.Copied?) : this(meta, false, content)
+
         fun of(name: String): Match {
             val m = meta?.takeIf { it.hasContent } ?: return Match.NOT_RECORDED
+            return matches(name, m.newSize, m.newSha)
+        }
+
+        /**
+         * 這個名字現在的內容是不是紀錄記的原檔（azu27 第十四輪，Codex 抽查第十三輪 A1）：改名留著的「-原圖」對得上，
+         * 才照原檔的值收尾。舊紀錄沒記原檔的內容是 [Match.NOT_RECORDED]
+         */
+        fun ofOriginal(name: String): Match {
+            val m = meta?.takeIf { it.hasBefore } ?: return Match.NOT_RECORDED
+            return matches(name, m.beforeSize, m.beforeSha)
+        }
+
+        private fun matches(name: String, size: Long, sha: String): Match {
             val now = try {
                 content(name)
             } catch (e: Exception) {
                 null
             } ?: return Match.UNREADABLE
-            return if (now.size == m.newSize && now.sha == m.newSha) Match.YES else Match.NO
+            return if (now.size == size && now.sha == sha) Match.YES else Match.NO
         }
 
-        /** 紀錄記著這個位置在那次存檔之前就有檔（[Meta.beforeTime]；舊紀錄沒記，算不知道＝false） */
-        val hadTarget: Boolean get() = (meta?.beforeTime ?: 0L) > 0L
+        /**
+         * 紀錄記著這個位置在那次存檔之前就有檔（[Meta.beforeTime]；舊紀錄沒記，算不知道＝false）。
+         * azu27 第十四輪（Codex 抽查第十三輪 B）：紀錄壞了（[unsure]，見 [Record.intact]）也算有：原本可能有檔，只剩的暫存檔可能是
+         * 那次編輯唯一的一份，不能當成沒存完的新檔刪掉
+         */
+        val hadTarget: Boolean get() = unsure || (meta?.beforeTime ?: 0L) > 0L
     }
 
     /** 那次編輯的結果改成看得到的名字時用的檔名：證明得了是確認過的那一份叫「-編輯後」，證明不了的再加「-可能不完整」 */
@@ -284,12 +346,12 @@ object AzuDocSwap {
             hasTarget && hasTmp && hasOld -> {
                 val original = moveAside(docs, names.old, AzuRescueCopy.originalName(names.target))
                 if (original == null) {
-                    "原本的位置有別的檔，這次沒動"
+                    PLACE_TAKEN_NOT_MOVED
                 } else {
                     // azu27 第十一輪：那次編輯的結果證明得了是確認過的那一份才叫「-編輯後」，證明不了的檔名多標「-可能不完整」
                     val edited = moveAside(docs, names.tmp, editedAsideName(names.target, proof.of(names.tmp)))
                     setAside(original, edited)
-                    "原本的位置有別的檔，原檔改名留著"
+                    PLACE_TAKEN_SET_ASIDE
                 }
             }
             !hasTarget && hasTmp && hasOld -> {
@@ -367,6 +429,12 @@ object AzuDocSwap {
     /** [recover] 的回傳值：有檔查不出來在不在，這次什麼都沒動（紀錄要留著） */
     const val UNSURE = "查不出檔案在不在，這次沒動"
 
+    /** [recover] 的回傳值：三個檔都在（原本的位置是別人放的檔），原檔改不了名，這次什麼都沒動 */
+    const val PLACE_TAKEN_NOT_MOVED = "原本的位置有別的檔，這次沒動"
+
+    /** [recover] 的回傳值：三個檔都在，原檔（和那次編輯的結果）改成看得到的名字留著；原本位置上的檔沒碰 */
+    const val PLACE_TAKEN_SET_ASIDE = "原本的位置有別的檔，原檔改名留著"
+
     /** [recover] 的回傳值：換下來的原檔改回原本的檔名了（內容沒動過） */
     const val DID_PUT_BACK = "放回原檔"
 
@@ -400,6 +468,10 @@ object AzuDocSwap {
      */
     fun leftAfter(did: String, meta: Meta?, target: () -> Seen, content: () -> AzuHash.Copied?): Left {
         if (did == DID_PUT_BACK) return Left.ORIGINAL
+        // azu27 第十四輪（Codex 抽查第十三輪 A3）：三個檔都在＝這次交換還沒換上，原本位置上的是別人放的檔——
+        // 內容剛好跟新內容一模一樣也不是我們換上的，不收尾（不改它的時間、不登記拍攝時間、不重掃）。
+        // 原本照內容判成「新內容在位」：改了它的修改時間和拍攝時間並重掃，原檔改名一直失敗的話每次開 App 都重做
+        if (did == PLACE_TAKEN_NOT_MOVED || did == PLACE_TAKEN_SET_ASIDE) return Left.OTHER
         if (meta == null || !meta.hasContent) return Left.OTHER
         return when (target()) {
             Seen.NO -> Left.OTHER

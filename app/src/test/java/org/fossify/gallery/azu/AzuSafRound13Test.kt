@@ -453,13 +453,21 @@ class AzuSafRound13Test {
     }
 
     @Test
-    fun a1_placeTaken_theCompleteEditSetAside_keepsItsDates_theOriginalCopyIsOnlyRescanned() {
+    fun a1_placeTaken_theCompleteEditSetAside_keepsItsDates_theOriginalCopyKeepsTheOriginalsDates() {
         threeFiles()
         val items = launch()
         assertEquals(setOf("乙.jpg", asideOriginal, asideEdited), names())
         assertEquals(t0 + 1000L, File(card, asideEdited).lastModified())
         assertDated("改名留著的完整編輯結果", itemOf(items, asideEdited))
-        assertOnlyRescanned("改名留著的原檔（改名不動修改時間）", itemOf(items, asideOriginal))
+        // azu27 第十四輪（Codex 抽查第十三輪 A1）改嚴：原本這裡要求原檔「只重新掃描」——Android 8～10 的記憶卡上，
+        // 沒有 EXIF 的原圖拍攝時間就變成照檔案算的。現在內容對得上紀錄記的原檔，就照原檔的值收尾：
+        // 媒體庫的修改時間維持原本的（t0）、拍攝時間照乙原本的登記並核對（對不上、讀不到的見 AzuSafRound14Test 的 a1_*）
+        val original = itemOf(items, asideOriginal)
+        assertEquals("改名留著的原檔：修改時間維持原本的", t0, original.time)
+        assertEquals(Taken.Value(1500000000000L), original.plan.keep)
+        assertEquals(Taken.Value(1500000000000L), original.plan.check)
+        assertTrue(original.plan.scan)
+        assertTrue(original.confirmed)
         assertEquals(t0, File(card, asideOriginal).lastModified())
     }
 

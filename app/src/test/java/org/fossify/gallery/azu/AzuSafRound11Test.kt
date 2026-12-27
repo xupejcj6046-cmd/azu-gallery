@@ -499,7 +499,13 @@ class AzuSafRound11Test {
         // 「乙.jpg」這個名字上——別人的檔完全沒碰，連重新掃描都不叫（記憶卡改不了檔案時間，重掃會照檔案重算它的日期）
         val (_, items) = relaunchedAfterThePlaceWasTakenAndTheTempWasLost()
         assertEquals(listOf(asideOriginal), items.map { File(it.path).name })
-        assertOnlyRescanned("改名留著的原檔", itemOf(items, asideOriginal))
+        // azu27 第十四輪（Codex 抽查第十三輪 A1）改嚴：原本要求改名留著的原檔只重新掃描。現在內容對得上紀錄記的原檔，
+        // 照原檔的值收尾——修改時間維持原本的（t0）、拍攝時間照乙原本的登記並核對
+        val original = itemOf(items, asideOriginal)
+        assertEquals("改名留著的原檔", t0, original.time)
+        assertEquals(Taken.Value(1500000000000L), original.plan.keep)
+        assertEquals(Taken.Value(1500000000000L), original.plan.check)
+        assertTrue(original.plan.scan)
     }
 
     @Test
@@ -720,7 +726,8 @@ class AzuSafRound11Test {
         }
         val safe = code("azu/AzuSafeWrite.kt")
         val recoverIn = safe.substringAfter("    internal fun recoverSafIn(").substringBefore("    /** 資料夾裡這個檔現在的大小和雜湊")
-        pin(recoverIn, "救回：認內容是真的去讀資料夾裡那個名字", "val proof = AzuDocSwap.Proof(meta) { name -> hashOfDoc(docs, name) }")
+        // azu27 第十四輪（Codex 抽查第十三輪 B）：多帶紀錄完不完整
+        pin(recoverIn, "救回：認內容是真的去讀資料夾裡那個名字", "val proof = AzuDocSwap.Proof(meta, unsure = record?.intact == false) { name -> hashOfDoc(docs, name) }")
         pin(recoverIn, "救回：把認內容的交給 recover", "val did = AzuDocSwap.recover(\n                            docs, names, proof,")
         // azu27 第十三輪（Codex 抽查第十二輪 A1）：改名留著的那一份交給 keptEdit（證明得了是完整新內容的照登記的日期收尾，
         // 其他的照舊只重新掃描；兩種都會加進要掃描的清單，行為見 AzuSafRound13Test）
@@ -809,9 +816,17 @@ class AzuSafRound11Test {
     }
 
     @Test
-    fun settle_thatFails_doesNotStopTheRecovery() {
+    fun settle_thatFails_doesNotStopTheRecovery_andIsDoneAgainNextTime() {
         val f = halfSwapped()
         relaunchSettling { throw IllegalStateException("媒體庫查不到") }
+        assertArrayEquals(new, f.readBytes())
+        // azu27 第十四輪（Codex 抽查第十三輪 B）改嚴：原本要求收尾出錯照樣收紀錄——修改時間和拍攝時間就再也沒有人補。
+        // 現在收尾做完才收：紀錄留著，下次開 App 照內容認出新內容、再收尾一次，成功了才收
+        assertEquals("收尾沒做完：紀錄留著", 1, records().size)
+        val got = ArrayList<List<AzuDirectRecover.Item>>()
+        relaunchSettling { got.add(it) }
+        assertEquals(listOf(f), got.single().map { File(it.path) })
+        assertEquals("下次照新內容收尾", t0 + 1000L, got.single().single().time)
         assertArrayEquals(new, f.readBytes())
         assertTrue(records().isEmpty())
     }
@@ -1008,14 +1023,21 @@ class AzuSafRound11Test {
         pin(recoverIn, "救回：每一筆記下鎖裡看到的寫入次數和檔案身分", "            writeGen(path), idOf(path),\n        )")
         pin(
             recoverIn, "救回：操作鎖在外、寫入鎖在裡",
-            "fun locked(path: String, block: () -> Unit) = AzuPhotoOp.run(path) {\n            synchronized(lockFor(path)) {\n                val from = out.size\n",
+            // azu27 第十四輪（Codex 抽查第十三輪 B）：多一個收紀錄的 drop，收尾做完才收（見下面「收尾之後才收紀錄」）
+            "fun locked(path: String, drop: () -> Unit, block: () -> Boolean) = AzuPhotoOp.run(path) {\n            synchronized(lockFor(path)) {\n                val from = out.size\n",
         )
         pin(
             recoverIn, "救回：放掉鎖之前把這一筆動到的路徑交給收尾",
             "                } finally {\n                    val mine = out.subList(from, out.size).toList()\n                    if (mine.isNotEmpty()) {\n" +
                 "                        try {\n                            settle(mine)\n",
         )
-        pin(recoverIn, "救回：一筆紀錄整段在鎖裡", "locked(path) one@{\n                        val proof = AzuDocSwap.Proof(meta) { name -> hashOfDoc(docs, name) }\n")
+        pin(recoverIn, "救回：一筆紀錄整段在鎖裡", "locked(path, drop = { entry.delete() }) one@{\n                        val proof = AzuDocSwap.Proof(meta, unsure = record?.intact == false) { name -> hashOfDoc(docs, name) }\n")
+        // azu27 第十四輪（Codex 抽查第十三輪 B）：收尾做完（沒出錯）才收紀錄，收紀錄在鎖裡
+        pin(
+            recoverIn, "救回：收尾之後才收紀錄",
+            "                        try {\n                            settle(mine)\n                        } catch (_: Exception) {\n                            settled = false\n" +
+                "                        }\n                    }\n                }\n                if (done && settled) drop()\n",
+        )
         if (recoverIn.contains("return@forEach\n                        }") || recoverIn.contains("warn = true)\n                            return@forEach")) {
             wrong.add("救回：鎖裡面不能直接跳到下一筆（收尾會被跳過）")
         }

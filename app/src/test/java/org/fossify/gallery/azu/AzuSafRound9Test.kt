@@ -368,7 +368,10 @@ class AzuSafRound9Test {
         val viaSaf = all.substringAfter("fun replaceViaSaf(").substringBefore("internal fun writeSafRecord(")
         assertTrue(viaSaf.contains("if (AzuDocSwap.settled(docs, names)) journal?.delete()"))
         val recover = all.substringAfter("fun recoverSaf(").substringBefore("private fun decodes(")
-        assertTrue(recover.contains("if (AzuDocSwap.settled(docs, names)) entry.delete()"))
+        // azu27 第十四輪（Codex 抽查第十三輪 B）：收紀錄搬到收尾之後（locked 的 drop），判斷照舊是同一個 settled
+        assertTrue(recover.contains("AzuDocSwap.settled(docs, names)\n                    }"))
+        assertTrue(recover.contains("locked(path, drop = { entry.delete() }) one@{"))
+        assertTrue(recover.contains("if (done && settled) drop()"))
         assertTrue(recover.contains("if (did == AzuDocSwap.UNSURE) {"))
         assertFalse(all.contains("!docs.exists(names.tmp) && !docs.exists(names.old)"))
     }

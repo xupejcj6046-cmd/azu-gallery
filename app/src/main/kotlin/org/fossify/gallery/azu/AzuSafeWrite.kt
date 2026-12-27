@@ -458,6 +458,7 @@ object AzuSafeWrite {
     fun cleanupLeftovers(verify: (File) -> Boolean = ::decodes, setAside: ((String) -> Unit)? = null): List<Recovered> {
         val now = System.currentTimeMillis()
         val recovered = ArrayList<Recovered>()
+        val inUse = copyRecordsInUse()
         copyDir?.listFiles()?.forEach { entry ->
             // 紀錄先寫成 .part、寫好 fsync 才改名成 .txt：.part 是正在寫（或寫到一半被砍）的，不當紀錄看
             if (!entry.name.endsWith(".txt")) {
@@ -476,8 +477,13 @@ object AzuSafeWrite {
             } catch (_: Exception) {
                 null
             }
-            if (rec == null) {
-                entry.delete()
+            // azu27 第十四輪（Codex 抽查第十三輪 A5）：這筆照不了（解不開、目標檔名對不上、記的不是靠它護著的那個暫存檔，[copyRecordFits]）。
+            // 有暫存檔紀錄靠它護著（[copyRecordsInUse]）、或不知道有沒有（暫存檔紀錄讀不出來）的不刪，留著繼續護著暫存檔，
+            // 下面那段照暫存檔紀錄記的位置處理（[rescueBrokenCopy]：另存好才清）。沒有人靠它的照舊收掉。
+            // 原本照不了就刪：同一次清理輪到暫存檔紀錄時已經沒有紀錄護著，暫存檔被當成一般殘留刪掉——原檔可能已經抄到一半，
+            // 那是那次編輯唯一完整的一份
+            if (rec == null || !copyRecordFits(rec, inUse?.get(entry.name))) {
+                if (inUse != null && entry.name !in inUse) entry.delete()
                 return@forEach
             }
             if (rec.token == processToken) return@forEach
@@ -497,7 +503,22 @@ object AzuSafeWrite {
             try {
                 val tmp = File(entry.readText().trim())
                 // 還在等著抄進原檔的暫存檔不能刪（上面那段會處理）；直接寫的處理中紀錄還指著的也不能刪（[AzuDirectRecover] 要拿它比對、匯出）
-                val copying = copyJournalFor(tmp)?.exists() == true
+                val copyEntry = copyJournalFor(tmp)
+                val copying = copyEntry?.exists() == true
+                // azu27 第十四輪（Codex 抽查第十三輪 A5）：護著它的補抄紀錄照不了（上面那段留著沒刪的）：照這筆記的位置處理，見 [rescueBrokenCopy]。
+                // 補抄紀錄讀不出來的話這裡丟例外，兩筆都留著（見最下面）
+                if (copying && isOurTmp(tmp)) {
+                    val text = copyEntry!!.readText()
+                    val rec = try {
+                        CopyRecord.decode(text)
+                    } catch (_: Exception) {
+                        null
+                    }
+                    if (rec == null || !copyRecordFits(rec, tmp.absolutePath)) {
+                        rescueBrokenCopy(tmp, copyEntry!!, entry, setAside)
+                        return@forEach
+                    }
+                }
                 val waiting = copying || AzuDirectJournal.uses(tmp)
                 // azu27 第十二輪（Codex 抽查 A-5）：暫存檔現在在不在分三種（[tmpSeen]）。看得到的才刪；看不出來的（記憶卡、資料夾
                 // 一時讀不到）不碰，這筆紀錄也留著（[keepsTmpEntry]）。原本看不到就當成不在、把紀錄收掉：等它又看得到，
@@ -513,6 +534,76 @@ object AzuSafeWrite {
             entry.delete()
         }
         return recovered
+    }
+
+    /**
+     * 補抄紀錄照得了嗎（azu27 第十四輪，Codex 抽查第十三輪 A5）：暫存檔是我們的、跟目標在同一個資料夾、檔名是目標的
+     * （原本 [recoverCopy] 開頭的檢查），而且暫存檔紀錄靠它護著的是同一個暫存檔（[named]：那個暫存檔的路徑；沒有人靠它是 null，不比）。
+     * 補抄紀錄的檔名就是暫存檔路徑的雜湊（[copyJournalFor]），內容記的卻是別的暫存檔＝第一行壞了
+     */
+    private fun copyRecordFits(rec: CopyRecord, named: String?): Boolean {
+        val tmp = rec.tmp
+        val target = rec.target
+        val valid = isOurTmp(tmp) && tmp.parentFile == target.parentFile &&
+            (tmp.name.startsWith("." + AzuNames.tmpStem(target.name) + ".") || tmp.name.startsWith("." + target.name.take(80) + ".")) // 後者：舊版留下的紀錄
+        return valid && (named == null || named == tmp.absolutePath)
+    }
+
+    /**
+     * 暫存檔紀錄記著的暫存檔各靠哪一筆補抄紀錄護著：補抄紀錄的檔名 → 暫存檔的路徑（azu27 第十四輪）。
+     * 有暫存檔紀錄讀不出來（不知道它記著哪個）、紀錄資料夾在卻列不出來，回傳 null
+     */
+    private fun copyRecordsInUse(): Map<String, String>? {
+        val dir = journalDir ?: return emptyMap()
+        val list = dir.listFiles() ?: return if (dir.exists()) null else emptyMap()
+        val out = HashMap<String, String>()
+        list.forEach { entry ->
+            val tmp = try {
+                File(entry.readText().trim())
+            } catch (_: Exception) {
+                return null
+            }
+            copyJournalFor(tmp)?.let { out[it.name] = tmp.absolutePath }
+        }
+        return out
+    }
+
+    /** 暫存檔名推回原檔名：「.原檔名.計數.azusave.tmp」→「原檔名」（給另存的檔名用；可能被截短過） */
+    private fun nameOfTmp(tmp: File): String =
+        tmp.name.removePrefix(".").removeSuffix(TMP_SUFFIX).substringBeforeLast('.').ifEmpty { tmp.name }
+
+    /**
+     * 補抄紀錄照不了（[copyRecordFits]）、暫存檔紀錄還記著它護著的暫存檔 [tmp]（azu27 第十四輪，Codex 抽查第十三輪 A5）：
+     * 照暫存檔紀錄記的位置看。確定不在：兩筆紀錄收掉。看不出來：都留著，下次再看。在：原檔可能已經抄到一半，
+     * 這是那次編輯唯一完整的一份——另存成「原檔名-編輯後-可能不完整」（另存會讀回核對），存好才刪暫存檔和兩筆紀錄、
+     * 告訴使用者；存不出去都留著，下次再試。原檔不碰（紀錄壞了，證明不了它停在抄到一半的樣子）
+     */
+    private fun rescueBrokenCopy(tmp: File, copyEntry: File, entry: File, setAside: ((String) -> Unit)?) {
+        val name = nameOfTmp(tmp)
+        synchronized(lockFor(File(tmp.parentFile, name).absolutePath)) {
+            when (tmpSeen(tmp)) {
+                AzuDocSwap.Seen.NO -> {
+                    copyEntry.delete()
+                    entry.delete()
+                    return
+                }
+                AzuDocSwap.Seen.UNKNOWN -> return
+                AzuDocSwap.Seen.YES -> Unit
+            }
+            val export = exporter ?: return
+            val saved = try {
+                export(AzuRescueCopy.Request(tmp, AzuRescueCopy.damagedName(AzuRescueCopy.editedName(name))))
+            } catch (_: Exception) {
+                null
+            } ?: return
+            tmp.delete()
+            copyEntry.delete()
+            entry.delete()
+            try {
+                setAside?.invoke(saved.name)
+            } catch (_: Exception) {
+            }
+        }
     }
 
     /**
@@ -573,7 +664,7 @@ object AzuSafeWrite {
     /**
      * 上次抄進原檔抄到一半的那筆（azu27 第七輪起新的寫入不再留這種紀錄，這裡處理的是舊版閃退留下的）：
      * 只在**證明得了**原檔還停在「我們抄到一半」的樣子時才補抄，其他情況原檔一律不動。
-     * - 紀錄指到別的資料夾、檔名對不上：不照做。
+     * - 紀錄指到別的資料夾、檔名對不上：不照做（呼叫的人先看 [copyRecordFits]；azu27 第十四輪起照不了的紀錄不在這裡刪）。
      * - 暫存檔確定不見：收掉這筆。看不出來在不在、大小量不到（azu27 第十三輪）：什麼都不動，下次再看。
      * - 大小／SHA-256 跟當初確認的不一樣：不拿它蓋原檔；照現況另存成「-編輯後-可能不完整」，存好才刪（azu27 第十三輪；原本直接刪掉）。
      * - 原檔不見了（被刪掉、改名）：不在舊位置變出一張；那次編輯的結果照最後一條另存（原本直接刪掉）。
@@ -588,12 +679,6 @@ object AzuSafeWrite {
     private fun recoverCopy(rec: CopyRecord, entry: File, verify: (File) -> Boolean, setAside: ((String) -> Unit)? = null): String? {
         val tmp = rec.tmp
         val target = rec.target
-        val valid = isOurTmp(tmp) && tmp.parentFile == target.parentFile &&
-            (tmp.name.startsWith("." + AzuNames.tmpStem(target.name) + ".") || tmp.name.startsWith("." + target.name.take(80) + ".")) // 後者：舊版留下的紀錄
-        if (!valid) {
-            entry.delete()
-            return null
-        }
         // azu27 第十三輪（Codex 抽查第十二輪 A5）：暫存檔在不在分三種（[tmpSeen]，跟清理那一段一樣）。確定不在才收這筆；
         // 看不出來（記憶卡、資料夾一時讀不到）什麼都不動，這筆和記著暫存檔的那筆都留著（見 [keepsTmpEntry]），下次開 App 再看。
         // 原本問 tmp.isFile，讀不到也算不在、先把這筆刪掉：同一次開 App 輪到清理那一段時卡又讀得到，已經沒有紀錄護著，
@@ -1929,10 +2014,13 @@ object AzuSafeWrite {
                 record = { journal != null && writeSafRecord(journal, AzuDocSwap.Record(parentPath, names, meta).encode()) },
                 // azu27 第十輪：新內容確認好、要開始換上之前，把它的大小和雜湊補記進同一筆紀錄（救回時拿來認「留著的是不是這一份」）。
                 // 讀不到、記不下來就不換
+                // azu27 第十四輪（Codex 抽查第十三輪 A1）：同時記原檔的大小和雜湊（寫入前核對過的就用那個，沒有就在這裡讀一次）。
+                // 救回時改名留著的「-原圖」對得上，才照原檔的值收尾；讀不到就不記（那一份照舊只重新掃描），不擋這次存檔
                 ready = {
                     val now = hashOfDoc(docs, names.tmp)
+                    val before = if (existed) beforeHash ?: hashOfDoc(docs, target.name) else null
                     now != null && journal != null &&
-                        writeSafRecord(journal, AzuDocSwap.Record(parentPath, names, meta.copy(newSize = now.size, newSha = now.sha)).encode())
+                        writeSafRecord(journal, AzuDocSwap.Record(parentPath, names, meta.copy(newSize = now.size, newSha = now.sha, beforeSize = before?.size ?: -1L, beforeSha = before?.sha ?: "")).encode())
                 },
                 // azu27 第八輪（Codex 第 12 項）：一開始這個位置沒有檔、準備好要換上的時候卻有了（別的 App 剛存的）：
                 // AzuDocSwap 不換掉它、回傳 FAILED；原因記在 [stamp]，呼叫的人照「準備期間有變動」說
@@ -2029,11 +2117,15 @@ object AzuSafeWrite {
             writeGen(path), idOf(path),
         )
 
-        // 一筆紀錄：在 [path] 這張照片的操作鎖、寫入鎖裡做 [block]；[block] 加進 out 的路徑，放掉鎖之前就交給收尾
-        fun locked(path: String, block: () -> Unit) = AzuPhotoOp.run(path) {
+        // 一筆紀錄：在 [path] 這張照片的操作鎖、寫入鎖裡做 [block]；[block] 加進 out 的路徑，放掉鎖之前就交給收尾。
+        // azu27 第十四輪（Codex 抽查第十三輪 B）：[block] 回傳 true＝這筆紀錄可以收了；收尾做完才收（[drop]），收尾出錯、
+        // 中途被砍就留著，下次開 App 再做一次（換上新內容那條照內容認得出來，重做結果一樣）。原本在 [block] 裡就收紀錄、
+        // 放掉鎖之前才收尾：中間被砍掉，修改時間和拍攝時間就再也沒有人補
+        fun locked(path: String, drop: () -> Unit, block: () -> Boolean) = AzuPhotoOp.run(path) {
             synchronized(lockFor(path)) {
                 val from = out.size
-                try {
+                var settled = true
+                val done = try {
                     block()
                 } finally {
                     val mine = out.subList(from, out.size).toList()
@@ -2041,9 +2133,11 @@ object AzuSafeWrite {
                         try {
                             settle(mine)
                         } catch (_: Exception) {
+                            settled = false
                         }
                     }
                 }
+                if (done && settled) drop()
             }
         }
         safJournalDir()?.listFiles()?.forEach { entry ->
@@ -2070,8 +2164,10 @@ object AzuSafeWrite {
                     // 這一張剛好有另一次存檔正在做的話，等它做完。
                     // azu27 第十一輪（Codex 抽查 A-1）：要換上、要刪原檔之前先認內容——紀錄記的新內容雜湊，對資料夾裡那個名字現在讀到的。
                     // azu27 第十一輪（Codex 抽查 A-4）：連這張照片的操作鎖一起拿，動到的路徑在鎖裡就收尾（locked，見上面）
-                    locked(path) one@{
-                        val proof = AzuDocSwap.Proof(meta) { name -> hashOfDoc(docs, name) }
+                    // azu27 第十四輪（Codex 抽查第十三輪 B）：紀錄看起來不完整（[AzuDocSwap.Record.intact]）：日期一律不信（meta 是 null），
+                    // 也當成原本可能有檔（unsure）——只剩暫存檔的時候改名留著，不當成沒存完的新檔刪掉
+                    locked(path, drop = { entry.delete() }) one@{
+                        val proof = AzuDocSwap.Proof(meta, unsure = record?.intact == false) { name -> hashOfDoc(docs, name) }
 
                         // 改名留著的那次編輯結果要讓相簿看得到。azu27 第十三輪（Codex 抽查第十二輪 A1）：在它現在的名字上再認一次內容，
                         // 證明得了就是那次確認過的完整新內容，照那次登記的收尾——修改時間＝原本＋1 秒（[AzuDocSwap.Meta.newTime]）、
@@ -2083,6 +2179,19 @@ object AzuSafeWrite {
                             if (meta != null && proof.of(name) == AzuDocSwap.Match.YES) {
                                 stampWritten(fileOf(at), meta.newTime, null, meta.beforeTime)
                                 out.add(item(at, meta.newTime, meta.editedTaken, fresh = true))
+                            } else {
+                                out.add(item(at))
+                            }
+                        }
+
+                        // 改名留著的原檔。azu27 第十四輪（Codex 抽查第十三輪 A1）：在它現在的名字上認內容，對得上紀錄記的原檔
+                        // （[AzuDocSwap.Proof.ofOriginal]），就照原檔的值收尾——媒體庫的修改時間維持原本的（改名不動檔案時間）、
+                        // 拍攝時間照原本的（[AzuDocSwap.Meta.taken]），跟放回原檔那條一樣。原本一律只重新掃描：
+                        // Android 8～10 的記憶卡上，沒有 EXIF 的原圖拍攝時間就變成照檔案算的。對不上、讀不到、舊紀錄沒記的照舊只重新掃描
+                        fun keptOriginal(name: String) {
+                            val at = "$parentPath/$name"
+                            if (meta != null && proof.ofOriginal(name) == AzuDocSwap.Match.YES) {
+                                out.add(item(at, meta.beforeTime, meta.taken))
                             } else {
                                 out.add(item(at))
                             }
@@ -2102,8 +2211,8 @@ object AzuSafeWrite {
                             },
                             touched = { touched = true },
                         ) { original, edited ->
-                            // 改了名字的那兩份也要讓相簿看得到（原檔改名不動修改時間，照舊只重新掃描）
-                            out.add(item("$parentPath/$original"))
+                            // 改了名字的那兩份也要讓相簿看得到（原檔見 [keptOriginal]）
+                            keptOriginal(original)
                             if (edited != null) keptEdit(edited)
                             try {
                                 setAside(parentPath, names.target, original, edited)
@@ -2114,7 +2223,7 @@ object AzuSafeWrite {
                             // azu27 第十一輪（Codex 抽查 A-2）：看不出來就整筆留到下次，不能再走到最下面收紀錄那一行——它只看暫存檔和舊檔，
                             // 新內容已經換上、只是目標那一問沒有回答的時候兩個都不在，紀錄一收，修改時間和拍攝時間就再也沒有人補
                             logSaf("記憶卡存檔修復：$did，下次再試 ${names.target}", warn = true)
-                            return@one
+                            return@one false
                         } else {
                             if (did.isNotEmpty()) logSaf("記憶卡存檔修復：$did ${names.target}")
                             val left = AzuDocSwap.leftAfter(
@@ -2140,11 +2249,12 @@ object AzuSafeWrite {
                             // 這次確認不了留著的是不是新內容（讀不到）：紀錄留著，下次開 App 再看（收掉的話就再也補不到時間了）
                             if (left == AzuDocSwap.Left.RETRY) {
                                 logSaf("記憶卡存檔修復：現在確認不了內容，下次再看 ${names.target}", warn = true)
-                                return@one
+                                return@one false
                             }
                         }
-                        // azu27 第九輪（Codex 抽查第 6 項）：暫存檔、換下來的原檔都「確定不在」才收紀錄（原本查詢失敗也算不在）
-                        if (AzuDocSwap.settled(docs, names)) entry.delete()
+                        // azu27 第九輪（Codex 抽查第 6 項）：暫存檔、換下來的原檔都「確定不在」才收紀錄（原本查詢失敗也算不在）。
+                        // azu27 第十四輪：收紀錄在收尾之後（見 [locked]）
+                        AzuDocSwap.settled(docs, names)
                     }
                 }
             } catch (e: Exception) {

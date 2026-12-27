@@ -71,17 +71,22 @@ class AzuSafRecordTest {
         assertEquals("沒多記那一行：跟原本的寫法一模一樣", oldFormat, AzuDocSwap.Record("/storage/1234-5678/DCIM", sample).encode())
         val withMeta = AzuDocSwap.Record("/storage/1234-5678/DCIM", sample, AzuDocSwap.Meta(1L, 2L, "null", "v:3")).encode()
         assertEquals("多記的那一行加在最後面，前四行不變", oldFormat, withMeta.split('\n').take(4).joinToString("\n"))
-        assertEquals(5, withMeta.split('\n').size)
+        // azu27 第十四輪（Codex 抽查第十三輪 B）：有 Meta 的多寫第六行（前五行的 SHA-256），前四行照樣一個字都不差
+        assertEquals(6, withMeta.split('\n').size)
+        assertTrue(withMeta.split('\n')[5].startsWith("k|"))
         assertFalse("不能再有不看結果的寫法", replace.contains("journal?.writeText("))
         assertEquals("紀錄只在這兩處寫：開始前一次、換上前補記一次", 2, Regex("""writeSafRecord\(""").findAll(replace).count())
         assertEquals("兩處寫的都是 Record，沒有別的寫法", 2, Regex("""writeSafRecord\(journal, AzuDocSwap\.Record\(parentPath, names, meta""").findAll(replace).count())
         assertTrue(
             "換上前補記的那一次也要看結果",
             replace.contains(
+                // azu27 第十四輪（Codex 抽查第十三輪 A1）跟著換成更嚴的：同一次補記也要記原檔的大小和雜湊（寫入前核對過的就用那個、
+                // 沒有才讀一次；原本沒有檔的不記），讀不到記 -1 和空字串、照樣換
                 "                ready = {\n" +
                     "                    val now = hashOfDoc(docs, names.tmp)\n" +
+                    "                    val before = if (existed) beforeHash ?: hashOfDoc(docs, target.name) else null\n" +
                     "                    now != null && journal != null &&\n" +
-                    "                        writeSafRecord(journal, AzuDocSwap.Record(parentPath, names, meta.copy(newSize = now.size, newSha = now.sha)).encode())\n" +
+                    "                        writeSafRecord(journal, AzuDocSwap.Record(parentPath, names, meta.copy(newSize = now.size, newSha = now.sha, beforeSize = before?.size ?: -1L, beforeSha = before?.sha ?: \"\")).encode())\n" +
                     "                },\n",
             ),
         )
@@ -92,13 +97,17 @@ class AzuSafRecordTest {
         assertTrue(part in 0 until read)
         // 原本的位置有了別的檔：改了名字的那兩份要重新掃描、要告訴使用者
         // azu27 第十一輪（Codex 抽查 A-1）：recover 多了「認內容」的參數，這一行跟著換成更嚴的——除了原本的回呼，還要真的把認內容的交進去
-        assertTrue(recover.contains("val proof = AzuDocSwap.Proof(meta) { name -> hashOfDoc(docs, name) }"))
+        // azu27 第十四輪（Codex 抽查第十三輪 B）：認內容的多帶「紀錄完不完整」（不完整的當成原本可能有檔）
+        assertTrue(recover.contains("val proof = AzuDocSwap.Proof(meta, unsure = record?.intact == false) { name -> hashOfDoc(docs, name) }"))
         assertTrue(recover.contains("val did = AzuDocSwap.recover(\n                            docs, names, proof,"))
         assertTrue(recover.contains("                        ) { original, edited ->\n                            // 改了名字的那兩份也要讓相簿看得到"))
         // azu27 第十輪：救回回傳的不再只是路徑，每個路徑連「媒體庫怎麼收尾」一起回傳，這一行跟著換成更嚴的——
         // 原檔、那次編輯的結果兩個改了名字的都要在清單裡（原本只釘原檔那一個），而且只重新掃描、不帶任何時間和拍攝時間
         // （AzuSafRound10Test 的 placeTakenByAnotherFile… 拿真的資料夾整段跑過：三個路徑都在、都沒有強制寫任何值）
-        assertTrue(recover.contains("out.add(item(\"\$parentPath/\$original\"))"))
+        // azu27 第十四輪（Codex 抽查第十三輪 A1）換成更嚴的：改名留著的原檔交給 keptOriginal——內容對得上紀錄記的原檔才照原檔的值收尾，
+        // 其他照舊只重新掃描（行為見 AzuSafRound14Test 的 a1_*）
+        assertTrue(recover.contains("                            keptOriginal(original)\n                            if (edited != null) keptEdit(edited)"))
+        assertTrue(recover.contains("if (meta != null && proof.ofOriginal(name) == AzuDocSwap.Match.YES) {\n                                out.add(item(at, meta.beforeTime, meta.taken))"))
         // azu27 第十三輪（Codex 抽查第十二輪 A1）：改名留著的新內容交給 keptEdit——證明得了是完整新內容的照登記的日期收尾，
         // 證明不了的照舊只重新掃描（行為見 AzuSafRound10Test 的 placeTakenByAnotherFile…、AzuSafRound13Test 的 a1_*）
         assertTrue(recover.contains("if (edited != null) keptEdit(edited)"))

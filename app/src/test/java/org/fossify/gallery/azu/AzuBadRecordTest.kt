@@ -980,16 +980,21 @@ class AzuBadRecordTest {
         // 換成更嚴的：照舊問 uses()，而且「在不在」要用分三種的 tmpSeen（看得到的才刪、刪成了才算不在），結果交給 keepsTmpEntry；
         // 這幾行裡不准再直接問 File.isFile／exists（行為在最下面「暫存檔一時看不到」那幾項）
         val leftovers = safe.substringAfter("    fun cleanupLeftovers(").substringBefore("    private fun keepsTmpEntry(")
+        // azu27 第十四輪（Codex 抽查第十三輪 A5）：「有沒有補抄紀錄」和「要不要等」中間多了一段（補抄紀錄壞了照暫存檔紀錄處理，
+        // rescueBrokenCopy），兩行拆開釘，再要求順序：先問補抄紀錄 → 壞了的另外處理 → 問要不要等 → 看在不在、刪
         val asks = leftovers.indexOf(
-            "                val copying = copyJournalFor(tmp)?.exists() == true\n" +
-                "                val waiting = copying || AzuDirectJournal.uses(tmp)\n",
+            "                val copyEntry = copyJournalFor(tmp)\n" +
+                "                val copying = copyEntry?.exists() == true\n",
         )
+        val broken = leftovers.indexOf("                        rescueBrokenCopy(tmp, copyEntry!!, entry, setAside)\n")
+        val waits = leftovers.indexOf("                val waiting = copying || AzuDirectJournal.uses(tmp)\n")
+        if (!(asks in 0 until broken && broken < waits)) wrong.add("照片資料夾的暫存檔：壞掉的補抄紀錄")
         val acts = leftovers.indexOf(
             "                var seen = if (isOurTmp(tmp)) tmpSeen(tmp) else AzuDocSwap.Seen.NO\n" +
                 "                if (seen == AzuDocSwap.Seen.YES && !waiting && tmp.delete()) seen = AzuDocSwap.Seen.NO\n" +
                 "                if (keepsTmpEntry(tmp, copying, seen)) return@forEach\n",
         )
-        if (asks < 0 || acts < asks) wrong.add("照片資料夾的暫存檔")
+        if (asks < 0 || acts < waits) wrong.add("照片資料夾的暫存檔")
         val tmpLines = leftovers.substringAfter("journalDir?.listFiles()?.forEach")
         if (tmpLines.contains("tmp.isFile") || tmpLines.contains("tmp.exists()")) wrong.add("照片資料夾的暫存檔：直接問檔案在不在")
         assertEquals("清理的接線", emptyList<String>(), wrong)
@@ -1127,17 +1132,29 @@ class AzuBadRecordTest {
     }
 
     @Test
-    fun cleanup_aCopyRecordThatReadsButIsNotARecord_isDroppedAsBefore() {
-        // 對照組：讀得出來、但內容不是紀錄的照舊收掉（上一項不是靠「一律不刪」過的）
+    fun cleanup_aCopyRecordThatReadsButIsNotARecord_isDroppedOnceTheEditIsSavedOut() {
+        // 對照組：讀得出來、但內容不是紀錄的不會一直留著（上一項不是靠「一律不刪」過的）。
+        // azu27 第十四輪（Codex 抽查第十三輪 A5）改嚴：原本這裡要求「照舊直接收掉」——同一次清理接著就把它護著的暫存檔
+        // 當一般殘留刪掉（原本這項沒看暫存檔）。現在暫存檔紀錄還靠它護著的，先把那次編輯的結果另存出去才收，暫存檔也是另存好才刪；
+        // 沒有人靠它的照舊直接收（見 AzuSafRound14Test 的 a5_*）
         photo()
-        val (left, _) = photoFolderTmp()
+        val (left, entry) = photoFolderTmp()
         val record = copyRecordOf(left).apply {
             parentFile!!.mkdirs()
             writeText("這不是紀錄")
             setLastModified(System.currentTimeMillis() - 2 * day)
         }
+        val saved = ArrayList<Pair<String, ByteArray>>()
+        AzuSafeWrite.exporter = { r ->
+            saved.add(r.name to r.file.readBytes())
+            AzuRescueCopy.Result("Pictures/阿梓相簿救回", r.name)
+        }
         AzuSafeWrite.cleanupLeftovers()
+        assertEquals(listOf("IMG_K-編輯後-可能不完整.jpg"), saved.map { it.first })
+        assertArrayEquals("另存的是那次編輯的結果", edited, saved.single().second)
         assertFalse(record.exists())
+        assertFalse(entry.exists())
+        assertFalse("另存好了才刪", left.exists())
     }
 
     // ================================================================ azu27 第十二輪（Codex 抽查 A-5）：暫存檔一時看不到

@@ -313,7 +313,14 @@ class AzuSafRound10Test {
         assertEquals(full, got.meta)
         assertEquals(names, got.names)
         assertEquals("/storage/1234-5678/DCIM/Camera", got.parentPath)
-        assertEquals("寫出來的也是這個樣子", line, full.encode())
+        // azu27 第十四輪（Codex 抽查第十三輪 A1）：寫出來的換成 m2——最後多原檔的大小和雜湊兩欄（沒記是 -1 和空字串）；m1 照樣讀（上面）
+        assertEquals("寫出來的是 m2", "m2" + line.removePrefix("m1") + "|-1|", full.encode())
+        val before = full.copy(beforeSize = 12L, beforeSha = "b".repeat(64))
+        val line2 = "m2" + line.removePrefix("m1") + "|12|" + "b".repeat(64)
+        assertEquals(line2, before.encode())
+        assertEquals(before, AzuDocSwap.Meta.decode(line2))
+        assertTrue(before.hasBefore)
+        assertFalse(full.hasBefore)
     }
 
     @Test
@@ -1223,10 +1230,12 @@ class AzuSafRound10Test {
         assertEquals(listOf(listOf(card.path, "乙.jpg", "乙-原圖.jpg", "乙-編輯後.jpg")), told)
         assertEquals(setOf("乙-原圖.jpg", "乙-編輯後.jpg"), items.map { File(it.path).name }.toSet())
         assertEquals(2, items.size)
+        // azu27 第十四輪（Codex 抽查第十三輪 A1）改嚴：原本要求改名留著的原檔只重新掃描（時間 0、不登記）——Android 8～10 的記憶卡上，
+        // 沒有 EXIF 的原圖拍攝時間就變成照檔案算的。現在內容對得上紀錄記的原檔，照原檔的值收尾：修改時間維持原本的、拍攝時間照乙原本的
         val original = items.single { File(it.path).name == "乙-原圖.jpg" }
-        assertEquals(0L, original.time)
-        assertNull(original.plan.keep)
-        assertNull(original.plan.check)
+        assertEquals(t0, original.time)
+        assertEquals(Taken.Value(1500000000000L), original.plan.keep)
+        assertEquals(Taken.Value(1500000000000L), original.plan.check)
         assertTrue(original.plan.scan)
         assertEquals("原檔改名不動修改時間", t0, File(card, "乙-原圖.jpg").lastModified())
         val edited = items.single { File(it.path).name == "乙-編輯後.jpg" }
@@ -1330,15 +1339,17 @@ class AzuSafRound10Test {
         // azu27 第十一輪（A-4）：鎖從「只有寫入鎖」換成「操作鎖在外、寫入鎖在裡」（locked），兩樣都釘
         pin(
             recoverIn, "救回：一筆紀錄在這張照片的操作鎖、寫入鎖裡做",
-            "fun locked(path: String, block: () -> Unit) = AzuPhotoOp.run(path) {\n            synchronized(lockFor(path)) {",
+            // azu27 第十四輪（Codex 抽查第十三輪 B）：多一個收紀錄的 drop，收尾做完才收
+            "fun locked(path: String, drop: () -> Unit, block: () -> Boolean) = AzuPhotoOp.run(path) {\n            synchronized(lockFor(path)) {",
         )
         // azu27 第十三輪（Codex 抽查第十二輪 A1、A3）：認內容和交換救回中間多了兩段（改名留著的那一份怎麼收尾 keptEdit、
         // 這次有沒有動到目標 touched），拆成兩根釘子，再要求順序：鎖 → 認內容 → keptEdit → touched → 交換救回，都在同一把鎖裡
-        pin(recoverIn, "救回：一筆紀錄整段在鎖裡，先認內容", "locked(path) one@{\n                        val proof = AzuDocSwap.Proof(meta) { name -> hashOfDoc(docs, name) }\n")
+        // azu27 第十四輪：鎖多帶收紀錄的 drop、認內容多帶紀錄完不完整（見 AzuSafRound14Test 的 b1_*、b2_*）
+        pin(recoverIn, "救回：一筆紀錄整段在鎖裡，先認內容", "locked(path, drop = { entry.delete() }) one@{\n                        val proof = AzuDocSwap.Proof(meta, unsure = record?.intact == false) { name -> hashOfDoc(docs, name) }\n")
         pin(recoverIn, "救回：記下有沒有動到目標，接著交換救回", "var touched = false\n                        val did = AzuDocSwap.recover(\n                            docs, names, proof,")
         run {
-            val lock = recoverIn.indexOf("locked(path) one@{")
-            val proof = recoverIn.indexOf("val proof = AzuDocSwap.Proof(meta)")
+            val lock = recoverIn.indexOf("locked(path, drop = { entry.delete() }) one@{")
+            val proof = recoverIn.indexOf("val proof = AzuDocSwap.Proof(meta, unsure = record?.intact == false)")
             val kept = recoverIn.indexOf("fun keptEdit(name: String) {")
             val touched = recoverIn.indexOf("var touched = false")
             val call = recoverIn.indexOf("val did = AzuDocSwap.recover(")
