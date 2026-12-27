@@ -462,7 +462,7 @@ class AzuSafRound9Test {
     }
 
     @Test
-    fun replace_cannotSwap_andCannotRemoveItsOwnTemp_theRecordStays_andRecoveryCleansUpLater() {
+    fun replace_cannotSwap_andCannotRemoveItsOwnTemp_theRecordStays_andRecoveryKeepsTheEditLater() {
         val d = docs(names.target to old)
         val r = AzuDocSwap.replace(
             d, names, verify = good,
@@ -477,16 +477,25 @@ class AzuSafRound9Test {
         assertEquals(setOf("a.jpg", names.tmp), d.files.keys)
         assertArrayEquals(old, d.files["a.jpg"])
         assertFalse(AzuDocSwap.settled(d, names))
-        // 下次開 App 查得到了：照紀錄把沒用到的暫存檔收掉，原檔沒動，紀錄才收
+        // 下次開 App 查得到了。
+        // azu27 第十二輪（Codex 抽查 A-1）：這裡原本釘的是「把沒用到的暫存檔刪掉」。可是「目標在、暫存檔也在」不只這一種來路——
+        // 救回時原檔救出來了、暫存檔自己改名失敗的，下次開 App 也是這個樣子，那次編輯唯一的一份就被刪了。
+        // 現在目標證明不了是那次的新內容就不刪：改成看得到的名字留著、告訴使用者，原檔沒動，紀錄才收。
+        // 換成更嚴的：那一份的內容要原封不動留在新名字上，而且有通知
         d.blind = { false }
-        assertEquals("刪掉沒用到的暫存檔", AzuDocSwap.recover(d, names, proofOf(d)))
-        assertEquals(mapOf("a.jpg" to old.toList()), snapshot(d))
+        val kept = ArrayList<Pair<String, Boolean>>()
+        assertEquals(AzuDocSwap.DID_KEEP_EDITED, AzuDocSwap.recover(d, names, proofOf(d), kept = { name, gone -> kept.add(name to gone) }))
+        assertEquals(mapOf("a.jpg" to old.toList(), "a-編輯後.jpg" to new.toList()), snapshot(d))
+        assertEquals(listOf("a-編輯後.jpg" to false), kept)
         assertTrue(AzuDocSwap.settled(d, names))
     }
 
     @Test
     fun ordinarySaves_andOrdinaryRecovery_areUnchanged() {
-        // 查得到的時候跟原本一樣：換上、存成新檔、放回、收殘留
+        // 查得到的時候跟原本一樣：換上、存成新檔、放回、收殘留。
+        // azu27 第十二輪（Codex 抽查 A-1）：「還沒開始換、多了暫存檔」那一種原本釘的是刪掉暫存檔；現在目標證明不了是那次的新內容
+        // 就不刪，改成看得到的名字留著（理由見 replace_cannotSwap_andCannotRemoveItsOwnTemp_theRecordStays_andRecoveryKeepsTheEditLater）。
+        // 下面兩張表的那一行跟著換：多比那一份的內容還在
         val there = docs(names.target to old)
         assertEquals(AzuSafeWrite.Result.OK, AzuDocSwap.replace(there, names, verify = good, prepare = { true }, write = write(new)))
         assertEquals(mapOf("a.jpg" to new.toList()), snapshot(there))
@@ -497,7 +506,7 @@ class AzuSafRound9Test {
         val expected: Map<String, Pair<String, Map<String, List<Byte>>>> = mapOf(
             "原檔已經改成舊檔名、新內容還在暫存檔名" to ("換上新內容" to mapOf("a.jpg" to new.toList())),
             "已經換上、舊檔還沒刪" to ("刪掉換下來的舊檔" to mapOf("a.jpg" to new.toList())),
-            "還沒開始換、多了暫存檔" to ("刪掉沒用到的暫存檔" to mapOf("a.jpg" to old.toList())),
+            "還沒開始換、多了暫存檔" to (AzuDocSwap.DID_KEEP_EDITED to mapOf("a.jpg" to old.toList(), "a-編輯後.jpg" to new.toList())),
             "只剩舊檔名的原檔" to ("放回原檔" to mapOf("a.jpg" to old.toList())),
             "只剩暫存檔" to ("刪掉沒存完的新檔" to emptyMap()),
             ONLY_TMP_OF_A_PHOTO to ("原檔不在了，那次編輯的結果改名留著" to mapOf("a-編輯後.jpg" to new.toList())),
@@ -543,7 +552,7 @@ class AzuSafRound9Test {
         val expected: Map<String, Pair<String, Map<String, List<Byte>>>> = mapOf(
             "原檔已經改成舊檔名、新內容還在暫存檔名" to ("換上新內容" to mapOf("a.jpg" to new.toList())),
             "已經換上、舊檔還沒刪" to ("刪掉換下來的舊檔" to mapOf("a.jpg" to new.toList())),
-            "還沒開始換、多了暫存檔" to ("刪掉沒用到的暫存檔" to mapOf("a.jpg" to old.toList())),
+            "還沒開始換、多了暫存檔" to (AzuDocSwap.DID_KEEP_EDITED to mapOf("a.jpg" to old.toList(), "a-編輯後.jpg" to new.toList())),
             "三個都在（原本的位置後來有了別的檔）" to
                 ("原本的位置有別的檔，原檔改名留著" to mapOf("a.jpg" to theirs.toList(), "a-原圖.jpg" to old.toList(), "a-編輯後.jpg" to new.toList())),
             "只剩舊檔名的原檔" to ("放回原檔" to mapOf("a.jpg" to old.toList())),

@@ -321,9 +321,23 @@ object AzuDocSwap {
                     }
                 }
             }
-            hasTarget && hasTmp -> {
+            // azu27 第十二輪（Codex 抽查 A-1）：目標在、暫存檔也在（舊檔不在）。原本一律當成「沒用到的暫存檔」直接刪掉，連內容都沒看——
+            // 可是上面幾條把原檔救出來之後（原檔改名留著、原檔放回原位），暫存檔自己改名失敗的，下次開 App 看到的就是這個樣子：
+            // 那次編輯唯一的一份就這樣被刪掉。
+            // 現在：目標證明得了就是那次確認過的新內容（暫存檔是多的一份）才刪；證明不了的不刪，改成看得到的名字留著並告訴使用者。
+            // 這次改不成就不動：紀錄因為暫存檔還在不會收（[settled]），下次開 App 再試。
+            // 還沒開始換就被砍掉的（目標是沒動過的原檔、暫存檔是還沒換上的那次編輯）也走這裡：一樣留著，不再默默刪掉
+            hasTarget && hasTmp -> if (proof.of(names.target) == Match.YES) {
                 docs.delete(names.tmp)
                 "刪掉沒用到的暫存檔"
+            } else {
+                val edited = moveAside(docs, names.tmp, editedAsideName(names.target, proof.of(names.tmp)))
+                if (edited == null) {
+                    DID_NOT_MOVE_EDITED
+                } else {
+                    kept(edited, false)
+                    DID_KEEP_EDITED
+                }
             }
             // 只剩暫存檔，而紀錄記著這個位置原本有檔：原檔（兩個名字都）不在了，暫存檔可能是唯一剩下的一份——不刪，改成看得到的名字留著
             hasTmp && proof.hadTarget -> {
@@ -349,6 +363,12 @@ object AzuDocSwap {
 
     /** [recover] 的回傳值：換下來的原檔改回原本的檔名了（內容沒動過） */
     const val DID_PUT_BACK = "放回原檔"
+
+    /** [recover] 的回傳值（azu27 第十二輪）：目標不是那次的新內容，暫存檔（那次編輯的結果）改成看得到的名字留著了 */
+    const val DID_KEEP_EDITED = "那次編輯的結果改名留著"
+
+    /** [recover] 的回傳值（azu27 第十二輪）：同上，但這次沒改成名字——暫存檔沒動、紀錄留著，下次開 App 再試 */
+    const val DID_NOT_MOVE_EDITED = "那次編輯的結果這次沒改成名字，沒動"
 
     /** [recover] 做完之後，目標位置現在留著的是哪一份（[leftAfter]） */
     enum class Left {

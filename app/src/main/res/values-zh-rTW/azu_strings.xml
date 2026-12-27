@@ -445,7 +445,7 @@
     <string name="azu_direct_record_unreadable">有 %1$d 筆存檔紀錄讀不懂，沒辦法自動檢查那次存檔有沒有存完。如果有照片打不開或不完整，存檔前的版本稍後會存到「%2$s」，檔名是當時的日期和時間</string>
     <string name="azu_direct_bad_exported">存檔紀錄讀不懂的那次存檔，App 裡還留著 %1$d 個暫存檔，已經另存到「%2$s」，檔名是當時的日期和時間。裡面可能有那次編輯的結果，也可能有沒存完的檔</string>
     <string name="azu_direct_saf_set_aside">「%1$s」上次存到一半被中斷，現在確認不了這個位置的檔就是那次存的結果（可能之後又有了別的檔），所以沒有動它。原本的照片改名成「%2$s」，放在同一個資料夾（%3$s）</string>
-    <string name="azu_direct_saf_edited_aside">「%1$s」上次存到一半被中斷，確認不了那次編輯的結果是完整的，所以沒有換上，原本的照片還在原位。那次編輯的結果改名成「%2$s」，放在同一個資料夾（%3$s）</string>
+    <string name="azu_direct_saf_edited_aside">「%1$s」上次存到一半被中斷，那次編輯的結果沒有換上去，原本的照片沒有被蓋掉。那次編輯的結果沒有刪，改名成「%2$s」，放在同一個資料夾（%3$s）</string>
     <string name="azu_direct_saf_edited_only">「%1$s」上次存到一半被中斷，之後原本的照片不在了。那次編輯的結果沒有刪，改名成「%2$s」，放在同一個資料夾（%3$s）</string>
     <string name="azu_direct_saf_set_aside_edited">那次編輯的結果改名成「%1$s」，也在同一個資料夾</string>
     <string name="azu_direct_recovered_time">上次存到一半被中斷的照片裡，有 %1$d 張內容沒問題，但修改時間改不上去。下次開 App 會再試一次</string>

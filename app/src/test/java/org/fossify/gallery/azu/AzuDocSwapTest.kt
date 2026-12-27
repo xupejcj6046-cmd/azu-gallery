@@ -125,15 +125,24 @@ class AzuDocSwapTest {
     }
 
     @Test
-    fun killedBeforeSwap_recoveryRemovesTempOnly() {
+    fun killedBeforeSwap_recoveryLeavesTheOriginalAlone_andKeepsTheFinishedEditUnderAVisibleName() {
+        // azu27 第十二輪（Codex 抽查 A-1）：換掉原本的 killedBeforeSwap_recoveryRemovesTempOnly，換成更嚴的。
+        // 原本釘的是「目標在、暫存檔也在就刪掉暫存檔」。同一個樣子（目標在、暫存檔在、舊檔不在）也可能是上一次開 App 把原檔放回原位、
+        // 暫存檔卻沒改成名字留下來的——那時暫存檔是那次編輯唯一的一份。兩種從檔案分不出來，所以證明不了目標就是那次的新內容就不刪：
+        // 原檔照樣不動（原本釘的那一半還在），寫好的那一份改成看得到的名字留著、要告訴使用者，而且什麼都沒刪
         val docs = FakeDocs(killAtRename = 1).apply { files["a.jpg"] = "old".toByteArray() }
         try {
             AzuDocSwap.replace(docs, names, good, { true }, write("new".toByteArray()))
         } catch (e: Killed) {
         }
-        AzuDocSwap.recover(docs, names, proofOf(docs))
-        assertArrayEquals("old".toByteArray(), docs.files["a.jpg"])
-        assertEquals(setOf("a.jpg"), docs.files.keys)
+        docs.killAtRename = -1
+        assertEquals(setOf("a.jpg", names.tmp), docs.files.keys)
+        assertEquals(AzuDocSwap.DID_KEEP_EDITED, launch(docs))
+        assertArrayEquals("原檔沒動", "old".toByteArray(), docs.files["a.jpg"])
+        assertArrayEquals("寫好的那一份還在", "new".toByteArray(), docs.files[asideEdited])
+        assertEquals("沒有少、也沒有多", setOf("a.jpg", asideEdited), docs.files.keys)
+        assertEquals("要告訴使用者（原檔還在）", listOf(asideEdited to false), keptNames)
+        assertTrue("處理完了：紀錄可以收", AzuDocSwap.settled(docs, names))
     }
 
     @Test
@@ -413,5 +422,167 @@ class AzuDocSwapTest {
         )
         assertEquals(AzuSafeWrite.Result.FAILED, r)
         assertEquals(setOf("a.jpg"), docs.files.keys)
+    }
+
+    // ---------------------------------------------------------------- azu27 第十二輪（Codex 抽查 A-1）：目標在、暫存檔也在（舊檔不在）
+
+    private val keptNames = ArrayList<Pair<String, Boolean>>()
+
+    /** 開一次 App */
+    private fun launch(docs: FakeDocs, proof: AzuDocSwap.Proof = proofOf(docs)): String =
+        AzuDocSwap.recover(docs, names, proof, kept = { name, gone -> keptNames.add(name to gone) }) { _, _ -> }
+
+    private val asideEdited = "a-編輯後.jpg"
+    private val asideUnsure = "a-編輯後-可能不完整.jpg"
+
+    @Test
+    fun twoLaunches_originalPutBack_tempCouldNotBeRenamed_theNextLaunchDoesNotDeleteIt() {
+        // 兩次改名中間被砍掉，之後暫存檔壞了。第一次開 App：原檔放回原位，暫存檔要改名留著卻改不了
+        val docs = FakeDocs().apply {
+            files[names.tmp] = "damaged".toByteArray()
+            files[names.old] = "old".toByteArray()
+            refuse = { it == names.tmp }
+        }
+        assertEquals(AzuDocSwap.DID_PUT_BACK, launch(docs))
+        assertEquals(setOf("a.jpg", names.tmp), docs.files.keys)
+        assertTrue(keptNames.isEmpty())
+        assertFalse("暫存檔還在：紀錄不能收", AzuDocSwap.settled(docs, names))
+        // 第二次開 App，改得了名了（原本：目標在、暫存檔在 → 直接刪掉暫存檔）
+        docs.refuse = { false }
+        assertEquals(AzuDocSwap.DID_KEEP_EDITED, launch(docs))
+        assertEquals(setOf("a.jpg", asideUnsure), docs.files.keys)
+        assertArrayEquals("那次編輯唯一的一份還在", "damaged".toByteArray(), docs.files[asideUnsure])
+        assertArrayEquals("old".toByteArray(), docs.files["a.jpg"])
+        assertEquals(listOf(asideUnsure to false), keptNames)
+        assertTrue("都收好了，紀錄才收", AzuDocSwap.settled(docs, names))
+    }
+
+    @Test
+    fun twoLaunches_tempStillCannotBeRenamed_isLeftAlone_andTheRecordStays_untilItCan() {
+        val docs = FakeDocs().apply {
+            files[names.tmp] = "damaged".toByteArray()
+            files[names.old] = "old".toByteArray()
+            refuse = { it == names.tmp }
+        }
+        launch(docs)
+        // 第二次還是改不了：不刪、不說，紀錄留著
+        assertEquals(AzuDocSwap.DID_NOT_MOVE_EDITED, launch(docs))
+        assertArrayEquals("damaged".toByteArray(), docs.files[names.tmp])
+        assertArrayEquals("old".toByteArray(), docs.files["a.jpg"])
+        assertEquals(setOf("a.jpg", names.tmp), docs.files.keys)
+        assertTrue(keptNames.isEmpty())
+        assertFalse(AzuDocSwap.settled(docs, names))
+        // 第三次改得了
+        docs.refuse = { false }
+        assertEquals(AzuDocSwap.DID_KEEP_EDITED, launch(docs))
+        assertArrayEquals("damaged".toByteArray(), docs.files[asideUnsure])
+        assertEquals(listOf(asideUnsure to false), keptNames)
+        assertTrue(AzuDocSwap.settled(docs, names))
+    }
+
+    @Test
+    fun twoLaunches_placeTaken_originalSetAside_tempCouldNotBeRenamed_theNextLaunchKeepsTheEditToo() {
+        // 三個都在（原本的位置後來有了別的檔）。第一次開 App：原檔改名留著，暫存檔改不了名
+        val docs = FakeDocs().apply {
+            files["a.jpg"] = "someone else's".toByteArray()
+            files[names.tmp] = "new".toByteArray()
+            files[names.old] = "old".toByteArray()
+            refuse = { it == names.tmp }
+        }
+        launch(docs)
+        assertEquals(setOf("a.jpg", "a-原圖.jpg", names.tmp), docs.files.keys)
+        // 第二次開 App（原本：別人的檔在、暫存檔在 → 直接刪掉暫存檔）
+        docs.refuse = { false }
+        assertEquals(AzuDocSwap.DID_KEEP_EDITED, launch(docs))
+        assertEquals(setOf("a.jpg", "a-原圖.jpg", asideEdited), docs.files.keys)
+        assertArrayEquals("認得出是確認過的那一份：檔名不標可能不完整", "new".toByteArray(), docs.files[asideEdited])
+        assertArrayEquals("別人放的不動", "someone else's".toByteArray(), docs.files["a.jpg"])
+        assertArrayEquals("old".toByteArray(), docs.files["a-原圖.jpg"])
+        assertEquals(listOf(asideEdited to false), keptNames)
+        assertTrue(AzuDocSwap.settled(docs, names))
+    }
+
+    @Test
+    fun twoLaunches_verifiedTempThatCouldNotBeSwappedIn_isKeptAsTheEdit() {
+        // 暫存檔就是確認過的新內容，可是換不上（改不了名）：第一次開 App 把原檔放回原位
+        val docs = FakeDocs().apply {
+            files[names.tmp] = "new".toByteArray()
+            files[names.old] = "old".toByteArray()
+            refuse = { it == names.tmp }
+        }
+        assertEquals(AzuDocSwap.DID_PUT_BACK, launch(docs))
+        assertEquals(setOf("a.jpg", names.tmp), docs.files.keys)
+        docs.refuse = { false }
+        assertEquals(AzuDocSwap.DID_KEEP_EDITED, launch(docs))
+        assertArrayEquals("new".toByteArray(), docs.files[asideEdited])
+        assertArrayEquals("原檔沒有被換掉", "old".toByteArray(), docs.files["a.jpg"])
+        assertEquals(setOf("a.jpg", asideEdited), docs.files.keys)
+    }
+
+    @Test
+    fun targetAndTemp_targetIsTheVerifiedNewContent_onlyThenTheTempIsDeleted() {
+        val docs = FakeDocs().apply {
+            files["a.jpg"] = "new".toByteArray()
+            files[names.tmp] = "new".toByteArray()
+        }
+        assertEquals("刪掉沒用到的暫存檔", launch(docs))
+        assertEquals(setOf("a.jpg"), docs.files.keys)
+        assertTrue("多的一份收掉，不用說", keptNames.isEmpty())
+        assertTrue(AzuDocSwap.settled(docs, names))
+    }
+
+    @Test
+    fun targetAndTemp_targetCannotBeProven_theTempIsNeverDeleted() {
+        // 目標是別的內容、現在讀不到、舊紀錄沒記那次的新內容：三種都證明不了，暫存檔都不刪
+        fun docs() = FakeDocs().apply {
+            files["a.jpg"] = "new".toByteArray()
+            files[names.tmp] = "the edit".toByteArray()
+        }
+        val other = docs().apply { files["a.jpg"] = "not the new content".toByteArray() }
+        assertEquals(AzuDocSwap.DID_KEEP_EDITED, launch(other))
+        assertArrayEquals("the edit".toByteArray(), other.files[asideUnsure])
+        // 目標現在讀不到（暫存檔讀得到）
+        val unreadable = docs()
+        val recorded = "new".toByteArray()
+        val cannotReadTarget = AzuDocSwap.Proof(AzuDocSwap.Meta(1000L, 2000L, "-", "-", recorded.size.toLong(), AzuHash.sha256(recorded))) { name ->
+            if (name == "a.jpg") null else unreadable.open(name)?.use { it.readBytes() }?.let { AzuHash.Copied(it.size.toLong(), AzuHash.sha256(it)) }
+        }
+        assertEquals(AzuDocSwap.DID_KEEP_EDITED, launch(unreadable, cannotReadTarget))
+        assertArrayEquals("the edit".toByteArray(), unreadable.files[asideUnsure])
+        assertArrayEquals("目標沒動", "new".toByteArray(), unreadable.files["a.jpg"])
+        // 舊紀錄（沒有多記的那一行）
+        val legacy = docs()
+        assertEquals(AzuDocSwap.DID_KEEP_EDITED, launch(legacy, AzuDocSwap.Proof(null) { throw AssertionError("舊紀錄沒得比，不用讀") }))
+        assertArrayEquals("the edit".toByteArray(), legacy.files[asideUnsure])
+        assertEquals(3, keptNames.size)
+    }
+
+    @Test
+    fun targetAndTemp_theVisibleNameIsNeverTakenFromAnotherFile() {
+        val docs = FakeDocs().apply {
+            replacesOnRename = true
+            files["a.jpg"] = "old".toByteArray()
+            files[names.tmp] = "new".toByteArray()
+            files[asideEdited] = "user's own".toByteArray()
+        }
+        assertEquals(AzuDocSwap.DID_KEEP_EDITED, launch(docs))
+        assertArrayEquals("原本就叫這個名字的不能被蓋掉", "user's own".toByteArray(), docs.files[asideEdited])
+        assertArrayEquals("new".toByteArray(), docs.files["a-編輯後(1).jpg"])
+        assertEquals(listOf("a-編輯後(1).jpg" to false), keptNames)
+    }
+
+    @Test
+    fun targetAndTemp_whenTheTempCannotBeSeen_nothingIsTouched() {
+        // 暫存檔查不出來在不在：這次什麼都不做（不會因為「看起來只有目標」就把紀錄收掉）
+        val docs = FakeDocs().apply {
+            files["a.jpg"] = "old".toByteArray()
+            files[names.tmp] = "new".toByteArray()
+        }
+        val blind = object : AzuDocSwap.Docs by docs {
+            override fun seen(name: String): AzuDocSwap.Seen = if (name == names.tmp) AzuDocSwap.Seen.UNKNOWN else docs.seen(name)
+        }
+        assertEquals(AzuDocSwap.UNSURE, AzuDocSwap.recover(blind, names, proofOf(docs), kept = { _, _ -> throw AssertionError("不該叫") }) { _, _ -> })
+        assertEquals(setOf("a.jpg", names.tmp), docs.files.keys)
+        assertFalse(AzuDocSwap.settled(blind, names))
     }
 }

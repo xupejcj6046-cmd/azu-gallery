@@ -1130,23 +1130,38 @@ class AzuSafRound10Test {
     }
 
     @Test
-    fun killedBeforeTheFirstRename_theOriginalStays_andIsOnlyRescanned() {
-        // 新內容寫好、雜湊也記了，還沒改任何檔名就被砍掉：原檔沒動；多出來的暫存檔收掉，媒體庫只重新掃描、不寫任何值
+    fun killedBeforeTheFirstRename_theOriginalStays_theFinishedEditIsKept_andBothAreOnlyRescanned() {
+        // azu27 第十二輪（Codex 抽查 A-1）：換掉原本的 killedBeforeTheFirstRename_theOriginalStays_andIsOnlyRescanned，換成更嚴的。
+        // 原本釘的是「多出來的暫存檔收掉」。目標在、暫存檔也在的樣子，也可能是上一次開 App 把原檔放回原位、暫存檔沒改成名字留下來的
+        // （那時它是那次編輯唯一的一份），從檔案分不出來——所以證明不了目標就是那次的新內容，就不刪暫存檔。
+        // 新內容寫好、雜湊也記了，還沒改任何檔名就被砍掉：原檔沒動（內容、修改時間；原本釘的那一半還在）；寫好的那一份改成看得到的名字
+        // 留著、告訴使用者一次；一個檔都沒刪；兩個檔在媒體庫都只重新掃描、不寫任何值（原本只看原檔那一筆）
         val f = photo()
         savingAOverB(f)
         killedAtRename(f, 1)
         assertTrue(recordOf().meta!!.hasContent)
         assertEquals(2, card.list()!!.size)
-        val items = relaunch()
+        val docs = DirDocs(card)
+        val told = ArrayList<List<Any>>()
+        val items = relaunch(docs = docs, edited = { dir, target, edited, gone -> told.add(listOf(dir, target, edited, gone)) })
         assertArrayEquals(old, f.readBytes())
         assertEquals(t0, f.lastModified())
-        assertEquals(setOf("乙.jpg"), card.list()!!.toSet())
-        val item = items.single()
-        assertEquals(f, File(item.path))
-        assertEquals(0L, item.time)
-        assertNull(item.plan.keep)
-        assertNull(item.plan.check)
+        val kept = File(card, "乙-編輯後.jpg")
+        assertArrayEquals("寫好的那一份還在", new, kept.readBytes())
+        assertEquals(setOf("乙.jpg", kept.name), card.list()!!.toSet())
+        assertTrue("一個都沒刪", docs.deleted.isEmpty())
+        assertEquals("要告訴使用者", listOf(listOf<Any>(card.path, "乙.jpg", kept.name, false)), told)
+        assertEquals(setOf(f, kept), items.map { File(it.path) }.toSet())
+        assertEquals(2, items.size)
+        for (item in items) {
+            assertEquals(item.path, 0L, item.time)
+            assertNull(item.path, item.plan.keep)
+            assertNull(item.path, item.plan.check)
+            assertTrue(item.path, item.plan.scan)
+            assertFalse(item.path, item.confirmed)
+        }
         assertTrue(records().isEmpty())
+        assertTrue(AzuDirectJournal.all().isEmpty())
     }
 
     @Test
