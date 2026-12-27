@@ -732,6 +732,34 @@ class AzuDirectProofTest {
         assertTrue(done.touched.isEmpty())
     }
 
+    // azu27 第十一輪（Codex 抽查 B (ii)）：資料夾回報的大小不準（有些 Android 8.0 的記憶卡回報舊的大小）不能讓紀錄提前作廢
+
+    @Test
+    fun timeOnlyRecord_isStillApplied_whenTheFolderReportsAStaleSize_butTheContentIsTheSame() {
+        val wrote = t0 + 86_400_000L
+        val f = photo("STALE.jpg").apply { setLastModified(wrote) }
+        timeRecord("op-stale", f, t0 + 1000L, wrote, f.length())
+        // 內容、修改時間都跟記下的一樣，只有資料夾回報的大小是舊的。原本先比這個大小：對不上就作廢
+        val done = relaunch(sizeOf = { it.length() - 1L }, exists = { it.isFile })
+        assertEquals(1, done.timeFixed)
+        assertEquals(listOf(t0 + 1000L), asked)
+        assertEquals(t0 + 1000L, f.lastModified())
+        assertTrue(AzuDirectJournal.all().isEmpty())
+    }
+
+    @Test
+    fun timeOnlyRecord_theSizeReadWithTheContentMustMatch_evenWhenTheFolderAgreesWithTheRecord() {
+        // 反過來：資料夾回報的大小剛好跟記的一樣，整份讀到的卻不是那個大小（紀錄的兩個值不是同一份的）：證明不了，作廢
+        val wrote = t0 + 86_400_000L
+        val f = photo("MIX.jpg").apply { setLastModified(wrote) }
+        timeRecord("op-mix", f, t0 + 1000L, wrote, f.length() + 5L)
+        val done = relaunch(sizeOf = { it.length() + 5L }, exists = { it.isFile })
+        assertEquals(0, done.timeFixed + done.timePending)
+        assertTrue(asked.isEmpty())
+        assertEquals(wrote, f.lastModified())
+        assertTrue(AzuDirectJournal.all().isEmpty())
+    }
+
     @Test
     fun timeOnlyRecord_withoutAContentHash_isDroppedUntouched() {
         // 沒記內容雜湊的紀錄（上一版留下的）：證明不了檔案還是那一份，作廢、不碰

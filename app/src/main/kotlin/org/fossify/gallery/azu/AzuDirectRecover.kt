@@ -995,12 +995,10 @@ object AzuDirectRecover {
             drop()
             return
         }
-        val size = try {
-            io.sizeOf(e)
-        } catch (ignored: Exception) {
-            -1L
-        }
-        if (!sameAsWritten(cur, e.wroteTime) || (size >= 0L && size != e.wantSize)) {
+        // azu27 第十一輪（Codex 抽查 B (ii)）：這裡原本還先問資料夾現在的大小，跟記下的不一樣就作廢。有些 Android 8.0 的記憶卡
+        // 剛換過內容的檔回報的還是舊的大小：內容明明還是那一份，紀錄卻提前作廢。大小改成只看下面整份讀那一次讀到的
+        // （跟雜湊同一次讀取）
+        if (!sameAsWritten(cur, e.wroteTime)) {
             drop()
             return
         }

@@ -466,6 +466,94 @@ class AzuWriteTimeTest {
         assertTrue(AzuDirectJournal.all().isEmpty())
     }
 
+    // azu27 第十一輪（Codex 抽查 B (ii)）：大小和雜湊要是同一次內容讀取的；資料夾回報的大小不準的時候不能因此作廢
+
+    @Test
+    fun pendingTime_ofASaveByRename_recordsTheSizeOfTheContentItRead_notWhatTheFolderReports() {
+        // 有些 Android 8.0 的記憶卡：剛換上的檔，資料夾回報的大小還是舊的。原本大小問資料夾、雜湊另外讀內容：兩個講的不是同一份
+        val n = object : File(tmp.root, "NEW_S.jpg") {
+            override fun setLastModified(time: Long): Boolean = false
+            override fun length(): Long = 3L
+        }
+        val fresh = byteArrayOf(9, 9, 9, 9, 9)
+        assertEquals(AzuSafeWrite.Result.OK, save(n, fresh, AzuSafeWrite.Stamp(), newFileTime = t0))
+        val rec = AzuDirectJournal.all().single()
+        assertEquals("大小是讀內容那一次讀到的，不是資料夾回報的", 5L, rec.wantSize)
+        assertEquals(org.fossify.commons.helpers.AzuHash.sha256(fresh), rec.wantSha)
+        // 所以內容沒變的，下次寫之前照樣補得上（核對時讀到的大小要跟記的一樣）
+        val plain = File(n.path)
+        val s = AzuSafeWrite.Stamp()
+        assertEquals(AzuSafeWrite.Result.OK, save(plain, byteArrayOf(8), s))
+        assertEquals("先補上次的（t0），這次是 t0 + 1 秒", t0 + 1000L, s.time)
+        assertEquals(t0 + 1000L, plain.lastModified())
+        assertTrue(AzuDirectJournal.all().isEmpty())
+    }
+
+    @Test
+    fun pendingTime_isStillSettled_whenTheFolderReportsAStaleSize_butTheContentIsTheSame() {
+        // 留紀錄的時候記的是對的；下次寫之前核對，資料夾回報的大小是舊的。原本先比這個大小：對不上就作廢，修改時間補不上
+        val now = t0 + 86_400_000L
+        val h = photo("IMG_T8.jpg")
+        assertTrue(direct(fileTarget(h, now = now, setTime = { false }), byteArrayOf(5, 5), AzuSafeWrite.Stamp()).ok)
+        assertEquals(2L, AzuDirectJournal.all().single().wantSize)
+        val stale = object : File(h.path) {
+            override fun length(): Long = 3L
+        }
+        // 一般存檔那條
+        val s = AzuSafeWrite.Stamp()
+        assertEquals(AzuSafeWrite.Result.OK, save(stale, byteArrayOf(8), s))
+        assertEquals("內容還是那一份：先補上次的（t0 + 1 秒），這次是 t0 + 2 秒", t0 + 2000L, s.time)
+        assertEquals(t0 + 2000L, h.lastModified())
+        assertTrue(AzuDirectJournal.all().isEmpty())
+    }
+
+    @Test
+    fun pendingTime_directWrite_isStillSettled_whenTheFolderReportsAStaleSize() {
+        // 直接寫那條也一樣（原本用目標檔回報的大小先比）
+        val now = t0 + 86_400_000L
+        val h = photo("IMG_T9.jpg")
+        assertTrue(direct(fileTarget(h, now = now, setTime = { false }), byteArrayOf(5, 5), AzuSafeWrite.Stamp()).ok)
+        val stale = object : File(h.path) {
+            override fun length(): Long = 3L
+        }
+        val asked = ArrayList<Long>()
+        val s = AzuSafeWrite.Stamp()
+        assertTrue(direct(fileTarget(stale, now = now + 900_000L, setTime = { asked.add(it); AzuSafeWrite.setTimeChecked(h, it) }), byteArrayOf(7), s).ok)
+        assertEquals("先補上次的，再改這次的", listOf(t0 + 1000L, t0 + 2000L), asked)
+        assertEquals(t0 + 2000L, s.time)
+        assertTrue(AzuDirectJournal.all().isEmpty())
+    }
+
+    @Test
+    fun pendingTime_theSizeReadWithTheContentMustMatchTheRecord() {
+        // 雜湊一樣、讀到的大小跟記的不一樣（紀錄兩個值不是同一份的）：證明不了，作廢、不補
+        val now = t0 + 86_400_000L
+        val h = photo("IMG_T10.jpg")
+        assertTrue(direct(fileTarget(h, now = now, setTime = { false }), byteArrayOf(5, 5), AzuSafeWrite.Stamp()).ok)
+        val rec = AzuDirectJournal.all().single()
+        assertTrue(AzuDirectJournal.put(rec.copy(newSize = rec.newSize + 4L)))
+        val asked = ArrayList<Long>()
+        assertTrue(direct(fileTarget(h, now = now + 900_000L, setTime = { asked.add(it); AzuSafeWrite.setTimeChecked(h, it) }), byteArrayOf(7), null).ok)
+        assertEquals("沒有先補上次的；這次照實際讀到的時間 + 1 秒", listOf(now + 1000L), asked)
+        assertTrue(AzuDirectJournal.all().isEmpty())
+    }
+
+    @Test
+    fun pendingTime_theCheck_takesOnlyOneReadOfTheContent_andNoFolderSize() {
+        // 核對的函式沒有另外問資料夾大小的參數，交進來的只有「整份讀一次」的結果；呼叫它的就三個地方
+        // （改名換上、記憶卡存檔、直接寫——各有會跑的測試）
+        val safe = code("azu/AzuSafeWrite.kt")
+        val wrong = ArrayList<String>()
+        fun count(s: String) = safe.split(s).size - 1
+        if (count("    private fun settlePendingTime(target: String, timeOf: () -> Long, contentOf: () -> AzuHash.Copied?, setTime: (Long) -> Boolean) {\n") != 1) {
+            wrong.add("核對的函式只收：路徑、現在的時間、整份讀一次的結果、改時間")
+        }
+        if (count("settlePendingTime(") != 4) wrong.add("除了那三個地方沒有別人呼叫")
+        // 整份讀一次：大小是讀的時候數出來的，不是問檔案系統的
+        if (count("        AzuHash.sha256(open) { size = it }?.let { AzuHash.Copied(size, it) }\n") != 1) wrong.add("readOnce 的大小是讀的時候數的")
+        assertEquals(emptyList<String>(), wrong)
+    }
+
     @Test
     fun pendingTime_whenTheContentCannotBeReadNow_isKeptForLater() {
         val now = t0 + 86_400_000L

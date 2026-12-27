@@ -1024,4 +1024,32 @@ class AzuSafRound11Test {
         )
         assertTrue("正式程式的接線少了：" + wrong.joinToString("、"), wrong.isEmpty())
     }
+
+    // ================================================================ azu27 第十一輪（Codex 抽查 B (ii)）：大小和雜湊取自同一次內容讀取
+
+    @Test
+    fun cardSave_settlesTheLastPendingTime_evenWhenTheFolderReportsAStaleSize() {
+        // 有些 Android 8.0 的記憶卡：用資料夾授權改寫過的檔，照路徑問到的大小還是舊的（內容是新的）。
+        // 上一次存檔修改時間沒改成、留了紀錄；這次存檔之前要先補上——原本先拿資料夾回報的大小跟紀錄比，對不上就把紀錄作廢
+        val f = photo()
+        val docs = DirDocs(card)
+        // 第一次：修改時間改不上去，留「只差修改時間」的紀錄（該是 t0 + 1 秒）
+        val stuck = object : File(f.path) {
+            override fun setLastModified(time: Long): Boolean = false
+            override fun length(): Long = 3L
+        }
+        assertEquals(AzuSafeWrite.Result.OK, save(docs, stuck))
+        val rec = AzuDirectJournal.all().single()
+        assertEquals(t0 + 1000L, rec.wantTime)
+        assertEquals("記的大小是讀內容讀到的，不是資料夾回報的", new.size.toLong(), rec.wantSize)
+        // 第二次：資料夾回報的大小還是舊的（跟紀錄不一樣），內容沒變。這次時間改得上去
+        val stale = object : File(f.path) {
+            override fun length(): Long = 3L
+        }
+        val s = AzuSafeWrite.Stamp()
+        assertEquals(AzuSafeWrite.Result.OK, AzuSafeWrite.replaceInDocs(docs, stale, verify = notEmpty, stamp = s, write = write(theirs)))
+        assertEquals("先補上次的（t0 + 1 秒），這次是 t0 + 2 秒", t0 + 2000L, s.time)
+        assertEquals(t0 + 2000L, f.lastModified())
+        assertTrue(AzuDirectJournal.all().isEmpty())
+    }
 }

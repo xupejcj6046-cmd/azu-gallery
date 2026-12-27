@@ -76,24 +76,26 @@ object AzuSafeWrite {
      * azu27 第八輪（Codex 第 15 項）：內容雜湊（[shaOf]，整份讀一次）也要跟記下的一樣才補——修改時間本來就容許差 3 秒，
      * 別的 App 剛好在那幾秒內改成一樣大的另一份內容，只看時間、大小會把舊的修改時間補到新的那一份上，
      * 接下來這次寫入又照那個錯的時間 + 1 秒算。紀錄裡沒有雜湊的證明不了，作廢；現在讀不到內容的留著下次再看。
+     * azu27 第十一輪（Codex 抽查 B (ii)）：大小不再另外問資料夾，一律用整份讀那一次讀到的（[contentOf]，大小和雜湊是同一次讀取的）。
+     * 有些 Android 8.0 的記憶卡，剛換過內容的檔資料夾回報的大小還是舊的：原本先拿它跟記下的比，對不上就當成被動過，
+     * 內容明明還是那一份，紀錄卻提前作廢、修改時間補不上
      */
-    private fun settlePendingTime(target: String, timeOf: () -> Long, sizeOf: () -> Long, shaOf: () -> String?, setTime: (Long) -> Boolean) {
+    private fun settlePendingTime(target: String, timeOf: () -> Long, contentOf: () -> AzuHash.Copied?, setTime: (Long) -> Boolean) {
         for (e in AzuDirectJournal.timeOnly(target)) {
             try {
                 val cur = timeOf()
                 if (cur <= 0L) continue
-                val size = sizeOf()
                 when {
                     AzuMediaDates.sameTime(cur, e.wantTime) -> AzuDirectJournal.remove(e.op)
-                    !AzuDirectRecover.sameAsWritten(cur, e.wroteTime) || (size >= 0L && size != e.wantSize) -> AzuDirectJournal.remove(e.op)
+                    !AzuDirectRecover.sameAsWritten(cur, e.wroteTime) -> AzuDirectJournal.remove(e.op)
                     e.wantSha.isEmpty() -> AzuDirectJournal.remove(e.op)
                     else -> {
-                        val sha = shaOf()
+                        val content = contentOf()
                         when {
                             // 現在讀不到內容：留著下次再看（這次照實際讀到的時間算）
-                            sha == null -> Unit
-                            // 內容不是那一份、或讀的時候有人正在動它：作廢，不碰
-                            sha != e.wantSha || timeOf() != cur -> AzuDirectJournal.remove(e.op)
+                            content == null -> Unit
+                            // 內容不是那一份（雜湊、讀到的大小都要一樣）、或讀的時候有人正在動它：作廢，不碰
+                            content.sha != e.wantSha || content.size != e.wantSize || timeOf() != cur -> AzuDirectJournal.remove(e.op)
                             e.wantTime > 0L && setTime(e.wantTime) -> AzuDirectJournal.remove(e.op)
                         }
                     }
@@ -117,11 +119,15 @@ object AzuSafeWrite {
         dropPendingTime(id)
         if (applied || time <= 0L) return
         try {
+            // azu27 第十一輪（Codex 抽查 B (ii)）：大小和雜湊取自同一次內容讀取。原本大小另外問資料夾：有些 Android 8.0 的記憶卡
+            // 剛換上的檔回報的還是舊的大小，記下的大小就跟雜湊講的不是同一份，之後核對（整份讀一次，讀到的大小要跟記的一樣）
+            // 一定對不上，紀錄提前作廢。讀不到內容的（雜湊是空的）照舊：之後證明不了，會作廢
+            val content = hashOf(target)
             AzuDirectJournal.put(
                 AzuDirectJournal.Entry(
                     java.util.UUID.randomUUID().toString(), id, false, target.name, "", 0L, "", beforeTime,
                     // azu27 第八輪（Codex 第 15 項）：連內容雜湊一起記（原本是空的）：之後要補時間的時候才對得出還是不是這一份
-                    "", false, target.length(), hashOf(target)?.sha ?: "", time, processToken, System.currentTimeMillis(),
+                    "", false, content?.size ?: target.length(), content?.sha ?: "", time, processToken, System.currentTimeMillis(),
                     phase = AzuDirectJournal.TIME_NEW, wroteTime = target.lastModified(),
                 )
             )
@@ -294,6 +300,14 @@ object AzuSafeWrite {
             onWritten?.invoke(path, before, wrote)
         } catch (_: Exception) {
         }
+    }
+
+    /** 整份讀一次：那一次讀到的位元組數和雜湊（兩個是同一次讀取的；打不開、讀不到是 null） */
+    internal fun readOnce(open: () -> java.io.InputStream?): AzuHash.Copied? = try {
+        var size = -1L
+        AzuHash.sha256(open) { size = it }?.let { AzuHash.Copied(size, it) }
+    } catch (_: Exception) {
+        null
     }
 
     /** 這個檔現在的大小和雜湊（一塊一塊讀；不在、讀不到是 null） */
@@ -696,7 +710,7 @@ object AzuSafeWrite {
     ): Result = synchronized(lockFor(target.absolutePath)) {
         val existed = target.exists()
         // azu27 第七輪（Codex 第 10 項）：上一次寫這一張、修改時間沒改成的先補上；然後一律照這次實際讀到的時間算
-        if (existed) settlePendingTime(target.absolutePath, { target.lastModified() }, { target.length() }, { hashOf(target)?.sha }) { setTimeChecked(target, it) }
+        if (existed) settlePendingTime(target.absolutePath, { target.lastModified() }, { hashOf(target) }) { setTimeChecked(target, it) }
         val actual = if (existed) target.lastModified() else 0L
         // azu27 第六輪（Codex 第 9 項）：已經存在的檔讀不到修改時間，算不出「原本 + 1 秒」：不寫
         if (existed && actual <= 0L) return@synchronized Result.FAILED
@@ -1387,13 +1401,8 @@ object AzuSafeWrite {
             0L
         }
 
-        fun sizeNow(): Long = try {
-            t.file?.let { if (it.isFile) it.length() else -1L } ?: -1L
-        } catch (_: Exception) {
-            -1L
-        }
         // azu27 第七輪（Codex 第 10 項）：這一張上一次沒改成的修改時間先補上；補不上就照這次實際讀到的時間算
-        if (existed) settlePendingTime(targetId, ::timeNow, ::sizeNow, { AzuHash.sha256(t.read) }) { time -> t.setTime(time) }
+        if (existed) settlePendingTime(targetId, ::timeNow, { readOnce(t.read) }) { time -> t.setTime(time) }
         val beforeTime = if (existed) timeNow() else 0L
         if (existed && (t.file != null || t.mustKnowTime) && beforeTime <= 0L) {
             drop(staged)
@@ -1738,7 +1747,7 @@ object AzuSafeWrite {
         // 上層用 [restamp] 改媒體庫的
         val existed = target.exists()
         // azu27 第七輪（Codex 第 10 項）：同 [replace]，先補上一次沒改成的時間，再照這次實際讀到的算
-        if (existed) settlePendingTime(target.absolutePath, { target.lastModified() }, { target.length() }, { hashOf(target)?.sha }) { setTimeChecked(target, it) }
+        if (existed) settlePendingTime(target.absolutePath, { target.lastModified() }, { hashOf(target) }) { setTimeChecked(target, it) }
         val actual = if (existed) target.lastModified() else 0L
         if (existed && actual <= 0L) return@synchronized Result.FAILED
         val time = AzuMediaDates.afterSave(existed, actual, newFileTime)
