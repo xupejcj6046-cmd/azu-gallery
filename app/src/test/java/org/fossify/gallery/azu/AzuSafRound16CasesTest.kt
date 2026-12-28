@@ -229,6 +229,27 @@ class AzuSafRound16CasesTest {
     }
 
     @Test
+    fun fallbackThatCannotTellWhatItWrote_leavesTheTempAlone() {
+        // 另存成新檔名，記憶卡不讓改名：退回別的寫法，驗證過的暫存檔和紀錄留著
+        val f = File(card, name)
+        val docs = Folder(card).apply { refuse = true }
+        assertEquals("NO_DIRECT_ACCESS", save(docs, f))
+        assertFalse(f.exists())
+        assertEquals(1, tmpFiles().size)
+        // 用改名一次換上的那條路寫成了，可是它沒有讀回、不知道自己寫進去的是哪一份（通知「寫好了」時內容是 null）：
+        // 證明不了那次編輯已經有另一份，暫存檔和紀錄都不碰（留給下次開 App 的救回）。
+        // 打開目標寫的那條有讀回比對，內容一樣就會收，見上面兩個測試
+        assertEquals(AzuSafeWrite.Result.OK, AzuSafeWrite.replace(f, verify = { true }, allowCopyFallback = false) { out ->
+            out.write(new)
+            true
+        })
+        assertArrayEquals(new, f.readBytes())
+        assertEquals(1, tmpFiles().size)
+        assertArrayEquals(new, File(card, tmpFiles().single()).readBytes())
+        assertEquals(1, journals().size)
+    }
+
+    @Test
     fun fallbackNeverHappened_theVerifiedEditSurvivesAsAVisibleCopy() {
         val (docs, f) = refusedSave()
         // 退回別的寫法之後 App 就被砍掉（或別的寫法沒寫成）：那次編輯的結果不能憑空消失
@@ -368,6 +389,7 @@ class AzuSafRound16CasesTest {
         val edit = code("activities/EditActivity.kt")
         val save = edit.substringAfter("private fun saveBitmapToPath(").substringBefore("\n    private fun azuSaveFailed(")
         assertEquals("編輯器：兩層結果都要處理待確認", 2, save.split("AzuSafeWrite.Result.PENDING -> azuSavePending(file, job)").size - 1)
+        assertTrue(edit.contains("private fun azuSavePending("))
         val pending = edit.substringAfter("private fun azuSavePending(").substringBefore("\n    private fun ")
         assertTrue(pending.contains("AzuTakenKeep.forget(file.absolutePath, job.takenOp)") && pending.contains("R.string.azu_save_pending"))
         assertNoSuccessWork("編輯器的待確認", pending)
@@ -379,6 +401,10 @@ class AzuSafRound16CasesTest {
         assertNoSuccessWork("旋轉的待確認", rotatePending)
         // 原地改方向：待確認回 null，外面看到 null 就停（不可以接著用一般流程再轉一次）
         val byExif = act.substringAfter("fun Activity.tryRotateByExif(").substringBefore("\nfun ")
+        // 先確認兩個標記都在（substringAfter 找不到標記會整段回傳，下面的檢查就等於沒查）
+        assertTrue(rotate.contains("if (result == AzuSafeWrite.Result.PENDING) {") && rotate.contains("if (result != AzuSafeWrite.Result.OK) {"))
+        assertTrue(byExif.contains("if (safe == AzuSafeWrite.Result.PENDING) {") && byExif.contains("if (safe != AzuSafeWrite.Result.OK) return false"))
+        assertTrue("待確認要在「不是成功」之前先分出來", byExif.indexOf("if (safe == AzuSafeWrite.Result.PENDING) {") < byExif.indexOf("if (safe != AzuSafeWrite.Result.OK) return false"))
         val exifPending = byExif.substringAfter("if (safe == AzuSafeWrite.Result.PENDING) {").substringBefore("if (safe != AzuSafeWrite.Result.OK) return false")
         assertTrue(exifPending.contains("return null") && exifPending.contains("AzuTakenKeep.forget(path, takenOp)"))
         assertNoSuccessWork("原地改方向的待確認", exifPending)
@@ -386,6 +412,7 @@ class AzuSafRound16CasesTest {
         assertTrue(stop.contains("null -> {") && stop.substringAfter("null -> {").contains("return"))
         val resize = act.substringAfter("fun BaseSimpleActivity.resizeImage(").substringBefore("\nfun ")
         assertEquals("縮小：兩層結果都要處理待確認", 2, resize.split("AzuSafeWrite.Result.PENDING -> pending()").size - 1)
+        assertTrue(resize.contains("val pending: () -> Unit = {"))
         val resizePending = resize.substringAfter("val pending: () -> Unit = {").substringBefore("\n    }\n")
         assertTrue(resizePending.contains("callback(false)") && resizePending.contains("AzuTakenKeep.forget(newPath, takenOp)"))
         assertNoSuccessWork("縮小的待確認", resizePending)
