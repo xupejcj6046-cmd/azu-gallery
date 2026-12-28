@@ -1709,8 +1709,8 @@ fun BaseSimpleActivity.launchResizeImageDialog(path: String, callback: (() -> Un
                                 callback?.invoke()
                             }
                         }
-                    } else if (stamp.direct == null) {
-                        // 有記原因的（stamp.direct）resizeImage 已經照原因說過了
+                    } else if (stamp.direct == null && !stamp.pending) {
+                        // 有記原因的（stamp.direct）、待確認的（stamp.pending，azu27 第十七輪）resizeImage 已經說過了
                         toast(R.string.image_editing_failed)
                     }
                 }
@@ -1775,7 +1775,10 @@ fun BaseSimpleActivity.resizeImage(
     // azu27 第十六輪（Codex 抽查第十五輪 A1）：待確認——不照成功收尾，這次新建的原圖備份也不撤（不走 done），批次也要說
     val pending: () -> Unit = {
         org.fossify.commons.helpers.AzuTakenKeep.forget(newPath, takenOp)
-        toast(R.string.azu_save_pending, android.widget.Toast.LENGTH_LONG)
+        // azu27 第十七輪（Codex 抽查第十六輪 B1、B2）：記在 stamp 上，上層才分得出「待確認」和「失敗」——原本單張縮圖說完待確認
+        // 又跳一次「編輯失敗」、批次算進失敗張數。批次（quiet）不一張一張跳，最後統一說一次
+        stamp?.pending = true
+        if (!quiet) toast(R.string.azu_save_pending, android.widget.Toast.LENGTH_LONG)
         callback(false)
     }
     val done: (Boolean) -> Unit = { ok ->

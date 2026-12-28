@@ -453,7 +453,7 @@
     <string name="azu_direct_recovered_time">%1$d photo(s) whose saving was interrupted last time are fine, but the modification time couldn\'t be set. The app will try again the next time it is opened</string>
     <string name="azu_direct_recovered_taken">After recovering photos whose saving was interrupted last time, %1$d photo(s) may show a different date taken in the system gallery and the app can\'t change it back. The date taken stored inside the photo file is unchanged</string>
     <string name="azu_direct_no_room">The app doesn\'t have enough space to keep a copy of this photo as it is now, so nothing was saved and the photo was not touched. Please free up some space and try again</string>
-    <string name="azu_save_pending">The app couldn\'t confirm that this save finished. The photo and the original file were both kept, and no dates were changed. The app will pick this up the next time it is opened</string>
+    <string name="azu_save_pending">The app couldn\'t confirm that this save finished. Please don\'t save this photo again for now. Close the app completely and open it again, and it will check once more</string>
     <string name="azu_direct_changed">This photo changed while the app was getting ready, or the wait was too long, so it was not touched. Please try again</string>
     <string name="azu_old_save_set_aside">A save was interrupted last time and the app can\'t confirm the photo is still as it was then, so it was not touched. The result of that edit was saved as %1$s in %2$s</string>
     <string name="azu_edit_source_changed">This photo was changed while you were editing it. To avoid overwriting that change, the original file was not overwritten. Please use Save a copy</string>

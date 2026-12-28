@@ -93,6 +93,8 @@ class ResizeMultipleImagesDialog(
             // azu27 第六輪（Codex 第 15 項）：授權被拒絕也要回來（原本不回呼，對話框一直停在進度）：恢復按鈕讓使用者重選或取消
             ensureWriteAccess(parentPath, onDenied = { runOnUiThread { azuEnableInputs() } }) {
                 ensureBackgroundThread {
+                    // azu27 第十七輪（Codex 抽查第十六輪 B2）：待確認的另外數，不算進失敗張數（原本算失敗，使用者會以為沒存、再縮一次）
+                    var pendingCount = 0
                     for (i in imagePaths.indices) {
                         val path = imagePaths[i]
                         val size = newSizes[i]
@@ -128,20 +130,22 @@ class ResizeMultipleImagesDialog(
                             one.finish(false)
                         }
                         if (!one.await(gone = { isDestroyed || isFinishing })) break
+                        if (stamp.pending) pendingCount++
                         // 寫入授權被拒絕（或問不出來）：後面每一張也會一樣，整批停，不再一張一張問
                         if (stamp.direct?.why == org.fossify.gallery.azu.AzuSafeWrite.Why.DENIED) break
                     }
 
-                    val failureCount = imagePaths.size - pathsToRescan.size
+                    val failureCount = imagePaths.size - pathsToRescan.size - pendingCount
                     // 修改時間沒改成的（記憶卡這類不讓改）照實說（azu27 第六輪 Codex 第 9 項）
                     val timeNotKept = stamps.values.count { it.time > 0L && !it.applied }
                     if (failureCount > 0) {
                         toast(resources.getQuantityString(R.plurals.failed_to_resize_images, failureCount, failureCount))
                     } else if (timeNotKept > 0) {
                         toast(getString(R.string.azu_resized_time_not_kept, timeNotKept), android.widget.Toast.LENGTH_LONG)
-                    } else {
+                    } else if (pendingCount == 0) {
                         toast(R.string.images_resized_successfully)
                     }
+                    if (pendingCount > 0) toast(R.string.azu_save_pending, android.widget.Toast.LENGTH_LONG)
 
                     rescanPathsAndUpdateLastModified(pathsToRescan, stamps) {
                         activity.runOnUiThread {

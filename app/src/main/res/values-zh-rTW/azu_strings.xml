@@ -450,7 +450,7 @@
     <string name="azu_direct_recovered_time">上次存到一半被中斷的照片裡，有 %1$d 張內容沒問題，但修改時間改不上去。下次開 App 會再試一次</string>
     <string name="azu_direct_recovered_taken">上次存到一半被中斷的照片救回之後，有 %1$d 張在系統相簿顯示的拍攝日期可能跟原本不同，App 沒辦法把它改回去；照片檔裡記的拍攝日期沒變</string>
     <string name="azu_direct_no_room">App 的空間不夠，存不下這張照片現在的樣子，所以這次沒存，照片沒有動。請清出一些空間再試</string>
-    <string name="azu_save_pending">這次存檔還確認不了有沒有存好，照片和原本的檔都先留著，日期也沒動。下次開 App 會自動接著處理</string>
+    <string name="azu_save_pending">這次還確認不了有沒有存好，這張請先不要再存。把相簿完全關掉再開，會自動再檢查一次</string>
     <string name="azu_direct_changed">準備的期間這張照片有變動，或等太久了，所以這次沒有動它。請再試一次</string>
     <string name="azu_old_save_set_aside">上次存到一半被中斷，現在確認不了那張照片還停在當時的樣子，所以沒有動它。那次編輯的結果另存成「%1$s」，放在「%2$s」</string>
     <string name="azu_edit_source_changed">這張照片在你編輯的期間被改過，為了不蓋掉那次修改，沒有覆蓋原檔。請改用「儲存副本」</string>

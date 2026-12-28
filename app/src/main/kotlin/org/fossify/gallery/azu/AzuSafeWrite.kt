@@ -180,6 +180,13 @@ object AzuSafeWrite {
         var applied = false
             internal set
 
+        /**
+         * azu27 第十七輪（Codex 抽查第十六輪 B1、B2）：這次是待確認（[Result.PENDING]），上層已經照待確認處理了
+         * （單張當場說、批次最後統一說）——再往上的呼叫端不要當成失敗再說一次、不要算進失敗數。上層自己設
+         */
+        @Volatile
+        var pending = false
+
         @Volatile
         internal var gen = 0L
 
@@ -341,6 +348,18 @@ object AzuSafeWrite {
 
     private val leftovers = HashMap<String, ArrayList<Leftover>>()
 
+    /**
+     * azu27 第十七輪（Codex 抽查第十六輪，盲點 3）：這次 App 開著期間存到「待確認」的照片（[keyOf] → 那一筆交換紀錄的檔名）。
+     * 待確認的那一刻，目標可能已經是新內容，可是該有的日期還沒補（修改時間是寫檔當下的時間、拍攝時間的登記已經撤掉），
+     * 換下來的原檔也可能還在。這時同一張再寫一次，會拿寫檔當下的時間當「原本的修改時間」去加 1 秒、拿可能被重掃洗掉的拍攝時間當原本的值，
+     * 第一次的紀錄之後也對不上目標。所以救回把那筆紀錄收掉之前（[recoverSafIn]），這張的每一種寫法都不開始：
+     * [replace]、[replaceInDocs] 回 PENDING，[direct] 回 [Why.BLOCKED]。只記在記憶體裡：App 重開之後由開 App 的救回先處理
+     * （剛寫的紀錄救回要等 60 秒才碰，這 60 秒內重開 App 又馬上再存同一張的擋不到，見決策紀錄第十七輪的已知問題）
+     */
+    private val unconfirmed = HashMap<String, String>()
+
+    private fun isUnconfirmed(path: String): Boolean = synchronized(unconfirmed) { keyOf(path) in unconfirmed }
+
     private fun noteLeftover(path: String, leftover: Leftover) = synchronized(leftovers) {
         leftovers.getOrPut(keyOf(path)) { ArrayList() }.add(leftover)
     }
@@ -355,7 +374,13 @@ object AzuSafeWrite {
         for (l in mine) {
             try {
                 if (l.content != wrote) continue
-                if (AzuDocSwap.seenOf(l.docs, l.names.tmp) == AzuDocSwap.Seen.YES) l.docs.delete(l.names.tmp)
+                // azu27 第十七輪（Codex 抽查第十六輪 A2）：刪之前重讀「現在」叫這個名字的檔，大小和雜湊還是登記的那一份才刪。
+                // 原本只比登記時記住的雜湊、只看檔名在不在：App 開著期間別的程式把它換成別的檔（檔名一樣），會被當成暫存檔刪掉。
+                // 讀不到、對不上的不刪，紀錄也跟著留著（下面的 settled 要它不在才收），下次開 App 由救回改成看得到的名字
+                if (AzuDocSwap.seenOf(l.docs, l.names.tmp) == AzuDocSwap.Seen.YES) {
+                    if (hashOfDoc(l.docs, l.names.tmp) != l.content) continue
+                    l.docs.delete(l.names.tmp)
+                }
                 if (AzuDocSwap.settled(l.docs, l.names)) l.journal?.delete()
             } catch (_: Exception) {
             }
@@ -976,6 +1001,8 @@ object AzuSafeWrite {
         expect: AzuHash.Copied? = null,
         write: (OutputStream) -> Boolean,
     ): Result = synchronized(lockFor(target.absolutePath)) {
+        // azu27 第十七輪：這張上一次存檔還在待確認（[unconfirmed]）就不開始
+        if (isUnconfirmed(target.absolutePath)) return@synchronized Result.PENDING
         val existed = target.exists()
         // azu27 第七輪（Codex 第 10 項）：上一次寫這一張、修改時間沒改成的先補上；然後一律照這次實際讀到的時間算
         if (existed) settlePendingTime(target.absolutePath, { target.lastModified() }, { hashOf(target) }) { setTimeChecked(target, it) }
@@ -1619,6 +1646,7 @@ object AzuSafeWrite {
     internal fun resetDirectForTest() {
         synchronized(rescuedKeys) { rescuedKeys.clear() }
         synchronized(leftovers) { leftovers.clear() }
+        synchronized(unconfirmed) { unconfirmed.clear() }
         synchronized(roomLock) {
             roomHeld = 0L
             roomFiles.clear()
@@ -1651,7 +1679,8 @@ object AzuSafeWrite {
         fun drop(s: File?) {
             if (s != null && !keepStage) s.delete()
         }
-        if (synchronized(rescuedKeys) { key in rescuedKeys }) {
+        // azu27 第十七輪：上一次存檔還在待確認的（[unconfirmed]）一樣不寫
+        if (synchronized(rescuedKeys) { key in rescuedKeys } || synchronized(unconfirmed) { key in unconfirmed }) {
             drop(staged)
             return DirectResult(Direct.FAILED, Why.BLOCKED)
         }
@@ -2015,6 +2044,8 @@ object AzuSafeWrite {
         write: (OutputStream) -> Boolean,
     ): Result = synchronized(lockFor(target.absolutePath)) {
         val parentPath = target.parent ?: return Result.NO_DIRECT_ACCESS
+        // azu27 第十七輪：這張上一次存檔還在待確認（[unconfirmed]）就不開始——還沒記、還沒建任何檔
+        if (isUnconfirmed(target.absolutePath)) return@synchronized Result.PENDING
         // azu27 第五輪（Codex 第 10 項）：寫入前的時間在鎖裡讀、算（見 [replace]）；記憶卡上檔案時間通常改不了（applied = false），
         // 上層用 [restamp] 改媒體庫的
         val existed = target.exists()
@@ -2094,7 +2125,11 @@ object AzuSafeWrite {
                     written(target.absolutePath, beforeHash, fresh)
                 }
                 // 待確認：不寫任何日期、不算寫過。只換縮圖鍵（目標的內容可能已經換了，格子不要拿舊圖；這不是日期）
-                Result.PENDING -> AzuThumbKeys.contentChanged(target.absolutePath)
+                // azu27 第十七輪：記下這張待確認（[unconfirmed]），救回收掉這筆紀錄之前不再寫它
+                Result.PENDING -> {
+                    AzuThumbKeys.contentChanged(target.absolutePath)
+                    journal?.let { synchronized(unconfirmed) { unconfirmed[keyOf(target.absolutePath)] = it.name } }
+                }
                 // 退回別的寫法、沒存成（別人放了同名檔、換上前查不出目標）：驗證過的暫存檔還留著的話登記起來，
                 // 之後同一張寫成了、內容對得上才收（[settleLeftovers]；使用者再存一次同樣的內容，就不會多一份「-編輯後」）
                 Result.NO_DIRECT_ACCESS, Result.FAILED -> fresh?.let { noteLeftover(target.absolutePath, Leftover(docs, names, journal, it)) }
@@ -2296,7 +2331,12 @@ object AzuSafeWrite {
                                 // 暫存檔又不見了——留在原位的原檔內容「對得上新內容」，會被當成換好的新內容（修改時間＋1 秒、拍攝日期用編輯後的）。
                                 // 內容分不出來，看修改時間：還是存檔前記的那個值＝沒換過的原檔（新寫的檔是寫檔當下的時間，收尾過的是＋1 秒），
                                 // 什麼日期都不寫
-                                if (meta.beforeTime > 0L && fileOf(path).lastModified() == meta.beforeTime) {
+                                // azu27 第十七輪（Codex 抽查第十六輪 A1）：上面那條只在「內容分不出來」時才成立——紀錄記著原檔和新內容
+                                // 大小、雜湊都一樣。原本沒有先看這個：內容確定不同的新圖（待確認、剛換上就被砍掉），修改時間剛好等於
+                                // 存檔前的值時也被當成沒換過的原檔，修改時間沒＋1 秒、拍攝日期沒登記、沒重掃。
+                                // 紀錄沒記到原檔的內容（量不到；那種情況交換不會開始，目標還是原檔）一樣分不出來，照舊看修改時間
+                                val indistinct = !meta.hasBefore || (meta.beforeSize == meta.newSize && meta.beforeSha == meta.newSha)
+                                if (indistinct && meta.beforeTime > 0L && fileOf(path).lastModified() == meta.beforeTime) {
                                     done = done.copy(doneTarget = true)
                                 } else {
                                     stampWritten(fileOf(path), meta.newTime, null, meta.beforeTime)
@@ -2339,6 +2379,8 @@ object AzuSafeWrite {
                     // 暫存檔、換下來的原檔都「確定不在」才收紀錄（azu27 第九輪）；延後的等下次，延後次數到了照樣收
                     if (AzuDocSwap.settled(docs, names) && (!deferred || final)) {
                         entry.delete()
+                        // azu27 第十七輪：這張待確認的那一筆收掉了（[unconfirmed]），可以再寫
+                        if (!entry.exists()) synchronized(unconfirmed) { if (unconfirmed[keyOf(path)] == entry.name) unconfirmed.remove(keyOf(path)) }
                     } else {
                         if (deferred && !final) {
                             done = done.copy(tries = plan.tries + 1)
