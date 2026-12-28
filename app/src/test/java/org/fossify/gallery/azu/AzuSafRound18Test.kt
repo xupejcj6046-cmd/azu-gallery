@@ -386,6 +386,34 @@ class AzuSafRound18Test {
         assertEquals("PENDING", save(docs, f, other))
     }
 
+    // ---------------------------------------------------------------- 救回現在會在 App 開著時再跑：紀錄讀完到拿到鎖之間變了就不做
+
+    @Test
+    fun recovery_whoseRecordWasCollectedWhileItWaitedForTheLock_doesNothing() {
+        val (docs, _) = pendingSave()
+        age()
+        val before = snapshot()
+        val mutations = docs.mutations
+        // 救回讀完紀錄、還在等這張的鎖；拿著鎖的那次存檔做完了、把自己的紀錄收掉（這裡用「拿資料夾」那一步模擬這段空檔）
+        val items = AzuSafeWrite.recoverSafIn({ journals().forEach { it.delete() }; docs }, true)
+        assertTrue("照舊的紀錄去動檔、補日期都不對", items.isEmpty())
+        assertEquals(before, snapshot())
+        assertEquals(mutations, docs.mutations)
+    }
+
+    @Test
+    fun recovery_whoseRecordWasRewrittenWhileItWaitedForTheLock_leavesItForNextTime() {
+        val (docs, _) = pendingSave()
+        age()
+        val before = snapshot()
+        val mutations = docs.mutations
+        val items = AzuSafeWrite.recoverSafIn({ journals().forEach { it.appendText("\n") }; docs }, true)
+        assertTrue(items.isEmpty())
+        assertEquals(before, snapshot())
+        assertEquals(mutations, docs.mutations)
+        assertEquals(1, journals().size)
+    }
+
     // ---------------------------------------------------------------- 接線（釘程式文字）
 
     private fun code(rel: String): String {

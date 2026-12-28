@@ -2372,6 +2372,15 @@ object AzuSafeWrite {
                 }
                 val path = "$parentPath/${names.target}"
                 locked(path) one@{
+                    // azu27 第十八輪：救回現在會在 App 開著時再跑（[recheck]）。上面讀紀錄的時候還沒拿鎖——等鎖的期間，拿著鎖的那次存檔
+                    // 可能做完了、把自己的紀錄收掉或改寫了（存超過 60 秒的大檔）。拿到鎖之後紀錄不是剛才讀到的那一份就不做，
+                    // 留給下一次（照舊的那一份去動檔、補日期都不對）
+                    val unchanged = try {
+                        entry.isFile && AzuDocSwap.Record.decode(entry.readText()) == record
+                    } catch (_: Exception) {
+                        false
+                    }
+                    if (!unchanged) return@one
                     // 紀錄不可信（[AzuDocSwap.Record.intact]）：meta 是 null——什麼都證明不了，只保留、不收尾；也當成原本可能有檔（unsure）
                     val meta = record.meta
                     val proof = AzuDocSwap.Proof(meta, unsure = !record.intact) { name -> hashOfDoc(docs, name) }
