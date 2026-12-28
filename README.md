@@ -1,5 +1,7 @@
 # 阿梓相簿
 
+阿梓系列：阿梓相簿・[阿梓音樂](https://github.com/xupejcj6046-cmd/azu-music)・[阿梓看圖](https://github.com/xupejcj6046-cmd/oculante)・[梓喵圖床](https://azu-cat.com/)・[全部作品](https://azu-cat.com/apps)
+
 **看圖、看漫畫、找梗圖都在手機本機完成，不跳廣告，改自 Fossify Gallery。**
 
 查新版、回報問題與選用的圖床功能會連網，詳見 [隱私權說明](PRIVACY.md)。
