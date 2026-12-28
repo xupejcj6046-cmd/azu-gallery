@@ -1559,7 +1559,9 @@ class EditActivity : BaseCropActivity() {
                 getRealPathFromURI(uri)
             } catch (_: Exception) {
                 null
-            }
+                // azu27 第十八輪（Codex 抽查第十七輪）：記憶卡的文件網址 getRealPathFromURI 對不回來，自己照網址的格式對
+                // （對得回來才跟用路徑寫同一張的排同一隊、同一把寫入鎖，「上一次還沒確認、先不再寫」也才擋得到）
+            } ?: org.fossify.gallery.azu.AzuSafeWrite.pathOfDocumentUri(uri.toString())
             val opKey = listOf(lockPath ?: uri.toString())
             if (!org.fossify.gallery.azu.AzuPhotoOp.holds(opKey)) {
                 org.fossify.gallery.azu.AzuPhotoOp.run(opKey) { saveBitmapToContentUri(bitmap, uri, showSavingToast, isCropCommit, announce = false) }

@@ -95,6 +95,8 @@ class ResizeMultipleImagesDialog(
                 ensureBackgroundThread {
                     // azu27 第十七輪（Codex 抽查第十六輪 B2）：待確認的另外數，不算進失敗張數（原本算失敗，使用者會以為沒存、再縮一次）
                     var pendingCount = 0
+                    // azu27 第十八輪（Codex 抽查第十七輪 B）：最後要說是哪幾張（幾張、第一張的檔名）
+                    var firstPending: String? = null
                     for (i in imagePaths.indices) {
                         val path = imagePaths[i]
                         val size = newSizes[i]
@@ -131,6 +133,7 @@ class ResizeMultipleImagesDialog(
                         }
                         if (!one.await(gone = { isDestroyed || isFinishing })) break
                         if (stamp.pending) pendingCount++
+                        if (stamp.pending && firstPending == null) firstPending = java.io.File(path).name
                         // 寫入授權被拒絕（或問不出來）：後面每一張也會一樣，整批停，不再一張一張問
                         if (stamp.direct?.why == org.fossify.gallery.azu.AzuSafeWrite.Why.DENIED) break
                     }
@@ -145,7 +148,7 @@ class ResizeMultipleImagesDialog(
                     } else if (pendingCount == 0) {
                         toast(R.string.images_resized_successfully)
                     }
-                    if (pendingCount > 0) toast(R.string.azu_save_pending, android.widget.Toast.LENGTH_LONG)
+                    if (pendingCount > 0) toast(getString(R.string.azu_resize_pending_some, pendingCount, firstPending ?: ""), android.widget.Toast.LENGTH_LONG)
 
                     rescanPathsAndUpdateLastModified(pathsToRescan, stamps) {
                         activity.runOnUiThread {

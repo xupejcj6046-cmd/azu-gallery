@@ -406,6 +406,7 @@ class AzuSafRound17Test {
         val dialog = code("dialogs/ResizeMultipleImagesDialog.kt")
         assertTrue(dialog.contains("if (stamp.pending) pendingCount++"))
         assertTrue(dialog.contains("val failureCount = imagePaths.size - pathsToRescan.size - pendingCount"))
-        assertTrue(dialog.contains("if (pendingCount > 0) toast(R.string.azu_save_pending"))
+        // azu27 第十八輪：批次的提示改成說出幾張、第一張的檔名（原本用單張那一句，只說「這張」）
+        assertTrue(dialog.contains("if (pendingCount > 0) toast(getString(R.string.azu_resize_pending_some, pendingCount, firstPending ?: \"\")"))
     }
 }

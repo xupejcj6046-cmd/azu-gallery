@@ -124,6 +124,49 @@ object AzuTempFiles {
         // azu27 第七輪（Codex 第 11 項）：有留原圖的照片，App 每寫一次就記「最後寫進去的是哪一份」，復原時拿來證明身分
         AzuSafeWrite.tracked = { path -> AzuOriginals.tracks(app, path) }
         AzuSafeWrite.onWritten = { path, before, wrote -> AzuOriginals.noteWritten(app, path, before, wrote) }
+        // 記憶卡上「先寫好再換上」換到一半被砍掉的：照紀錄換好或放回原檔
+        // azu27 第十八輪：這段現在不只開 App 時跑一次（下面的 recheck），兩次不可以同時做同一筆紀錄——一次一個，後到的重新列紀錄
+        val recoverSafLock = Any()
+        val recoverSafNow: () -> Unit = {
+          synchronized(recoverSafLock) {
+            // azu27 第八輪（Codex 第 17 項）：原本的位置後來有了別的檔——原檔和那次編輯的結果改成看得到的名字留著，要告訴使用者
+            // azu27 第十一輪（Codex 抽查 A-1）：證明不了那次編輯的結果是完整的（沒換上）、或原檔已經不在了，
+            // 那次編輯的結果改成看得到的名字留著——也要說
+            // azu27 第十輪（Codex 抽查 A4、(b)）：不只重新掃描——換上新內容的補媒體庫的修改時間（原本的 + 1 秒），
+            // 拍攝時間照紀錄裡記的對（新內容的、原檔的各一個）；舊紀錄沒記的照舊只掃描。跟直接寫救回之後的收尾走同一段。
+            // azu27 第十一輪（Codex 抽查 A-4）：每一筆紀錄在它那張照片的操作鎖裡就收尾（settle）——
+            // 原本全部紀錄做完、鎖都放掉之後才一起收，中間同一個路徑又被存進別張的話，舊的拍攝時間會登記到新的那一份上
+            AzuSafeWrite.recoverSaf(
+                app,
+                // azu27 第十五輪（Codex 抽查第十四輪 B1）：收尾沒做完要讓救回知道（丟例外），紀錄才會留著、延後次數加一，下次再做
+                settle = { items -> check(AzuDirectRecover.settleItems(app, items)) { "收尾沒做完" } },
+                editedAside = { dir, target, edited, originalGone ->
+                    val text = if (originalGone) R.string.azu_direct_saf_edited_only else R.string.azu_direct_saf_edited_aside
+                    AzuNotice.postImportant(app.getString(text, target, edited, dir))
+                },
+            ) { dir, target, original, edited ->
+                val text = app.getString(R.string.azu_direct_saf_set_aside, target, original, dir) +
+                    if (edited != null) "\n" + app.getString(R.string.azu_direct_saf_set_aside_edited, edited) else ""
+                AzuNotice.postImportant(text)
+            }
+          }
+        }
+        // azu27 第十八輪（Codex 抽查第十七輪 A、B1）：有照片因為上一次存檔還沒確認被擋下來（AzuSafeWrite.unconfirmed）時，在背景再跑一次
+        // 上面的救回（原本只有開 App 跑一次：同一次開著期間等再久也不會放行）。一次只跑一個；擋著它的紀錄還太新就先等到救回肯碰它
+        val rechecking = java.util.concurrent.atomic.AtomicBoolean(false)
+        AzuSafeWrite.recheck = { wait ->
+            if (rechecking.compareAndSet(false, true)) {
+                Thread {
+                    try {
+                        if (wait > 0L) Thread.sleep(wait)
+                        recoverSafNow()
+                    } catch (ignored: Exception) {
+                    } finally {
+                        rechecking.set(false)
+                    }
+                }.start()
+            }
+        }
         val cache = app.cacheDir ?: return
         Thread {
             // azu27 第八輪（Claude 小 5）：直接寫的處理中紀錄有讀不懂的（已經改名留著，那次存檔有沒有存完沒辦法自動檢查）：
@@ -180,28 +223,9 @@ object AzuTempFiles {
                 }
             } catch (ignored: Exception) {
             }
-            // 記憶卡上「先寫好再換上」換到一半被砍掉的：照紀錄換好或放回原檔
+            // 記憶卡上「先寫好再換上」換到一半被砍掉的：照紀錄換好或放回原檔（azu27 第十八輪：搬到上面的 recoverSafNow，被擋到時也會再跑）
             try {
-                // azu27 第八輪（Codex 第 17 項）：原本的位置後來有了別的檔——原檔和那次編輯的結果改成看得到的名字留著，要告訴使用者
-                // azu27 第十一輪（Codex 抽查 A-1）：證明不了那次編輯的結果是完整的（沒換上）、或原檔已經不在了，
-                // 那次編輯的結果改成看得到的名字留著——也要說
-                // azu27 第十輪（Codex 抽查 A4、(b)）：不只重新掃描——換上新內容的補媒體庫的修改時間（原本的 + 1 秒），
-                // 拍攝時間照紀錄裡記的對（新內容的、原檔的各一個）；舊紀錄沒記的照舊只掃描。跟直接寫救回之後的收尾走同一段。
-                // azu27 第十一輪（Codex 抽查 A-4）：每一筆紀錄在它那張照片的操作鎖裡就收尾（settle）——
-                // 原本全部紀錄做完、鎖都放掉之後才一起收，中間同一個路徑又被存進別張的話，舊的拍攝時間會登記到新的那一份上
-                AzuSafeWrite.recoverSaf(
-                    context.applicationContext,
-                    // azu27 第十五輪（Codex 抽查第十四輪 B1）：收尾沒做完要讓救回知道（丟例外），紀錄才會留著、延後次數加一，下次再做
-                    settle = { items -> check(AzuDirectRecover.settleItems(app, items)) { "收尾沒做完" } },
-                    editedAside = { dir, target, edited, originalGone ->
-                        val text = if (originalGone) R.string.azu_direct_saf_edited_only else R.string.azu_direct_saf_edited_aside
-                        AzuNotice.postImportant(app.getString(text, target, edited, dir))
-                    },
-                ) { dir, target, original, edited ->
-                    val text = app.getString(R.string.azu_direct_saf_set_aside, target, original, dir) +
-                        if (edited != null) "\n" + app.getString(R.string.azu_direct_saf_set_aside_edited, edited) else ""
-                    AzuNotice.postImportant(text)
-                }
+                recoverSafNow()
             } catch (ignored: Exception) {
             }
             // 看漫畫壓縮檔時解出來的圖：沒解完的殘留、太久沒看的、佔太多的清掉

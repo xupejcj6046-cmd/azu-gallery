@@ -299,6 +299,8 @@ object AzuSafeWrite {
         copyDir = File(noBackupDir, "azu_safe_write_copy")
         rescueHome = File(filesDir, RESCUE_DIR)
         directHome = File(noBackupDir, DIRECT_JOURNAL_DIR)
+        // azu27 第十八輪：還沒開放任何寫入之前，照磁碟上的交換紀錄重建「先不再寫」的清單
+        rebuildUnconfirmed()
     }
 
     /** 直接寫的處理中紀錄放的資料夾名稱（在 noBackupFilesDir 底下） */
@@ -355,10 +357,113 @@ object AzuSafeWrite {
      * 第一次的紀錄之後也對不上目標。所以救回把那筆紀錄收掉之前（[recoverSafIn]），這張的每一種寫法都不開始：
      * [replace]、[replaceInDocs] 回 PENDING，[direct] 回 [Why.BLOCKED]。只記在記憶體裡：App 重開之後由開 App 的救回先處理
      * （剛寫的紀錄救回要等 60 秒才碰，這 60 秒內重開 App 又馬上再存同一張的擋不到，見決策紀錄第十七輪的已知問題）
+     *
+     * azu27 第十八輪（Codex 抽查第十七輪 A）：上面括號裡那個洞比寫的大——超過 60 秒重開但背景的救回還沒輪到、救回沒做成
+     * （記憶卡授權失效、目標讀不到）也一樣擋不到。交換紀錄本來就在磁碟上，所以：
+     * - 開 App 時（[init]，還沒開放任何寫入）照磁碟上的紀錄重建這份清單（[rebuildUnconfirmed]）：每一筆讀得懂的紀錄，它的目標都先不寫。
+     *   存到一半就被砍掉的（沒來得及回待確認）、沒存成留著暫存檔的也算——重開之後分不出來，一律等救回處理完。
+     * - 放行只看一件事：那筆紀錄的檔不在了（救回收掉、存檔自己收掉）。查的時候順便把不在的拿掉（[isUnconfirmedKey]），
+     *   不靠每個收紀錄的地方記得通知。
+     * - 被擋到的時候請外面再跑一次救回（[recheck]）：同一次開著期間等過 60 秒就能處理，不用把 App 關掉再開。
+     * 一張照片可以有不只一筆（上一次沒存成留著的、這次待確認的），所以值是一組紀錄檔名
      */
-    private val unconfirmed = HashMap<String, String>()
+    private val unconfirmed = HashMap<String, HashSet<String>>()
 
-    private fun isUnconfirmed(path: String): Boolean = synchronized(unconfirmed) { keyOf(path) in unconfirmed }
+    /** [rebuildUnconfirmed] 已經照哪個資料夾重建過（一次開著期間只做一次：之後磁碟上多出來的紀錄可能是正在存的那張） */
+    private var unconfirmedFrom: String? = null
+
+    /** 救回不碰這麼新的紀錄（可能是現在正在存的那張） */
+    private const val RECORD_QUIET_MS = 60_000L
+
+    /**
+     * 有照片因為 [unconfirmed] 被擋下來、或剛存到待確認時叫（[AzuTempFiles] 設定）：請在背景再跑一次記憶卡存檔的救回。
+     * 參數：最少要等幾毫秒再跑（擋著它的紀錄還太新、救回現在不會碰）。不可以在叫的這條執行緒上直接做——這時還拿著那張的寫入鎖
+     */
+    @Volatile
+    var recheck: ((Long) -> Unit)? = null
+
+    private fun noteUnconfirmed(path: String, record: String) {
+        synchronized(unconfirmed) { unconfirmed.getOrPut(keyOf(path)) { HashSet() }.add(record) }
+        askRecheck(listOf(record))
+    }
+
+    private fun isUnconfirmed(path: String): Boolean = isUnconfirmedKey(keyOf(path))
+
+    private fun isUnconfirmedKey(key: String): Boolean {
+        val dir = safJournalDir()
+        val left = synchronized(unconfirmed) {
+            val records = unconfirmed[key] ?: return false
+            records.removeAll { dir == null || !File(dir, it).exists() }
+            if (records.isEmpty()) {
+                unconfirmed.remove(key)
+                return false
+            }
+            records.toList()
+        }
+        askRecheck(left)
+        return true
+    }
+
+    private fun askRecheck(records: List<String>) {
+        val hook = recheck ?: return
+        val dir = safJournalDir() ?: return
+        val newest = records.maxOfOrNull { File(dir, it).lastModified() } ?: return
+        val wait = (RECORD_QUIET_MS + 1000L - (System.currentTimeMillis() - newest)).coerceIn(0L, RECORD_QUIET_MS + 1000L)
+        try {
+            hook(wait)
+        } catch (_: Exception) {
+        }
+    }
+
+    /** 開 App 時照磁碟上的交換紀錄重建 [unconfirmed]。讀不懂、檔名對不上的紀錄不知道指的是哪一張，略過（救回也不碰它們） */
+    private fun rebuildUnconfirmed() {
+        val dir = safDir ?: return
+        synchronized(unconfirmed) {
+            if (unconfirmedFrom == dir.absolutePath) return
+            unconfirmedFrom = dir.absolutePath
+        }
+        try {
+            dir.listFiles()?.forEach { entry ->
+                if (!entry.isFile || entry.name.endsWith(PART_SUFFIX)) return@forEach
+                try {
+                    val record = AzuDocSwap.Record.decode(entry.readText()) ?: return@forEach
+                    val names = record.names
+                    if (!names.wellFormed() || entry.name != safRecordName(record.parentPath, names.tmp)) return@forEach
+                    synchronized(unconfirmed) { unconfirmed.getOrPut(keyOf("${record.parentPath}/${names.target}")) { HashSet() }.add(entry.name) }
+                } catch (_: Exception) {
+                }
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    /**
+     * 記憶卡的文件網址（content://com.android.externalstorage.documents/…/document/<磁碟區>:<相對路徑>）對回實際路徑
+     * /storage/<磁碟區>/<相對路徑>（azu27 第十八輪，Codex 抽查第十七輪）。commons 的 getRealPathFromURI 只對得回內部儲存空間（primary），
+     * 記憶卡的對不回來時原本拿網址當鍵：跟用路徑寫同一張的不是同一把寫入鎖、操作鎖，[unconfirmed] 也擋不到。
+     * 只認這一種網址、格式有一點不對就回 null（照舊用網址當鍵）；primary 的交給 getRealPathFromURI，這裡不猜
+     */
+    fun pathOfDocumentUri(uri: String): String? {
+        val prefix = "content://com.android.externalstorage.documents/"
+        if (!uri.startsWith(prefix)) return null
+        val rest = uri.substring(prefix.length).substringBefore('?').substringBefore('#')
+        val encoded = when {
+            rest.startsWith("document/") -> rest.removePrefix("document/")
+            rest.startsWith("tree/") && rest.contains("/document/") -> rest.substringAfter("/document/")
+            else -> return null
+        }
+        if (encoded.isEmpty() || encoded.contains('/')) return null
+        val id = try {
+            java.net.URLDecoder.decode(encoded.replace("+", "%2B"), "UTF-8")
+        } catch (_: Exception) {
+            return null
+        }
+        val volume = id.substringBefore(':', "")
+        val rel = id.substringAfter(':', "")
+        if (!Regex("[0-9A-Za-z-]+").matches(volume) || volume.equals("primary", true) || volume.equals("home", true)) return null
+        if (rel.isEmpty() || rel.contains('\u0000') || rel.split('/').any { it.isEmpty() || it == "." || it == ".." }) return null
+        return "/storage/$volume/$rel"
+    }
 
     private fun noteLeftover(path: String, leftover: Leftover) = synchronized(leftovers) {
         leftovers.getOrPut(keyOf(path)) { ArrayList() }.add(leftover)
@@ -1637,7 +1742,7 @@ object AzuSafeWrite {
 
     /** 直接寫的寫入鎖鍵：實際路徑 > 網址；都沒有（單元測試的舊寫法）每次一把新的 */
     internal fun directKey(lockPath: String?, uri: String?): String =
-        lockPath?.let { keyOf(it) } ?: uri?.let { "uri:$it" } ?: ("anon:" + java.util.UUID.randomUUID())
+        (lockPath ?: uri?.let { pathOfDocumentUri(it) })?.let { keyOf(it) } ?: uri?.let { "uri:$it" } ?: ("anon:" + java.util.UUID.randomUUID())
 
     /** 開 App 救回直接寫到一半的（[AzuDirectRecover]）也在同一把寫入鎖裡做 */
     internal fun <T> withDirectLock(key: String, block: () -> T): T = synchronized(lockForKey(key)) { block() }
@@ -1646,7 +1751,11 @@ object AzuSafeWrite {
     internal fun resetDirectForTest() {
         synchronized(rescuedKeys) { rescuedKeys.clear() }
         synchronized(leftovers) { leftovers.clear() }
-        synchronized(unconfirmed) { unconfirmed.clear() }
+        synchronized(unconfirmed) {
+            unconfirmed.clear()
+            unconfirmedFrom = null
+        }
+        recheck = null
         synchronized(roomLock) {
             roomHeld = 0L
             roomFiles.clear()
@@ -1680,7 +1789,7 @@ object AzuSafeWrite {
             if (s != null && !keepStage) s.delete()
         }
         // azu27 第十七輪：上一次存檔還在待確認的（[unconfirmed]）一樣不寫
-        if (synchronized(rescuedKeys) { key in rescuedKeys } || synchronized(unconfirmed) { key in unconfirmed }) {
+        if (synchronized(rescuedKeys) { key in rescuedKeys } || isUnconfirmedKey(key)) {
             drop(staged)
             return DirectResult(Direct.FAILED, Why.BLOCKED)
         }
@@ -2128,7 +2237,7 @@ object AzuSafeWrite {
                 // azu27 第十七輪：記下這張待確認（[unconfirmed]），救回收掉這筆紀錄之前不再寫它
                 Result.PENDING -> {
                     AzuThumbKeys.contentChanged(target.absolutePath)
-                    journal?.let { synchronized(unconfirmed) { unconfirmed[keyOf(target.absolutePath)] = it.name } }
+                    journal?.let { noteUnconfirmed(target.absolutePath, it.name) }
                 }
                 // 退回別的寫法、沒存成（別人放了同名檔、換上前查不出目標）：驗證過的暫存檔還留著的話登記起來，
                 // 之後同一張寫成了、內容對得上才收（[settleLeftovers]；使用者再存一次同樣的內容，就不會多一份「-編輯後」）
@@ -2240,7 +2349,7 @@ object AzuSafeWrite {
         }
         safJournalDir()?.listFiles()?.forEach { entry ->
             // 剛寫的紀錄可能是現在正在存的那張，不碰（跟 cleanupLeftovers 一樣等 60 秒）
-            if (now - entry.lastModified() < 60_000L) return@forEach
+            if (now - entry.lastModified() < RECORD_QUIET_MS) return@forEach
             // 寫到一半的紀錄（.part）還沒生效（那時候還沒開始建暫存檔、交換；救回時寫到一半的，正式的那份還在），不是紀錄：收掉
             if (entry.name.endsWith(PART_SUFFIX)) {
                 entry.delete()
@@ -2379,8 +2488,8 @@ object AzuSafeWrite {
                     // 暫存檔、換下來的原檔都「確定不在」才收紀錄（azu27 第九輪）；延後的等下次，延後次數到了照樣收
                     if (AzuDocSwap.settled(docs, names) && (!deferred || final)) {
                         entry.delete()
-                        // azu27 第十七輪：這張待確認的那一筆收掉了（[unconfirmed]），可以再寫
-                        if (!entry.exists()) synchronized(unconfirmed) { if (unconfirmed[keyOf(path)] == entry.name) unconfirmed.remove(keyOf(path)) }
+                        // azu27 第十七輪：這張待確認的那一筆收掉了（[unconfirmed]），可以再寫。
+                        // 第十八輪：放行改成查的時候看紀錄檔還在不在（[isUnconfirmedKey]），這裡不用另外通知
                     } else {
                         if (deferred && !final) {
                             done = done.copy(tries = plan.tries + 1)
