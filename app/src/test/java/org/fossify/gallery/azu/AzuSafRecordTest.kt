@@ -120,9 +120,12 @@ class AzuSafRecordTest {
         // azu27 第十五輪（Codex 抽查第十四輪 A1，規則 (c)）換成更嚴的：改名留著的原檔、編輯結果記在救回計畫裡（跨次開 App 也找得到），
         // 收尾時在它們現在的名字上讀回核對：原檔對得上才照原檔的值、編輯結果對得上才照新內容的值；證明不了的不再普通重掃
         // （item 一定要帶拍攝時間的值，沒有不帶值的寫法了；行為見 AzuSafRound15Test）
-        assertTrue(recover.contains("sure(proof.ofOriginal(original)) == AzuDocSwap.Match.YES\n                        ) {\n                            out.add(item(\"\$parentPath/\$original\", meta.beforeTime, meta.taken))"))
-        assertTrue(recover.contains("sure(proof.of(edited)) == AzuDocSwap.Match.YES\n                        ) {\n                            val at = \"\$parentPath/\$edited\"\n                            stampWritten(fileOf(at), meta.newTime, null, meta.beforeTime)\n                            out.add(item(at, meta.newTime, meta.editedTaken, fresh = true))"))
-        assertTrue(recover.contains("fun item(path: String, time: Long, code: String, fresh: Boolean = false) = AzuDirectRecover.Item("))
+        // azu27 第十九輪（Codex 抽查第十八輪 A1）換成更嚴的：核對內容要包在 provenAt 裡（核對前後檔案身分一樣才算），
+        // 收尾項目帶核對前看到的身分（seenIds），不是建項目時才去看的——下面三行跟著換
+        assertTrue(recover.contains("provenAt(\"\$parentPath/\$original\") { sure(proof.ofOriginal(original)) }\n                        ) {\n                            out.add(item(\"\$parentPath/\$original\", meta.beforeTime, meta.taken, seenIds[\"\$parentPath/\$original\"]))"))
+        assertTrue(recover.contains("provenAt(\"\$parentPath/\$edited\") { sure(proof.of(edited)) }\n                        ) {\n                            val at = \"\$parentPath/\$edited\"\n                            stampWritten(fileOf(at), meta.newTime, null, meta.beforeTime)\n                            out.add(item(at, meta.newTime, meta.editedTaken, seenIds[at], fresh = true))"))
+        assertTrue(recover.contains("fun item(path: String, time: Long, code: String, id: org.fossify.commons.helpers.AzuTakenKeep.FileId?, fresh: Boolean = false) = AzuDirectRecover.Item("))
+        assertFalse("建收尾項目時不可以再自己去看檔案身分", recover.substringAfter("fun item(path: String").substringBefore("\n        )\n").contains("idOf("))
         assertFalse("不能再有不帶值的普通重掃", recover.contains("out.add(item(at))") || recover.contains("out.add(item(path))"))
         assertTrue(recover.contains("setAside(parentPath, names.target, original, edited)"))
         val temp = code("azu/AzuTempFiles.kt")

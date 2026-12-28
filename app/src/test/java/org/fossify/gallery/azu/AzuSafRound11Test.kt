@@ -773,7 +773,8 @@ class AzuSafRound11Test {
         // azu27 第十三輪（Codex 抽查第十二輪 A1）：改名留著的那一份交給 keptEdit。
         // azu27 第十五輪（Codex 抽查第十四輪 A1，規則 (c)）換成更嚴的：改名留著的名字記在救回計畫裡，收尾時在它現在的名字上讀回核對，
         // 證明得了才照那次登記的收尾，證明不了的不再重新掃描（行為見 AzuSafRound15Test）
-        pin(recoverIn, "救回：改名留著的編輯結果核對得上才收尾", "if (edited != null && !plan.doneEdited && there(edited) &&\n                            sure(proof.of(edited)) == AzuDocSwap.Match.YES\n")
+        // azu27 第十九輪（Codex 抽查第十八輪 A1）換成更嚴的：核對包在 provenAt 裡（核對前後檔案身分一樣才算核對得上）
+        pin(recoverIn, "救回：改名留著的編輯結果核對得上才收尾", "if (edited != null && !plan.doneEdited && there(edited) &&\n                            provenAt(\"\$parentPath/\$edited\") { sure(proof.of(edited)) }\n")
         pin(recoverIn, "救回：改名留著的編輯結果要告訴使用者", "kept = { edited, originalGone ->\n                            try {\n                                editedAside(parentPath, names.target, edited, originalGone)")
         val recover = safe.substringAfter("    internal fun recoverSaf(").substringBefore("    internal fun recoverSafIn(")
         pin(recover, "開 App 那一層把通知接下去", "editedAside = editedAside, setAside = setAside,")
@@ -941,7 +942,10 @@ class AzuSafRound11Test {
         var heldWhenAsked = false
         val items = relaunchSettling(idOf = { p ->
             heldWhenAsked = AzuPhotoOp.holds(listOf(p))
-            AzuTakenKeep.FileId(7L, given.size + 1L, File(p).length()).also { given[p] = it }
+            // azu27 第十九輪（Codex 抽查第十八輪 A1）：身分現在在核對內容之前、之後各問一次，兩次一樣才收尾
+            // （不一樣＝核對期間檔案被換掉，見 AzuSafRound19Test）。原本這個假的每問一次就給一個新的身分，等於每次都說「檔案換了」：
+            // 改成同一個路徑給同一個身分
+            given.getOrPut(p) { AzuTakenKeep.FileId(7L, given.size + 1L, File(p).length()) }
         }) { }
         val item = items.single()
         assertEquals(given[item.path], item.id)
@@ -1069,7 +1073,11 @@ class AzuSafRound11Test {
         }
         val safe = code("azu/AzuSafeWrite.kt")
         val recoverIn = safe.substringAfter("    internal fun recoverSafIn(").substringBefore("    /** 資料夾裡這個檔現在的大小和雜湊")
-        pin(recoverIn, "救回：每一筆記下鎖裡看到的寫入次數和檔案身分", "            writeGen(path), idOf(path),\n        )")
+        // azu27 第十九輪（Codex 抽查第十八輪 A1）換成更嚴的：身分是鎖裡、核對內容之前看到的（provenAt 記下來交給 item），
+        // 核對完再看一次要一樣；不再是建收尾項目時才去看
+        pin(recoverIn, "救回：每一筆記下鎖裡看到的寫入次數和檔案身分", "            writeGen(path), id,\n        )")
+        pin(recoverIn, "救回：身分在核對內容之前先記、核對完再比", "                        val before = idOf(at)\n                        if (match() != AzuDocSwap.Match.YES) return false\n                        if (idOf(at) != before) {")
+        assertTrue("provenAt 寫在這張照片的鎖裡", recoverIn.indexOf("locked(path) one@{") in 0 until recoverIn.indexOf("fun provenAt(at: String"))
         // azu27 第十五輪換寫法：收尾、收紀錄、延後都寫在鎖裡那一段（locked 只剩「操作鎖在外、寫入鎖在裡」），四根釘子跟著換，
         // 另外要求順序：鎖 → 這一筆的路徑交給收尾 → 收尾沒出錯（而且沒有延後）才收紀錄
         pin(

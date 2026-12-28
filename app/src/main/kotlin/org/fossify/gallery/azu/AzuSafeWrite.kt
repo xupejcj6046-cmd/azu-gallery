@@ -355,8 +355,8 @@ object AzuSafeWrite {
      * 待確認的那一刻，目標可能已經是新內容，可是該有的日期還沒補（修改時間是寫檔當下的時間、拍攝時間的登記已經撤掉），
      * 換下來的原檔也可能還在。這時同一張再寫一次，會拿寫檔當下的時間當「原本的修改時間」去加 1 秒、拿可能被重掃洗掉的拍攝時間當原本的值，
      * 第一次的紀錄之後也對不上目標。所以救回把那筆紀錄收掉之前（[recoverSafIn]），這張的每一種寫法都不開始：
-     * [replace]、[replaceInDocs] 回 PENDING，[direct] 回 [Why.BLOCKED]。只記在記憶體裡：App 重開之後由開 App 的救回先處理
-     * （剛寫的紀錄救回要等 60 秒才碰，這 60 秒內重開 App 又馬上再存同一張的擋不到，見決策紀錄第十七輪的已知問題）
+     * [replace]、[replaceInDocs] 回 PENDING，[direct] 回 [Why.BLOCKED]。
+     * （第十七輪只記在記憶體裡、App 重開就擋不到；第十八輪起見下一段）
      *
      * azu27 第十八輪（Codex 抽查第十七輪 A）：上面括號裡那個洞比寫的大——超過 60 秒重開但背景的救回還沒輪到、救回沒做成
      * （記憶卡授權失效、目標讀不到）也一樣擋不到。交換紀錄本來就在磁碟上，所以：
@@ -2338,9 +2338,10 @@ object AzuSafeWrite {
         val out = ArrayList<AzuDirectRecover.Item>()
 
         // 一個要重新掃描的路徑。[time]：媒體庫的修改時間該是多少（0＝不補）；[code]：拍攝時間該照哪個值
-        fun item(path: String, time: Long, code: String, fresh: Boolean = false) = AzuDirectRecover.Item(
+        // azu27 第十九輪：[id] 是核對內容「之前」看到的檔案身分（[provenAt] 記的），不是建這一筆的時候才去看的
+        fun item(path: String, time: Long, code: String, id: org.fossify.commons.helpers.AzuTakenKeep.FileId?, fresh: Boolean = false) = AzuDirectRecover.Item(
             path, time, AzuDirectRecover.planForSwap(code, fresh, mayWrite), AzuDirectRecover.seenOf(fileOf(path)), true,
-            writeGen(path), idOf(path),
+            writeGen(path), id,
         )
 
         // 一筆紀錄在 [path] 這張照片的操作鎖、寫入鎖裡做（azu27 第十一輪，Codex 抽查 A-4）
@@ -2430,6 +2431,23 @@ object AzuSafeWrite {
                             false
                         }
                     }
+                    // azu27 第十九輪（Codex 抽查第十八輪 A1）：核對內容之前先記這個路徑的檔案身分，核對得上之後再看一次，
+                    // 不一樣就不收尾（延後）；收尾項目帶的也是核對前的那個身分（媒體庫那一半拿它跟現在的比，[AzuDirectRecover.stillRecovered]）。
+                    // 原本核對完才照路徑補修改時間、建收尾項目時才去看身分：救回現在會在 App 開著時跑（[recheck]），
+                    // 搬移、刪除、回收桶不跟救回共用鎖——核對完之後使用者把這張搬走、再搬一張同名的進來，日期就補到另一張上。
+                    // 兩次看身分之間隔著整個讀檔算雜湊；第二次看完到補修改時間之間只剩幾行程式，沒有再讀檔
+                    val seenIds = HashMap<String, org.fossify.commons.helpers.AzuTakenKeep.FileId?>()
+                    fun provenAt(at: String, match: () -> AzuDocSwap.Match?): Boolean {
+                        val before = idOf(at)
+                        if (match() != AzuDocSwap.Match.YES) return false
+                        if (idOf(at) != before) {
+                            if (!final) later = true
+                            logSaf("記憶卡存檔修復：核對內容的期間檔案換了，不收尾 $at", warn = true)
+                            return false
+                        }
+                        seenIds[at] = before
+                        return true
+                    }
                     val from = out.size
                     var done = plan
                     if (meta != null) {
@@ -2440,11 +2458,11 @@ object AzuSafeWrite {
                         // 被當成新內容，修改時間＋1 秒、拍攝日期用編輯後的
                         if (!plan.hold && !plan.doneTarget && there(names.target)) {
                             if (plan.back) {
-                                if (sure(proof.ofOriginal(names.target)) == AzuDocSwap.Match.YES) {
-                                    out.add(item(path, meta.beforeTime, meta.taken))
+                                if (provenAt(path) { sure(proof.ofOriginal(names.target)) }) {
+                                    out.add(item(path, meta.beforeTime, meta.taken, seenIds[path]))
                                     done = done.copy(doneTarget = true)
                                 }
-                            } else if (plan.edited == null && sure(proof.of(names.target)) == AzuDocSwap.Match.YES) {
+                            } else if (plan.edited == null && provenAt(path) { sure(proof.of(names.target)) }) {
                                 // azu27 第十六輪（窮舉測試找到的，跟 A4 同一類）：原檔和編輯成果位元組相同、還沒換上就被砍掉、
                                 // 暫存檔又不見了——留在原位的原檔內容「對得上新內容」，會被當成換好的新內容（修改時間＋1 秒、拍攝日期用編輯後的）。
                                 // 內容分不出來，看修改時間：還是存檔前記的那個值＝沒換過的原檔（新寫的檔是寫檔當下的時間，收尾過的是＋1 秒），
@@ -2459,7 +2477,7 @@ object AzuSafeWrite {
                                 } else {
                                     stampWritten(fileOf(path), meta.newTime, null, meta.beforeTime)
                                     AzuThumbKeys.contentChanged(path)
-                                    out.add(item(path, meta.newTime, meta.editedTaken, fresh = true))
+                                    out.add(item(path, meta.newTime, meta.editedTaken, seenIds[path], fresh = true))
                                     done = done.copy(doneTarget = true)
                                 }
                             }
@@ -2467,19 +2485,19 @@ object AzuSafeWrite {
                         // 改名留著的原檔：媒體庫的修改時間維持原本的（改名不動檔案時間）、拍攝時間照原本的
                         val original = plan.original
                         if (original != null && !plan.doneOriginal && there(original) &&
-                            sure(proof.ofOriginal(original)) == AzuDocSwap.Match.YES
+                            provenAt("$parentPath/$original") { sure(proof.ofOriginal(original)) }
                         ) {
-                            out.add(item("$parentPath/$original", meta.beforeTime, meta.taken))
+                            out.add(item("$parentPath/$original", meta.beforeTime, meta.taken, seenIds["$parentPath/$original"]))
                             done = done.copy(doneOriginal = true)
                         }
                         // 改名留著的那次編輯結果：跟換上新內容一樣
                         val edited = plan.edited
                         if (edited != null && !plan.doneEdited && there(edited) &&
-                            sure(proof.of(edited)) == AzuDocSwap.Match.YES
+                            provenAt("$parentPath/$edited") { sure(proof.of(edited)) }
                         ) {
                             val at = "$parentPath/$edited"
                             stampWritten(fileOf(at), meta.newTime, null, meta.beforeTime)
-                            out.add(item(at, meta.newTime, meta.editedTaken, fresh = true))
+                            out.add(item(at, meta.newTime, meta.editedTaken, seenIds[at], fresh = true))
                             done = done.copy(doneEdited = true)
                         }
                     }
