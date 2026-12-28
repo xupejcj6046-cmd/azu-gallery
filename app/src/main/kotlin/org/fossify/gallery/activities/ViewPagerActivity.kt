@@ -535,6 +535,8 @@ class ViewPagerActivity : BaseViewerActivity(), ViewPager.OnPageChangeListener, 
                 azuRevertDirect(path, backup, r.stamp, r.takenOp, r.dates, r.seen, r.expect) { azuAfterReverted(path, r.stamp) }
             // 照原因說（寫進既有檔那條的原因記在 stamp.direct）
             is AzuOriginals.Reverted.WriteFailed -> toast(azuReplaceFailMessage(path, r.stamp), Toast.LENGTH_LONG)
+            // azu27 第十六輪（Codex 抽查第十五輪 A1）：待確認——不收尾、留著的原圖備份不拿掉（不走 azuAfterReverted）
+            AzuOriginals.Reverted.WritePending -> toast(R.string.azu_save_pending, Toast.LENGTH_LONG)
             AzuOriginals.Reverted.DateUnsure -> azuOfferOriginalCopy(path)
             AzuOriginals.Reverted.Already -> {
                 toast(R.string.azu_revert_already)

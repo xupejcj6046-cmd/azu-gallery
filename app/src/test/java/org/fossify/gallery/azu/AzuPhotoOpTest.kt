@@ -457,9 +457,12 @@ class AzuPhotoOpTest {
         val manualFix = act.substringAfter("fun AppCompatActivity.fixDateTakenByUser(").substringBefore("\nfun BaseSimpleActivity.saveRotatedImageToFile(")
         assertTrue(manualFix.contains("                            forget = { org.fossify.commons.helpers.AzuTakenKeep.forget(listOf(path)) },\n"))
         assertEquals("Activity.kt：不帶操作編號的只有手動修復那一處", 1, act.split("AzuTakenKeep.forget(listOf(").size - 1)
-        assertEquals("Activity.kt：其他作廢都帶操作編號", 3, act.split("AzuTakenKeep.forget(newPath, takenOp)").size - 1)
-        assertEquals("Activity.kt：一共就這四處", 4, act.split("AzuTakenKeep.forget(").size - 1)
-        assertEquals("旋轉：兩個失敗的出口", 2, Regex("AzuTakenKeep\\.forget\\(newPath, takenOp\\)").findAll(rotate).count())
+        // azu27 第十六輪（Codex 抽查第十五輪 A1）：多了「待確認」的三個出口（旋轉、原地改方向、縮小），一樣只拿掉這次操作自己登記的、
+        // 都帶操作編號。數字跟著改（3→5、4→7、旋轉 2→3），一樣釘死：不帶操作編號的還是只有手動修復那一處
+        assertEquals("Activity.kt：其他作廢都帶操作編號", 5, act.split("AzuTakenKeep.forget(newPath, takenOp)").size - 1)
+        assertEquals("Activity.kt：原地改方向的待確認也帶操作編號", 1, act.split("AzuTakenKeep.forget(path, takenOp)").size - 1)
+        assertEquals("Activity.kt：一共就這七處", 7, act.split("AzuTakenKeep.forget(").size - 1)
+        assertEquals("旋轉：兩個失敗的出口＋待確認", 3, Regex("AzuTakenKeep\\.forget\\(newPath, takenOp\\)").findAll(rotate).count())
         assertTrue(resize.contains("AzuTakenKeep.forget(newPath, takenOp)"))
         assertTrue(edit.contains("if (job.takenOp != 0L) org.fossify.commons.helpers.AzuTakenKeep.forget(file.absolutePath, job.takenOp)"))
         val revertDirect = pager.substringAfter("private fun azuRevertDirect(").substringBefore("\n    override fun ")

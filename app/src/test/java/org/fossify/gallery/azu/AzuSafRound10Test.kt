@@ -464,10 +464,15 @@ class AzuSafRound10Test {
     }
 
     @Test
-    fun ready_thatCannotRecord_removesTheTempFile() {
+    fun ready_thatCannotRecord_keepsTheVerifiedTempFile() {
+        // azu27 第十六輪（Codex 抽查第十五輪 A2）換成更嚴的：原本釘「自己剛建的暫存檔要收掉」（測試名字也是 removesTheTempFile）。
+        // 走到這裡暫存檔已經驗證過，是那次編輯唯一確認過的一份；別的寫法還沒寫成就刪掉，寫不成時編輯成果就沒了。
+        // 現在要留著，而且內容跟寫進去的一個位元組都不差
         for ((label, ready) in refusals) {
             for (existed in listOf(true, false)) {
-                assertFalse("$label／existed=$existed：自己剛建的暫存檔要收掉", names.tmp in refused(existed, ready).first.files)
+                val files = refused(existed, ready).first.files
+                assertTrue("$label／existed=$existed：驗證過的暫存檔留著", names.tmp in files)
+                assertEquals("$label／existed=$existed：內容沒變", new.toList(), files[names.tmp]?.toList())
             }
         }
     }
@@ -857,7 +862,9 @@ class AzuSafRound10Test {
 
     @Test
     fun tempThatCannotBeReadBack_isNotSwappedIn() {
-        // 暫存檔寫好了卻讀不回來（算不出雜湊）：不換，目標沒動，暫存檔和紀錄都收掉
+        // 暫存檔寫好了卻讀不回來（算不出雜湊）：不換，目標沒動。
+        // azu27 第十六輪（Codex 抽查第十五輪 A2）換成更嚴的：原本釘「暫存檔和紀錄都收掉」。它驗證過（打得開），只是這一刻讀不回來，
+        // 不能當成沒用的刪掉：暫存檔留著、內容不變，紀錄也留著（下次開 App 靠它找到；紀錄沒記到雜湊，會改名成「-可能不完整」留著）
         val f = photo()
         savingAOverB(f)
         var verified = false
@@ -867,8 +874,10 @@ class AzuSafRound10Test {
         assertEquals(0, docs.renames)
         assertArrayEquals(old, f.readBytes())
         assertEquals(t0, f.lastModified())
-        assertEquals(setOf("乙.jpg"), card.list()!!.toSet())
-        assertTrue(records().isEmpty())
+        val kept = card.list()!!.single { it.endsWith(".azusave.tmp") }
+        assertEquals(setOf("乙.jpg", kept), card.list()!!.toSet())
+        assertArrayEquals(new, File(card, kept).readBytes())
+        assertEquals("紀錄留著、指著那個暫存檔", kept, recordOf().names.tmp)
     }
 
     @Test
@@ -889,7 +898,11 @@ class AzuSafRound10Test {
         assertEquals("沒有改過任何檔名", 0, docs.renames)
         assertArrayEquals(old, f.readBytes())
         assertEquals(t0, f.lastModified())
-        assertEquals("暫存檔收掉了", setOf("乙.jpg"), card.list()!!.toSet())
+        // azu27 第十六輪（Codex 抽查第十五輪 A2）換成更嚴的：原本釘「暫存檔收掉了」。驗證過的編輯成果留著、內容不變
+        // （退回別的寫法寫成、內容對得上才收，見 AzuSafRound16CasesTest）
+        val kept = card.list()!!.single { it.endsWith(".azusave.tmp") }
+        assertEquals(setOf("乙.jpg", kept), card.list()!!.toSet())
+        assertArrayEquals(new, File(card, kept).readBytes())
     }
 
     // ---------------------------------------------------------------- 救回：換上新內容

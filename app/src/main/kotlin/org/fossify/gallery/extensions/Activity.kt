@@ -1214,8 +1214,14 @@ fun BaseSimpleActivity.saveRotatedImageToFile(
     }
 
     if (oldPath == newPath && oldPath.isJpg()) {
-        if (tryRotateByExif(oldPath, newDegrees, showToasts, callback)) {
-            return
+        when (tryRotateByExif(oldPath, newDegrees, showToasts, callback)) {
+            true -> return
+            // azu27 第十六輪：待確認（已經說過了）——不可以接著用下面的寫法再寫一次
+            null -> {
+                onFailure()
+                return
+            }
+            false -> Unit
         }
     }
 
@@ -1322,6 +1328,14 @@ fun BaseSimpleActivity.saveRotatedImageToFile(
             azuRescanAfterPutBack(newPath, direct)
             result = if (direct.ok) AzuSafeWrite.Result.OK else AzuSafeWrite.Result.FAILED
         }
+        if (result == AzuSafeWrite.Result.PENDING) {
+            // azu27 第十六輪（Codex 抽查第十五輪 A1）：記憶卡上換到一半、或換上了卻核對不了。不照成功收尾（不提交拍攝時間、
+            // 不補修改時間、不重掃），這次新建的原圖備份也不撤；下次開 App 救回核對過內容再收尾
+            org.fossify.commons.helpers.AzuTakenKeep.forget(newPath, takenOp)
+            if (showToasts) toast(R.string.azu_save_pending, android.widget.Toast.LENGTH_LONG)
+            onFailure()
+            return
+        }
         if (result != AzuSafeWrite.Result.OK) {
             org.fossify.commons.helpers.AzuTakenKeep.forget(newPath, takenOp)
             AzuOriginals.dropFresh(this, newPath, freshBackup)
@@ -1358,7 +1372,12 @@ fun BaseSimpleActivity.saveRotatedImageToFile(
     }
 }
 
-fun Activity.tryRotateByExif(path: String, degrees: Int, showToasts: Boolean, callback: () -> Unit): Boolean {
+/**
+ * 回傳 true＝轉好了；false＝這條路走不通、照片沒動，呼叫的人改走一般流程；
+ * null（azu27 第十六輪）＝待確認（[AzuSafeWrite.Result.PENDING]，已經告訴使用者）：照片可能已經換上轉好的內容，
+ * 呼叫的人不可以再用別的寫法寫一次（原本只要不是成功就回 false，會接著再轉一次）
+ */
+fun Activity.tryRotateByExif(path: String, degrees: Int, showToasts: Boolean, callback: () -> Unit): Boolean? {
     return try {
         val file = File(path)
         val oldLastModified = file.lastModified()
@@ -1384,6 +1403,11 @@ fun Activity.tryRotateByExif(path: String, degrees: Int, showToasts: Boolean, ca
         }
         // azu27 審查（Codex 第 4 項）：兩種「先寫暫存檔再換上」都不行時，原本直接在原檔上改方向標記（沒先備份，改到一半出事原檔就壞了）。
         // 改成回傳 false，交給 saveRotatedImageToFile 的一般流程：先備份原圖，在 App 的暫存區改好、確認，才整份抄回去
+        if (safe == AzuSafeWrite.Result.PENDING) {
+            org.fossify.commons.helpers.AzuTakenKeep.forget(path, takenOp)
+            if (showToasts) toast(R.string.azu_save_pending, android.widget.Toast.LENGTH_LONG)
+            return null
+        }
         if (safe != AzuSafeWrite.Result.OK) return false
         org.fossify.commons.helpers.AzuTakenKeep.commit(path, takenOp)
         // 原地改方向：內容換過，修改時間是寫入前的再加 1 秒，AzuSafeWrite 在寫入鎖裡已經改好（見 AzuMediaDates.afterContentChange）
@@ -1748,6 +1772,12 @@ fun BaseSimpleActivity.resizeImage(
     val sourceApp = if (newPath == oldPath) null else AzuDateTakenKeep.appTakenOf(this, oldPath)
     // azu27 第九輪（實測發現的舊問題①）：這次才新建的原圖備份；沒縮成、照片確定沒被動到就撤掉（見 saveRotatedImageToFile）
     val freshBackup = AzuOriginals.Fresh()
+    // azu27 第十六輪（Codex 抽查第十五輪 A1）：待確認——不照成功收尾，這次新建的原圖備份也不撤（不走 done），批次也要說
+    val pending: () -> Unit = {
+        org.fossify.commons.helpers.AzuTakenKeep.forget(newPath, takenOp)
+        toast(R.string.azu_save_pending, android.widget.Toast.LENGTH_LONG)
+        callback(false)
+    }
     val done: (Boolean) -> Unit = { ok ->
         // azu27 第九輪（實測發現的舊問題①）：沒縮成——這次才新建的原圖備份，照片確定沒被動到就撤掉
         if (!ok) AzuOriginals.dropFresh(this, newPath, freshBackup)
@@ -1788,6 +1818,7 @@ fun BaseSimpleActivity.resizeImage(
     }) {
         AzuSafeWrite.Result.OK -> done(true)
         AzuSafeWrite.Result.FAILED -> replaceFailed()
+        AzuSafeWrite.Result.PENDING -> pending()
         AzuSafeWrite.Result.NO_DIRECT_ACCESS -> when (
             // 記憶卡：一樣先寫暫存檔再用 renameDocument 換上；換不上才照原本的方式寫（已先備份）
             AzuSafeWrite.replaceViaSaf(this, newFile, prepare = { tmp -> AzuKeepDates.writeExif(this, oldExif, tmp) }, newFileTime = sourceTime, stamp = stamp) {
@@ -1796,6 +1827,7 @@ fun BaseSimpleActivity.resizeImage(
         ) {
             AzuSafeWrite.Result.OK -> done(true)
             AzuSafeWrite.Result.FAILED -> replaceFailed()
+            AzuSafeWrite.Result.PENDING -> pending()
             AzuSafeWrite.Result.NO_DIRECT_ACCESS -> {
                 // 只能直接打開目標檔寫（已先備份）。azu27 審查（Codex 第 4、5 項）：先在 App 的暫存區壓好、抄好 EXIF（失敗就停）、
                 // 確認解得開，才整份抄過去。azu27 第六輪（原則 4、5）：先問寫入授權（拒絕也會回來），拿到了才在這張的寫入鎖裡

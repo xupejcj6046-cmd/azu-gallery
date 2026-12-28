@@ -41,7 +41,16 @@ import java.io.RandomAccessFile
  * （那些寫法在這之前都已經先把原圖備份到 App 裡，見 [AzuOriginals.backup]）。
  */
 object AzuSafeWrite {
-    enum class Result { OK, FAILED, NO_DIRECT_ACCESS }
+    /**
+     * - [OK]：新內容換上了，而且讀回核對過。只有這個可以照成功收尾（寫修改時間、登記拍攝日期、重掃、清原圖備份）。
+     * - [FAILED]：沒存成，目標沒有被換掉。
+     * - [NO_DIRECT_ACCESS]：這條路走不通，目標沒動，呼叫的人改走別的寫法。
+     * - [PENDING]（azu27 第十六輪，Codex 抽查第十五輪 A1；見決策紀錄「第十六輪審查修正（一）」）：待確認——換到一半、
+     *   或換上了卻核對不了（讀不回來、雜湊對不上）。紀錄留著，下次開 App 由救回照紀錄和內容核對接手，日期也由它寫。
+     *   呼叫的人不可以照成功收尾，也不可以改走別的寫法（目標現在是什麼樣子不知道），只告訴使用者「還沒確認」。
+     *   只有記憶卡那條（[replaceViaSaf]）會回這個。原本這些情況不是回 OK 就是回 FAILED。
+     */
+    enum class Result { OK, FAILED, NO_DIRECT_ACCESS, PENDING }
 
     /** 能「重新存圖後寫回同一個格式」的副檔名。其他格式（HEIC、AVIF、GIF、BMP…）寫回去會變成 JPG 內容配錯的副檔名 */
     private val WRITABLE = setOf("jpg", "jpeg", "png", "webp")
@@ -315,9 +324,41 @@ object AzuSafeWrite {
 
     private fun written(path: String?, before: AzuHash.Copied?, wrote: AzuHash.Copied?) {
         if (path == null) return
+        settleLeftovers(path, wrote)
         try {
             onWritten?.invoke(path, before, wrote)
         } catch (_: Exception) {
+        }
+    }
+
+    /**
+     * 記憶卡交換走不通、退回別的寫法時留下的暫存檔（azu27 第十六輪，Codex 抽查第十五輪 A2）。它是驗證過的編輯成果，
+     * [AzuDocSwap.replace] 不再刪它；[content] 是它的大小和雜湊。同一張接下來用別的寫法寫成、寫進去的內容跟它一模一樣，
+     * 才刪它、收紀錄（[settleLeftovers]）——那時目標已經讀回核對過（規則 (b)）。沒寫成、對不上、App 先被砍掉的，
+     * 紀錄還在，下次開 App 由救回改名成「-編輯後」留著
+     */
+    private class Leftover(val docs: AzuDocSwap.Docs, val names: AzuDocSwap.Names, val journal: File?, val content: AzuHash.Copied)
+
+    private val leftovers = HashMap<String, ArrayList<Leftover>>()
+
+    private fun noteLeftover(path: String, leftover: Leftover) = synchronized(leftovers) {
+        leftovers.getOrPut(keyOf(path)) { ArrayList() }.add(leftover)
+    }
+
+    /**
+     * [path] 的內容換好之後叫（在那張的寫入鎖裡，[written]）：這張之前登記的暫存檔，跟這次寫進去的內容（[wrote]）一模一樣的收掉。
+     * 不一樣、不知道這次寫了什麼的不碰（留給救回）；不管哪一種，登記都拿掉——之後再寫進這張的已經是別的操作
+     */
+    private fun settleLeftovers(path: String, wrote: AzuHash.Copied?) {
+        val mine = synchronized(leftovers) { leftovers.remove(keyOf(path)) } ?: return
+        if (wrote == null) return
+        for (l in mine) {
+            try {
+                if (l.content != wrote) continue
+                if (AzuDocSwap.seenOf(l.docs, l.names.tmp) == AzuDocSwap.Seen.YES) l.docs.delete(l.names.tmp)
+                if (AzuDocSwap.settled(l.docs, l.names)) l.journal?.delete()
+            } catch (_: Exception) {
+            }
         }
     }
 
@@ -1577,6 +1618,7 @@ object AzuSafeWrite {
     /** 單元測試用：忘掉這次 App 開著期間寫壞過的目標、救援資料夾佔的位置 */
     internal fun resetDirectForTest() {
         synchronized(rescuedKeys) { rescuedKeys.clear() }
+        synchronized(leftovers) { leftovers.clear() }
         synchronized(roomLock) {
             roomHeld = 0L
             roomFiles.clear()
@@ -2004,8 +2046,9 @@ object AzuSafeWrite {
             taken = takenBefore,
             editedTaken = AzuDirectJournal.plannedTakenCode(path) ?: takenBefore,
         )
+        var result: Result? = null
         try {
-            AzuDocSwap.replace(
+            result = AzuDocSwap.replace(
                 docs, names,
                 verify = verify,
                 prepare = { n -> prepare("$parentPath/$n") },
@@ -2020,14 +2063,18 @@ object AzuSafeWrite {
                 // 救回時改名留著的「-原圖」對得上，才照原檔的值收尾。
                 // azu27 第十五輪（Codex 抽查第十四輪 A1，規則 (c)）：原本有檔、量不到原檔的內容就不換（回傳 NO_DIRECT_ACCESS，走原本的寫法）。
                 // 原本量不到照樣換、記 -1：換到一半被砍掉的話，改名留著的「-原圖」證明不了是原檔，救回時被普通重掃、日期被洗成檔案時間
+                // azu27 第十六輪：量不到原檔時，新內容的大小和雜湊照樣先記進紀錄再回 false——暫存檔現在會留著（A2），
+                // 之後留給救回的話，才證明得了它就是確認過的那一份（叫「-編輯後」、照新內容收尾；證明不了的叫「-可能不完整」、不寫日期）
                 ready = {
                     val now = hashOfDoc(docs, names.tmp)
                     val before = if (existed) beforeHash ?: hashOfDoc(docs, target.name) else null
                     fresh = now
-                    now != null && (!existed || before != null) && journal != null &&
+                    val saved = now != null && journal != null &&
                         writeSafRecord(journal, AzuDocSwap.Record(parentPath, names, meta.copy(newSize = now.size, newSha = now.sha, beforeSize = before?.size ?: -1L, beforeSha = before?.sha ?: "")).encode())
+                    saved && (!existed || before != null)
                 },
-                // azu27 第十五輪（規則 (b)）：換上之後讀回目標，核對得上新內容才刪換下來的原檔
+                // azu27 第十五輪（規則 (b)）：換上之後讀回目標，核對得上新內容才刪換下來的原檔。
+                // azu27 第十六輪（Codex 抽查第十五輪 A1）：核對得上才回 OK（另存新檔也核對）；核對不了是 PENDING
                 confirm = {
                     val f = fresh
                     f != null && hashOfDoc(docs, target.name)?.let { it.size == f.size && it.sha == f.sha } == true
@@ -2035,16 +2082,29 @@ object AzuSafeWrite {
                 // azu27 第八輪（Codex 第 12 項）：一開始這個位置沒有檔、準備好要換上的時候卻有了（別的 App 剛存的）：
                 // AzuDocSwap 不換掉它、回傳 FAILED；原因記在 [stamp]，呼叫的人照「準備期間有變動」說
                 appeared = { stamp?.direct = DirectResult(Direct.FAILED, Why.CHANGED) },
-            ).also {
-                if (it == Result.OK) {
+                // azu27 第十六輪（Codex 抽查第十五輪 A3）：上面的時間、原檔雜湊是照檔案路徑看到的 [existed] 準備的；
+                // 資料夾（SAF）查到的不一樣就不開始
+                had = existed,
+            )
+            when (result) {
+                // 只有讀回核對過的才收尾（寫修改時間、縮圖鍵、通知「寫進去的是哪一份」——這次知道是哪一份了，直接交出去，不用再讀一次）
+                Result.OK -> {
                     stampWritten(target, time, stamp, actual)
                     AzuThumbKeys.contentChanged(target.absolutePath)
-                    written(target.absolutePath, beforeHash, null)
+                    written(target.absolutePath, beforeHash, fresh)
                 }
+                // 待確認：不寫任何日期、不算寫過。只換縮圖鍵（目標的內容可能已經換了，格子不要拿舊圖；這不是日期）
+                Result.PENDING -> AzuThumbKeys.contentChanged(target.absolutePath)
+                // 退回別的寫法、沒存成（別人放了同名檔、換上前查不出目標）：驗證過的暫存檔還留著的話登記起來，
+                // 之後同一張寫成了、內容對得上才收（[settleLeftovers]；使用者再存一次同樣的內容，就不會多一份「-編輯後」）
+                Result.NO_DIRECT_ACCESS, Result.FAILED -> fresh?.let { noteLeftover(target.absolutePath, Leftover(docs, names, journal, it)) }
+                else -> Unit
             }
+            result ?: Result.FAILED
         } finally {
-            // azu27 第九輪（Codex 抽查第 6 項）：暫存檔、換下來的原檔都「確定不在」才收紀錄（原本查詢失敗也算不在）
-            if (AzuDocSwap.settled(docs, names)) journal?.delete()
+            // azu27 第九輪（Codex 抽查第 6 項）：暫存檔、換下來的原檔都「確定不在」才收紀錄（原本查詢失敗也算不在）。
+            // azu27 第十六輪：待確認的一律不收（另存新檔換上了卻核對不了，兩個暫存的名字都空了，紀錄還是要留給救回）
+            if (result != Result.PENDING && AzuDocSwap.settled(docs, names)) journal?.delete()
         }
     }
 
@@ -2221,15 +2281,29 @@ object AzuSafeWrite {
                     var done = plan
                     if (meta != null) {
                         // 目標：換上的新內容（修改時間＝原本＋1 秒、拍攝時間照那次編輯登記的），或放回去的原檔（照原檔的）
+                        // azu27 第十六輪（Codex 抽查第十五輪 A4）：目標是誰照紀錄記的（[AzuDocSwap.Plan.back]），內容只拿來確認。
+                        // 記著「放回去的是原檔」就只核對原檔、用原檔的值；核對不了就延後，不改判成新內容。
+                        // 原本先比新內容：原檔和編輯成果位元組相同時（另存蓋過內容一樣、日期不同的另一張），放回去的原檔
+                        // 被當成新內容，修改時間＋1 秒、拍攝日期用編輯後的
                         if (!plan.hold && !plan.doneTarget && there(names.target)) {
-                            if (plan.edited == null && sure(proof.of(names.target)) == AzuDocSwap.Match.YES) {
-                                stampWritten(fileOf(path), meta.newTime, null, meta.beforeTime)
-                                AzuThumbKeys.contentChanged(path)
-                                out.add(item(path, meta.newTime, meta.editedTaken, fresh = true))
-                                done = done.copy(doneTarget = true)
-                            } else if (plan.back && sure(proof.ofOriginal(names.target)) == AzuDocSwap.Match.YES) {
-                                out.add(item(path, meta.beforeTime, meta.taken))
-                                done = done.copy(doneTarget = true)
+                            if (plan.back) {
+                                if (sure(proof.ofOriginal(names.target)) == AzuDocSwap.Match.YES) {
+                                    out.add(item(path, meta.beforeTime, meta.taken))
+                                    done = done.copy(doneTarget = true)
+                                }
+                            } else if (plan.edited == null && sure(proof.of(names.target)) == AzuDocSwap.Match.YES) {
+                                // azu27 第十六輪（窮舉測試找到的，跟 A4 同一類）：原檔和編輯成果位元組相同、還沒換上就被砍掉、
+                                // 暫存檔又不見了——留在原位的原檔內容「對得上新內容」，會被當成換好的新內容（修改時間＋1 秒、拍攝日期用編輯後的）。
+                                // 內容分不出來，看修改時間：還是存檔前記的那個值＝沒換過的原檔（新寫的檔是寫檔當下的時間，收尾過的是＋1 秒），
+                                // 什麼日期都不寫
+                                if (meta.beforeTime > 0L && fileOf(path).lastModified() == meta.beforeTime) {
+                                    done = done.copy(doneTarget = true)
+                                } else {
+                                    stampWritten(fileOf(path), meta.newTime, null, meta.beforeTime)
+                                    AzuThumbKeys.contentChanged(path)
+                                    out.add(item(path, meta.newTime, meta.editedTaken, fresh = true))
+                                    done = done.copy(doneTarget = true)
+                                }
                             }
                         }
                         // 改名留著的原檔：媒體庫的修改時間維持原本的（改名不動檔案時間）、拍攝時間照原本的

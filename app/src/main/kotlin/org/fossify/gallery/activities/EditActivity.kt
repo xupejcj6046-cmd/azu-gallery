@@ -1457,6 +1457,7 @@ class EditActivity : BaseCropActivity() {
                 }) {
                     AzuSafeWrite.Result.OK -> azuAfterBitmapSaved(file, job)
                     AzuSafeWrite.Result.FAILED -> azuSaveFailed(file, job, azuReplaceFailMessage(path, job.stamp))
+                    AzuSafeWrite.Result.PENDING -> azuSavePending(file, job)
                     AzuSafeWrite.Result.NO_DIRECT_ACCESS -> when (
                         // 記憶卡這類只能走系統文件介面的位置：一樣先寫暫存檔再用 renameDocument 換上
                         AzuSafeWrite.replaceViaSaf(this, file, prepare = { tmp -> AzuKeepDates.writeExif(this, oldExif, tmp) }, newFileTime = job.newFileTime, stamp = job.stamp) { out ->
@@ -1465,6 +1466,8 @@ class EditActivity : BaseCropActivity() {
                     ) {
                         AzuSafeWrite.Result.OK -> azuAfterBitmapSaved(file, job)
                         AzuSafeWrite.Result.FAILED -> azuSaveFailed(file, job, azuReplaceFailMessage(path, job.stamp))
+                        // azu27 第十六輪（Codex 抽查第十五輪 A1）：換上了卻核對不了、或換到一半：不照成功收尾，也不改走直接寫
+                        AzuSafeWrite.Result.PENDING -> azuSavePending(file, job)
                         AzuSafeWrite.Result.NO_DIRECT_ACCESS -> {
                             // 換不上（檔案系統不支援改名）：直接寫（要蓋掉的檔上面已經備份）。
                             // 先在暫存區壓好、抄好 EXIF 並確認，才打開目標檔（打開就會清空），抄不進去就不碰目標檔。
@@ -1503,6 +1506,16 @@ class EditActivity : BaseCropActivity() {
         // azu27 第九輪（實測發現的舊問題①）：這次才新建的原圖備份，照片確定沒被動到就撤掉（寫壞了放不回去的會留著）
         AzuOriginals.dropFresh(this, file.absolutePath, job.freshBackup)
         if (message != null) toast(message, android.widget.Toast.LENGTH_LONG)
+    }
+
+    /**
+     * 這次存檔待確認（azu27 第十六輪，[AzuSafeWrite.Result.PENDING]）：記憶卡上換到一半、或換上了卻讀不回來核對。
+     * 不寫修改時間、不提交拍攝時間、不重掃（這些等下次開 App 救回核對過內容再做，值已經記在交換紀錄裡），
+     * 只拿掉這次登記的拍攝時間並告訴使用者。這次新建的原圖備份留著不撤：救回之後照片可能就是編輯後的樣子，要靠它復原
+     */
+    private fun azuSavePending(file: File, job: AzuSaveJob) {
+        if (job.takenOp != 0L) org.fossify.commons.helpers.AzuTakenKeep.forget(file.absolutePath, job.takenOp)
+        toast(R.string.azu_save_pending, android.widget.Toast.LENGTH_LONG)
     }
 
     /** Azu 相簿：照目標副檔名壓縮（原本是無損 WebP 就用無損），回傳壓縮有沒有成功 */

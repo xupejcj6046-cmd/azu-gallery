@@ -535,6 +535,21 @@ class AzuRevertProofTest {
     }
 
     @Test
+    fun sdCardPathCannotConfirm_isPending_keepsTheBackupAndDoesNotFallBack() {
+        // azu27 第十六輪（Codex 抽查第十五輪 A1）：記憶卡那條路換上了卻核對不了（待確認）——不算復原成功（留著的原圖不拿掉、
+        // App 日期表不動、拍攝時間不提交），也不可以交給「直接寫」再寫一次。結果比名字：PENDING、WritePending 是這輪才有的
+        val b = photo("B.jpg", b0, fileTimeB, Taken.Value(takenB))
+        val backup = keepOriginal(b)
+        appSaves(b, e1)
+        val pending = AzuSafeWrite.Result.valueOf("PENDING")
+        val io = io(b, backup, write = { _, _, _, _ -> AzuSafeWrite.Result.NO_DIRECT_ACCESS }, viaSaf = { _, _ -> pending })
+        val r = AzuOriginals.revert(b.absolutePath, backup, AzuOriginals.Revert.InPlace, io)
+        assertEquals("WritePending", r::class.simpleName)
+        assertNull("登記的拍攝時間拿掉（之後由救回照紀錄寫）", AzuTakenKeep.entryForTest(b.absolutePath))
+        assertTrue("留著的原圖還在、App 日期表沒動", appDates.isEmpty() && backup.isFile)
+    }
+
+    @Test
     fun onlyTheAskFirstDirectWriteIsLeft_handsOverWithTheDateStillPending() {
         // 改名換不上、記憶卡那條路也不行（或出錯）：只剩要先問授權的直接寫，交給畫面。登記的拍攝時間還沒提交，交接時要帶著
         for (viaSaf in listOf<(AzuSafeWrite.Stamp, AzuHash.Copied?) -> AzuSafeWrite.Result>(

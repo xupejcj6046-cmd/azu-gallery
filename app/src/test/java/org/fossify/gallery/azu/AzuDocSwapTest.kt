@@ -93,12 +93,15 @@ class AzuDocSwapTest {
 
     @Test
     fun noRenameSupport_fallsBackWithOriginalUntouched() {
-        // 檔案系統不支援改名：回 NO_DIRECT_ACCESS 讓呼叫的人走原本的做法（已先備份），原檔沒動、暫存檔清掉
+        // 檔案系統不支援改名：回 NO_DIRECT_ACCESS 讓呼叫的人走原本的做法（已先備份），原檔沒動。
+        // azu27 第十六輪（Codex 抽查第十五輪 A2）換成更嚴的：原本釘「暫存檔清掉」——那是那次編輯唯一一份驗證過的成果，
+        // 別的寫法還沒寫成就刪了。現在要留著、內容一個位元組都不差（別的寫法寫成、內容對得上才收，見 AzuSafRound16CasesTest）
         val docs = FakeDocs(canRename = false).apply { files["a.jpg"] = "old".toByteArray() }
         val r = AzuDocSwap.replace(docs, names, verify = good, prepare = { true }, write = write("new".toByteArray()))
         assertEquals(AzuSafeWrite.Result.NO_DIRECT_ACCESS, r)
         assertArrayEquals("old".toByteArray(), docs.files["a.jpg"])
-        assertEquals(setOf("a.jpg"), docs.files.keys)
+        assertEquals(setOf("a.jpg", names.tmp), docs.files.keys)
+        assertArrayEquals("new".toByteArray(), docs.files[names.tmp])
     }
 
     @Test
@@ -369,7 +372,10 @@ class AzuDocSwapTest {
             write = write("new".toByteArray()), appeared = { told++ },
         )
         assertEquals(AzuSafeWrite.Result.FAILED, r)
-        assertEquals("別人的檔原封不動，暫存檔收掉了，沒有留下舊檔名", setOf("a.jpg"), docs.files.keys)
+        // azu27 第十六輪（Codex 抽查第十五輪 A2）換成更嚴的：原本釘「暫存檔收掉了」。驗證過的編輯成果不在失敗分支刪：
+        // 留在暫存檔名上、內容不變（有紀錄指著，下次開 App 改名成「-編輯後」留著；使用者再存一次同樣的內容就收掉）
+        assertEquals("別人的檔原封不動，沒有留下舊檔名；驗證過的暫存檔留著", setOf("a.jpg", names.tmp), docs.files.keys)
+        assertArrayEquals("new".toByteArray(), docs.files[names.tmp])
         assertArrayEquals("someone else's".toByteArray(), docs.files["a.jpg"])
         assertEquals("讓呼叫的人知道原因", 1, told)
         assertEquals("沒有改過任何檔名", 0, docs.renames)
@@ -425,7 +431,10 @@ class AzuDocSwapTest {
             write = write("new".toByteArray()), appeared = { throw IllegalStateException() },
         )
         assertEquals(AzuSafeWrite.Result.FAILED, r)
-        assertEquals(setOf("a.jpg"), docs.files.keys)
+        // azu27 第十六輪（A2）：驗證過的暫存檔留著（見上一個測試）
+        assertEquals(setOf("a.jpg", names.tmp), docs.files.keys)
+        assertArrayEquals("new".toByteArray(), docs.files[names.tmp])
+        assertArrayEquals("x".toByteArray(), docs.files["a.jpg"])
     }
 
     // ---------------------------------------------------------------- azu27 第十二輪（Codex 抽查 A-1）：目標在、暫存檔也在（舊檔不在）

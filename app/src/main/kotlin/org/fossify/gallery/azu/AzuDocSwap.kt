@@ -269,6 +269,19 @@ object AzuDocSwap {
         }
     }
 
+    /**
+     * azu27 第十六輪（Codex 抽查第十五輪 4 個 A；見決策紀錄「第十六輪審查修正（一）」）：結果多一種「待確認」
+     * （[AzuSafeWrite.Result.PENDING]），存檔這一半也照救回的規則做——
+     * - 核對不了就不能回報成功：蓋過原檔、另存新檔都一樣，換上之後 [confirm] 讀回目標核對得上才回 OK。
+     *   原本 [confirm] 只決定刪不刪原檔，核對失敗照樣回 OK（上層就寫修改時間、登記拍攝日期、重掃）；另存新檔完全沒有核對。
+     * - 換到一半、看不出現在是什麼樣子：回 PENDING（原本回 FAILED，上層有的會接著用別的寫法再寫一次）。
+     *   紀錄、暫存檔、換下來的原檔都留著，下次開 App 由 [recover] 接手。
+     * - 已經驗證過的暫存檔（[verify] 過了）這裡不再刪：它是那次編輯唯一確認過的一份（規則 (b)）。
+     *   回 NO_DIRECT_ACCESS 時留著，由呼叫的人在別的寫法寫成、內容核對得上之後才收（AzuSafeWrite 的 leftover）；
+     *   回 FAILED、PENDING 時留給 [recover]（改名成「-編輯後」留著）。還沒驗證過的（沒寫完、打不開）照舊刪。
+     * - [had]：呼叫的人從檔案路徑看到的「原本有沒有這個檔」。跟這裡從 [docs] 查到的不一樣就不開始（回 FAILED，什麼都沒建）：
+     *   原本時間、原檔的雜湊照檔案路徑準備，交換卻照 [docs] 做——路徑說沒有、[docs] 說有的時候，沒量原檔就把它換掉、刪掉。
+     */
     fun replace(
         docs: Docs,
         names: Names,
@@ -279,7 +292,7 @@ object AzuDocSwap {
         record: () -> Boolean = { true },
         /**
          * 新內容寫好、確認過了，要開始換上之前叫（azu27 第十輪，Codex 抽查 A4、(b)）：把新內容的大小和雜湊補記進紀錄。
-         * 記不下來（回傳 false、丟例外）就不換：暫存檔收掉、目標沒動，跟一開始記不下來一樣回 NO_DIRECT_ACCESS
+         * 記不下來（回傳 false、丟例外）就不換：目標沒動，跟一開始記不下來一樣回 NO_DIRECT_ACCESS（暫存檔留著，見上面）
          */
         ready: () -> Boolean = { true },
         /**
@@ -288,10 +301,12 @@ object AzuDocSwap {
          */
         appeared: () -> Unit = {},
         /**
-         * 新內容換上目標的名字之後、刪換下來的原檔之前叫（azu27 第十五輪，規則 (b)）：讀回目標，核對得上新內容才回傳 true。
-         * 核對不了就不刪原檔（紀錄因為舊檔還在不會收，下次開 App 照紀錄處理）。原本換上就刪，沒有讀回來看過
+         * 新內容換上目標的名字之後叫（azu27 第十五輪，規則 (b)；第十六輪：另存新檔也叫）：讀回目標，核對得上新內容才回傳 true。
+         * 核對得上才刪換下來的原檔、才回 OK；核對不了回 PENDING
          */
         confirm: () -> Boolean = { true },
+        /** 呼叫的人從檔案路徑看到的「原本有沒有這個檔」（azu27 第十六輪）；null＝沒有另一個來源可以比 */
+        had: Boolean? = null,
     ): AzuSafeWrite.Result {
         // 一開始目標在不在（同一個來源看兩次才比得出來）。azu27 第九輪（Codex 抽查第 6 項）：查不出來的再查一次；
         // 還是查不出來就不開始（還沒記、還沒建任何檔），回傳 NO_DIRECT_ACCESS 讓呼叫的人走原本的寫法。
@@ -299,6 +314,13 @@ object AzuDocSwap {
         var first = seenOf(docs, names.target)
         if (first == Seen.UNKNOWN) first = seenOf(docs, names.target)
         if (first == Seen.UNKNOWN) return AzuSafeWrite.Result.NO_DIRECT_ACCESS
+        // azu27 第十六輪（Codex 抽查第十五輪 A3）：兩邊看到的不一樣就不開始（還沒記、還沒建任何檔）。
+        // - 路徑說沒有、這裡查到有：回 FAILED（不是 NO_DIRECT_ACCESS）——上層的原圖備份、日期也是照「沒有檔」準備的，
+        //   改走別的寫法一樣會把沒備份、沒量過的原檔蓋掉。
+        // - 路徑說有、這裡查不到：這條路換不了，上層是照「有檔」準備的（備份過了），照舊退回原本的寫法
+        if (had != null && had != (first == Seen.YES)) {
+            return if (had) AzuSafeWrite.Result.NO_DIRECT_ACCESS else AzuSafeWrite.Result.FAILED
+        }
         // azu27 第九輪補修：要建的暫存檔名也一樣，查不出來在不在（查兩次）就不開始——這時還沒記、還沒建任何檔。
         // 原本記完紀錄才去建：查不出來的名字建不了（Docs.create 要「確定沒有檔」），什麼都沒建卻留下一筆收不掉的紀錄
         // （收紀錄也要「確定不在」）。分不出「不在」的提供者、存檔當下記憶卡剛好卸載，都會走到這裡
@@ -315,37 +337,33 @@ object AzuDocSwap {
             false
         }
         if (!written || !safe { prepare(names.tmp) } || !safe { verify(docs, names.tmp) }) {
+            // 還沒驗證過的暫存檔（沒寫完、抄不進 EXIF、打不開）：不是一份編輯成果，收掉
             safe { docs.delete(names.tmp) }
             return AzuSafeWrite.Result.FAILED
         }
+        // ---- 從這裡開始暫存檔是驗證過的編輯成果：這個函式不再刪它（azu27 第十六輪，Codex 抽查第十五輪 A2）----
         // azu27 第十輪（Codex 抽查 A4、(b)）：到這裡還沒改過任何檔名。新內容的大小和雜湊記好了才往下換
-        if (!safe { ready() }) {
-            // 記不下來：自己剛建的暫存檔收掉，目標沒動；讓呼叫的人走原本的寫法
-            safe { docs.delete(names.tmp) }
-            return AzuSafeWrite.Result.NO_DIRECT_ACCESS
-        }
+        if (!safe { ready() }) return AzuSafeWrite.Result.NO_DIRECT_ACCESS
         when (seenOf(docs, names.target)) {
-            Seen.UNKNOWN -> {
-                // azu27 第九輪（Codex 抽查第 6 項）：要換上之前查不出目標在不在：不換（原本當成「不在」，直接把暫存檔改成目標的名字）。
-                // 自己剛建的暫存檔收掉；收不掉的有紀錄指著，下次開 App 再收
-                safe { docs.delete(names.tmp) }
-                return AzuSafeWrite.Result.FAILED
-            }
+            // azu27 第九輪（Codex 抽查第 6 項）：要換上之前查不出目標在不在：不換（原本當成「不在」，直接把暫存檔改成目標的名字）。
+            // 目標沒碰過；暫存檔有紀錄指著，下次開 App 改名留著
+            Seen.UNKNOWN -> return AzuSafeWrite.Result.FAILED
             Seen.NO -> {
-                // 原檔不在（另存成新檔名）：直接改名就好
-                if (renamed(docs, names.tmp, names.target)) return AzuSafeWrite.Result.OK
-                // azu27 第十五輪：確定暫存檔還在、目標還空著，才收暫存檔、退回原本的寫法；確認不了就都留著（紀錄還在，下次開 App 照紀錄處理）
-                if (seenOf(docs, names.tmp) == Seen.YES && seenOf(docs, names.target) == Seen.NO) {
-                    safe { docs.delete(names.tmp) }
-                    return AzuSafeWrite.Result.NO_DIRECT_ACCESS
+                // 原檔不在（另存成新檔名）：直接改名，再讀回核對（azu27 第十六輪：原本改成名字就回 OK，沒有核對）
+                if (renamed(docs, names.tmp, names.target)) {
+                    return if (safe { confirm() }) AzuSafeWrite.Result.OK else AzuSafeWrite.Result.PENDING
                 }
-                return AzuSafeWrite.Result.FAILED
+                // 確定暫存檔還在、目標還空著＝什麼都沒變：退回原本的寫法。確認不了就是待確認（紀錄還在，下次開 App 照紀錄處理）
+                return if (seenOf(docs, names.tmp) == Seen.YES && seenOf(docs, names.target) == Seen.NO) {
+                    AzuSafeWrite.Result.NO_DIRECT_ACCESS
+                } else {
+                    AzuSafeWrite.Result.PENDING
+                }
             }
             Seen.YES -> Unit
         }
         if (first == Seen.NO) {
-            // 一開始沒有、現在有了：準備期間別人放進來的，不換掉它。暫存檔收掉，什麼都沒變
-            safe { docs.delete(names.tmp) }
+            // 一開始沒有、現在有了：準備期間別人放進來的，不換掉它。目標沒碰過
             try {
                 appeared()
             } catch (e: Exception) {
@@ -354,24 +372,22 @@ object AzuDocSwap {
         }
         // azu27 第十五輪：改名都走 [renamed]（系統回報失敗時再查一次，其實改成了就照改成了往下做）
         if (!renamed(docs, names.target, names.old)) {
-            // 確定原檔還在原本的名字上、舊檔名還空著，才收暫存檔、退回原本的寫法。確認不了（原檔可能已經改成舊檔名了）就都留著，
-            // 回傳 FAILED（不讓呼叫的人直接寫目標），下次開 App 照紀錄處理。原本一律收暫存檔、退回直接寫
-            if (seenOf(docs, names.target) == Seen.YES && seenOf(docs, names.old) == Seen.NO) {
-                safe { docs.delete(names.tmp) }
-                return AzuSafeWrite.Result.NO_DIRECT_ACCESS
+            // 確定原檔還在原本的名字上、舊檔名還空著＝什麼都沒變：退回原本的寫法。
+            // 確認不了（原檔可能已經改成舊檔名了）就是待確認，不讓呼叫的人直接寫目標
+            return if (seenOf(docs, names.target) == Seen.YES && seenOf(docs, names.old) == Seen.NO) {
+                AzuSafeWrite.Result.NO_DIRECT_ACCESS
+            } else {
+                AzuSafeWrite.Result.PENDING
             }
-            return AzuSafeWrite.Result.FAILED
         }
         if (!renamed(docs, names.tmp, names.target)) {
-            // 換不上：原檔改回原名，什麼都沒變
-            if (renamed(docs, names.old, names.target)) {
-                safe { docs.delete(names.tmp) }
-                return AzuSafeWrite.Result.NO_DIRECT_ACCESS
-            }
-            return AzuSafeWrite.Result.FAILED   // 兩個都留著，下次開 App recover() 再處理
+            // 換不上：原檔改回原名，什麼都沒變；改不回去就是待確認（兩個都留著，下次開 App recover() 再處理）
+            return if (renamed(docs, names.old, names.target)) AzuSafeWrite.Result.NO_DIRECT_ACCESS else AzuSafeWrite.Result.PENDING
         }
-        // azu27 第十五輪（規則 (b)）：讀回目標核對得上新內容，才刪換下來的原檔
-        if (safe { confirm() }) safe { docs.delete(names.old) }
+        // azu27 第十五輪（規則 (b)）：讀回目標核對得上新內容，才刪換下來的原檔。
+        // azu27 第十六輪（Codex 抽查第十五輪 A1）：核對不了不回 OK——原檔留著、紀錄留著，下次開 App 照紀錄和內容處理
+        if (!safe { confirm() }) return AzuSafeWrite.Result.PENDING
+        safe { docs.delete(names.old) }
         return AzuSafeWrite.Result.OK
     }
 
@@ -554,7 +570,8 @@ object AzuDocSwap {
             !hasTarget && hasOld -> if (intoTarget(names.old, back = true)) DID_PUT_BACK else "看不懂，沒動"
             // 目標在、舊檔也在（暫存檔不在）：看起來是「已經換上了，只剩舊的沒刪」——要證明得了目標就是那次換上的新內容才刪舊檔。
             // 之前記過「目標不是這次換上的」、那次編輯的結果已經改名留著的，目標一定不是新內容
-            hasTarget && hasOld -> when (if (p.hold || p.edited != null) Match.NO else sure(proof.of(names.target))) {
+            // azu27 第十六輪：記著「放回去的是原檔」（[Plan.back]）而舊檔還在＝還沒放成，目標也不是這次換上的
+            hasTarget && hasOld -> when (if (p.hold || p.back || p.edited != null) Match.NO else sure(proof.of(names.target))) {
                 null -> LATER
                 Match.YES -> {
                     safe { docs.delete(names.old) }

@@ -666,6 +666,12 @@ object AzuOriginals {
         class WriteFailed(val stamp: AzuSafeWrite.Stamp) : Reverted()
 
         /**
+         * 待確認（azu27 第十六輪，[AzuSafeWrite.Result.PENDING]）：記憶卡上換到一半、或換上了卻核對不了。登記的拍攝時間已經拿掉；
+         * 留著的原圖備份不可以拿掉、也不收尾，下次開 App 救回核對過內容再處理
+         */
+        object WritePending : Reverted()
+
+        /**
          * 沒寫：備份時沒記到原圖的拍攝時間，而且（Android 8～10）現在的值查不到，或確認不了是這張自己的
          * （App 把別張的內容寫進過這個路徑、第七～九輪留下的紀錄沒記這件事）
          */
@@ -751,6 +757,10 @@ object AzuOriginals {
                     AzuSafeWrite.Result.FAILED -> {
                         AzuTakenKeep.forget(path, takenOp)
                         Reverted.WriteFailed(stamp)
+                    }
+                    AzuSafeWrite.Result.PENDING -> {
+                        AzuTakenKeep.forget(path, takenOp)
+                        Reverted.WritePending
                     }
                     AzuSafeWrite.Result.NO_DIRECT_ACCESS -> Reverted.NeedsDirect(stamp, takenOp, dates, seen, expect)
                 }

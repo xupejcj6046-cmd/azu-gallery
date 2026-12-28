@@ -88,8 +88,12 @@ class AzuSafRecordTest {
                     "                    val now = hashOfDoc(docs, names.tmp)\n" +
                     "                    val before = if (existed) beforeHash ?: hashOfDoc(docs, target.name) else null\n" +
                     "                    fresh = now\n" +
-                    "                    now != null && (!existed || before != null) && journal != null &&\n" +
+                    // azu27 第十六輪（Codex 抽查第十五輪 A2）再換成更嚴的：量不到原檔時也先把新內容的雜湊記進紀錄再回 false——
+                    // 暫存檔現在留著（不在失敗分支刪），之後留給救回的話才證明得了它是確認過的那一份。
+                    // 「量不到原檔就不換」照舊（最後一行），紀錄寫不進去也照舊不換
+                    "                    val saved = now != null && journal != null &&\n" +
                     "                        writeSafRecord(journal, AzuDocSwap.Record(parentPath, names, meta.copy(newSize = now.size, newSha = now.sha, beforeSize = before?.size ?: -1L, beforeSha = before?.sha ?: \"\")).encode())\n" +
+                    "                    saved && (!existed || before != null)\n" +
                     "                },\n",
             ),
         )

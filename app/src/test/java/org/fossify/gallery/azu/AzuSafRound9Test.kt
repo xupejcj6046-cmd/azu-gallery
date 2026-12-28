@@ -366,7 +366,10 @@ class AzuSafRound9Test {
         // 接線（要 Android 才跑得到）：存檔那一次、開 App 救回，兩個地方都用同一個判斷收紀錄
         val all = code("azu/AzuSafeWrite.kt")
         val viaSaf = all.substringAfter("fun replaceViaSaf(").substringBefore("internal fun writeSafRecord(")
-        assertTrue(viaSaf.contains("if (AzuDocSwap.settled(docs, names)) journal?.delete()"))
+        // azu27 第十六輪（Codex 抽查第十五輪 A1）換成更嚴的：多一個條件——待確認的一律不收（另存新檔換上了卻核對不了，
+        // 兩個暫存的名字都空了，紀錄還是要留給救回）
+        assertTrue(viaSaf.contains("if (result != Result.PENDING && AzuDocSwap.settled(docs, names)) journal?.delete()"))
+        assertEquals("存檔那一次收紀錄只有這一處", 1, viaSaf.split("journal?.delete()").size - 1)
         val recover = all.substringAfter("fun recoverSaf(").substringBefore("private fun decodes(")
         // azu27 第十四輪（Codex 抽查第十三輪 B）：收紀錄搬到收尾之後（locked 的 drop），判斷照舊是同一個 settled。
         // azu27 第十五輪換寫法、更嚴：收尾和收紀錄都寫在同一段裡——同一個 settled，而且沒有延後（讀不到、收尾出錯）才收，
@@ -458,7 +461,12 @@ class AzuSafRound9Test {
                     write = write(new), appeared = { told++ },
                 )
                 assertEquals(AzuSafeWrite.Result.FAILED, r)
-                assertEquals("目標沒動，自己的暫存檔收掉了", if (wasThere) mapOf("a.jpg" to old.toList()) else emptyMap(), snapshot(d))
+                // azu27 第十六輪（Codex 抽查第十五輪 A2）換成更嚴的：原本釘「自己的暫存檔收掉了」。驗證過的編輯成果不在失敗分支刪，
+                // 留在暫存檔名上、內容不變（有紀錄指著，下次開 App 改名留著）
+                d.blind = { false }
+                d.throws = false
+                val kept = mapOf(names.tmp to new.toList())
+                assertEquals("目標沒動，驗證過的暫存檔留著", if (wasThere) mapOf("a.jpg" to old.toList()) + kept else kept, snapshot(d))
                 assertTrue("沒有改過任何檔名", d.renamed.isEmpty())
                 assertEquals(0, told)
             }
