@@ -133,13 +133,7 @@
     <string name="azu_save_to_gallery">Save to gallery (as a new photo)</string>
     <string name="azu_save_to_gallery_and_share">Save to gallery and share</string>
     <string name="azu_whats_new_title">Updated to %s</string>
-    <string name="azu_whats_new_text">• Fixed: after editing and choosing \"Overwrite original\", the gallery still showed the old picture, and on some phones other apps also read the old file
-• Overwriting keeps the photo\'s capture date and moves its modified time forward by only 1 second (so apps like Google Photos notice the change); if the app is closed halfway through saving, it finishes the save the next time it opens
-• Fixed: after rotating a JPG in the viewer and saving it, apps like Google Photos could no longer find the photo
-• Photos taken in another time zone no longer get their capture time shifted to the phone\'s current time zone after saving an edit
-• Chinese and Japanese systems now show dates like \"2019年5月1日\"; an empty recycle bin now says \"The recycle bin is empty\"
-• Photos in the recycle bin no longer offer edit, rotate, resize, set as or create shortcut (restore them first)
-• The camera field in photo details no longer shows \"null\"</string>
+    <string name="azu_whats_new_text">• New: after moving photos to the recycle bin, an \"Undo\" button appears at the bottom\n• New: the search box remembers your last 5 searches (long-press one to remove it)\n• New: batch rename remembers the last rules; collage remembers layout, spacing and background; screenshot tidy-up lets you pick 7, 30 or 90 days\n• New: turn pages in book mode with a keyboard or a Bluetooth page turner\n• New: a setting to also remove the camera serial number and owner name when sharing (off by default)\n• Locked folders: other apps can no longer skip the password to open photos inside\n• Similar-photo cleanup no longer treats comic folders as burst shots\n• Photo safety: if the app is closed halfway through saving, rotating, moving or trashing, it picks up where it left off next time and keeps anything it is not sure about\n• Capture dates stay the same after editing, rotating, copying, moving and restoring (fixes the 8-hour shift after overwriting on Android 9)\n• This is a test build: walked through on a tablet (Android 9), not yet on the realme phone; please back up important photos first</string>
     <string name="azu_pinned">Pinned</string>
     <string name="azu_recycle_bin_empty">The recycle bin is empty</string>
     <!-- azu24：排序跟日期分組一起看（AzuSortGrouping） -->

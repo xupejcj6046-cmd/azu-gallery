@@ -193,6 +193,7 @@ class ComicReaderActivity : SimpleActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(binding.root)
+        holdKeyFocus()
 
         binding.comicBack.setOnClickListener { finish() }
         setupEdgeToEdge(padTopSystem = listOf(binding.comicTopBar), moveBottomSystem = listOf(binding.comicNextBook))
@@ -865,6 +866,26 @@ class ComicReaderActivity : SimpleActivity() {
             AzuBookCovers.clearCustom(appContext, kind, target)
             runOnUiThread { toast(R.string.azu_comic_cover_reset) }
         }
+    }
+
+    /**
+     * azu27-test1（平板走查）：進來之後第一次按翻頁鍵（← →、PageUp／PageDown、空白鍵）不會翻，第二次才翻。
+     * 畫面還在「觸控模式」、又沒有任何元件拿著焦點時，系統會把第一個方向鍵拿去「離開觸控模式、找一個元件給焦點」，
+     * 這一下根本不會送到 [dispatchKeyEvent]。讓最外層自己先拿著焦點（觸控模式下也拿得到、而且排在裡面的元件前面），
+     * 系統就不會吃掉那一下。焦點框不畫（整個畫面會蓋一層淡色）。
+     */
+    private fun holdKeyFocus() {
+        val root = binding.root
+        root.isFocusableInTouchMode = true
+        if (root is ViewGroup) root.descendantFocusability = ViewGroup.FOCUS_BEFORE_DESCENDANTS
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) root.defaultFocusHighlightEnabled = false
+        if (currentFocus == null) root.requestFocus()
+    }
+
+    /** 對話框、選單關掉回來時焦點可能沒人拿：補回來，不然下一次按鍵又會被系統吃掉 */
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) holdKeyFocus()
     }
 
     /** 音量鍵翻頁（有打開才攔；沒打開就照常調音量）。下 = 往後，上 = 往前。 */
