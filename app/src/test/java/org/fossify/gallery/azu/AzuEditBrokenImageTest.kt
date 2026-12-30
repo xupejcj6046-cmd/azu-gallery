@@ -20,7 +20,11 @@ class AzuEditBrokenImageTest {
         val failed = edit.substringAfter("private fun loadDefaultImageView()").substringBefore("override fun onResourceReady(")
         // 原本只處理「暫存圖讀不到改讀原圖」，原圖也讀不到就留一片空白
         assertTrue(failed.contains("} else if (!azuFirstLoadDone) {"))
-        assertTrue(failed.contains("Handler(android.os.Looper.getMainLooper()).post { azuCannotOpen() }"))
+        // 12/30 審查：不再第一次失敗就關，交給 AzuEditLoad 判斷（行為測試在 AzuEditLoadTest）
+        assertTrue(failed.contains("azuOnOriginalLoadFailed(azuOriginalLoadFailures)"))
+        val onFailed = edit.substringAfter("private fun azuOnOriginalLoadFailed(").substringBefore("\n    /** 12/30 走查")
+        assertTrue(onFailed.contains("org.fossify.gallery.azu.AzuEditLoad.probe({ contentResolver.openInputStream(target) })"))
+        assertTrue(onFailed.contains("if (action == org.fossify.gallery.azu.AzuEditLoad.Action.CLOSE) azuCannotOpen() else"))
         val cannot = edit.substringAfter("private fun azuCannotOpen() {").substringBefore("\n    }\n")
         assertTrue(cannot.contains("if (isFinishing || isDestroyed || azuFirstLoadDone) return"))
         assertTrue(cannot.contains(".setMessage(R.string.azu_edit_cannot_open)"))

@@ -465,4 +465,5 @@
     <string name="azu_edit_cannot_open">這張圖片打不開，可能檔案壞了或是編輯器不支援的格式。原檔沒有被動到。</string>
     <string name="azu_delete_permanently_confirmation">你確定要永久刪除 %s 嗎？\n\n不會放進回收桶，刪了就救不回來。</string>
     <string name="azu_delete_from_bin_confirmation">你確定要從回收桶永久刪除 %s 嗎？\n\n刪了就救不回來。</string>
+    <string name="azu_edit_load_retry">這張圖暫時讀不到，請返回後再開一次。原檔沒有被動到。</string>
 </resources>

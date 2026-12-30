@@ -411,6 +411,28 @@ class EditActivity : BaseCropActivity() {
         binding.bottomAspectRatios.root.beVisible()
     }
 
+    // 12/30 審查：原圖載入失敗幾次（第一次先重試）
+    private var azuOriginalLoadFailures = 0
+
+    /** 原圖載入失敗（在 Glide 的執行緒叫）：重試一次；再失敗只讀尺寸，真的解不開才關，其他提示返回再試、不關 */
+    private fun azuOnOriginalLoadFailed(failures: Int) {
+        if (org.fossify.gallery.azu.AzuEditLoad.afterFailure(failures, null) == org.fossify.gallery.azu.AzuEditLoad.Action.RETRY) {
+            Handler(android.os.Looper.getMainLooper()).postDelayed({
+                if (!isFinishing && !isDestroyed && !azuFirstLoadDone) loadDefaultImageView()
+            }, 300)
+            return
+        }
+        val target = originalUri ?: return
+        ensureBackgroundThread {
+            val probe = org.fossify.gallery.azu.AzuEditLoad.probe({ contentResolver.openInputStream(target) })
+            val action = org.fossify.gallery.azu.AzuEditLoad.afterFailure(failures, probe)
+            runOnUiThread {
+                if (isFinishing || isDestroyed || azuFirstLoadDone) return@runOnUiThread
+                if (action == org.fossify.gallery.azu.AzuEditLoad.Action.CLOSE) azuCannotOpen() else toast(R.string.azu_edit_load_retry, android.widget.Toast.LENGTH_LONG)
+            }
+        }
+    }
+
     /** 12/30 走查：這張圖一開始就讀不到：說明後關掉編輯頁（按確定、返回或點外面都會關） */
     private fun azuCannotOpen() {
         if (isFinishing || isDestroyed || azuFirstLoadDone) return
@@ -452,7 +474,9 @@ class EditActivity : BaseCropActivity() {
                     } else if (!azuFirstLoadDone) {
                         // 12/30 走查：打不開的圖（壞檔、不支援的格式）原本留一片空白，按存檔才跳整段英文錯誤；
                         // 一開始就讀不到就用中文說明，關掉編輯頁（沒有東西可以存，原檔也不會被動到）
-                        Handler(android.os.Looper.getMainLooper()).post { azuCannotOpen() }
+                        // 12/30 審查：暫時讀不到的不能關 → 先重試一次，再失敗才確認是不是真的解不開（AzuEditLoad）
+                        azuOriginalLoadFailures++
+                        azuOnOriginalLoadFailed(azuOriginalLoadFailures)
                     }
                     return false
                 }

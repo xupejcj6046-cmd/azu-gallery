@@ -466,4 +466,5 @@
     <string name="azu_edit_cannot_open">This image can\'t be opened. The file may be damaged or in a format the editor doesn\'t support. The original file wasn\'t changed.</string>
     <string name="azu_delete_permanently_confirmation">Permanently delete %s?\n\nIt won\'t go to the recycle bin and can\'t be recovered.</string>
     <string name="azu_delete_from_bin_confirmation">Permanently delete %s from the recycle bin?\n\nIt can\'t be recovered.</string>
+    <string name="azu_edit_load_retry">This image couldn\'t be loaded right now. Go back and open it again. The original file wasn\'t changed.</string>
 </resources>
