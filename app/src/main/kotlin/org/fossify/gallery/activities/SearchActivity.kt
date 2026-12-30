@@ -39,12 +39,24 @@ class SearchActivity : SimpleActivity(), MediaOperationsListener {
 
     private val binding by viewBinding(ActivitySearchBinding::inflate)
 
+    companion object {
+        /** Azu 相簿：統計頁點某一年 → 只列那一年拍的（Int）；不是文字搜尋，檔名、資料夾名稱有那個數字的不算 */
+        const val AZU_EXTRA_YEAR = "azu_search_year"
+    }
+
+    // Azu 相簿：0＝一般搜尋；不是 0＝只在這一年拍的照片裡找（打字的話再從裡面篩）
+    private var azuYear = 0
+
+    // Azu 相簿：「這張算哪一年」，跟統計頁同一套（AzuMediaYear）；第一次用到才查媒體庫（在背景執行緒）
+    private val azuTimeOf by lazy { org.fossify.gallery.azu.AzuMediaYear.resolver(applicationContext) }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(binding.root)
         // Azu 相簿：從標籤清單點進來時，直接搜尋那個標籤，不跳鍵盤
         val azuQuery = intent.getStringExtra(org.fossify.gallery.azu.AzuTags.EXTRA_QUERY).orEmpty()
-        if (azuQuery.isNotEmpty()) {
+        azuYear = intent.getIntExtra(AZU_EXTRA_YEAR, 0)
+        if (azuQuery.isNotEmpty() || azuYear > 0) {
             window.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN)
         }
         setupOptionsMenu()
@@ -77,7 +89,9 @@ class SearchActivity : SimpleActivity(), MediaOperationsListener {
         binding.searchMenu.setupMenu()
         binding.searchMenu.toggleForceArrowBackIcon(true)
         binding.searchMenu.focusView()
-        binding.searchMenu.updateHintText(getString(org.fossify.commons.R.string.search_files))
+        binding.searchMenu.updateHintText(
+            if (azuYear > 0) getString(R.string.azu_search_in_year, azuYear) else getString(org.fossify.commons.R.string.search_files)
+        )
 
         binding.searchMenu.onNavigateBackClickListener = {
             if (binding.searchMenu.getCurrentQuery().isEmpty()) {
@@ -114,11 +128,15 @@ class SearchActivity : SimpleActivity(), MediaOperationsListener {
             try {
                 // Azu 相簿：多個關鍵字、資料夾名稱、日期、類型都可以搜（AzuSearch）
                 val query = org.fossify.gallery.azu.AzuSearch.parse(applicationContext, text)
+                // 從統計頁點年份進來：先只留那一年拍的，打的字再從裡面找
+                val pool = mAllMedia.filterIsInstance<Medium>().let {
+                    if (azuYear > 0) org.fossify.gallery.azu.AzuMediaYear.inYear(it, azuYear, azuTimeOf) else it
+                }
                 // 排序：檔名開頭的最前面，再來是圖上的字佔比較多的（AzuSearch.rank）
                 val filtered = ArrayList(
                     org.fossify.gallery.azu.AzuSearch.rank(
                         query,
-                        mAllMedia.filterIsInstance<Medium>().filter { org.fossify.gallery.azu.AzuSearch.matches(query, it, includeFolder = true) },
+                        pool.filter { org.fossify.gallery.azu.AzuSearch.matches(query, it, includeFolder = true) },
                     )
                 )
                 val grouped = MediaFetcher(applicationContext).groupMedia(filtered, "")
@@ -145,7 +163,8 @@ class SearchActivity : SimpleActivity(), MediaOperationsListener {
     private fun setupAdapter() {
         val currAdapter = binding.searchGrid.adapter
         if (currAdapter == null) {
-            MediaAdapter(this, mAllMedia, this, false, false, "", binding.searchGrid) {
+            // 只看某一年的：篩好之前先不顯示（不然會先閃一下全部的照片）
+            MediaAdapter(this, if (azuYear > 0) ArrayList() else mAllMedia, this, false, false, "", binding.searchGrid) {
                 if (it is Medium) {
                     itemClicked(it.path)
                 }
@@ -155,8 +174,8 @@ class SearchActivity : SimpleActivity(), MediaOperationsListener {
             setupLayoutManager()
             handleGridSpacing(mAllMedia)
             // Azu 相簿：清單載入前就已經有搜尋字（帶著標籤打開）的話，載入後套用一次
-            if (mLastSearchedText.isNotEmpty()) textChanged(mLastSearchedText)
-        } else if (mLastSearchedText.isEmpty()) {
+            if (mLastSearchedText.isNotEmpty() || azuYear > 0) textChanged(mLastSearchedText)
+        } else if (mLastSearchedText.isEmpty() && azuYear == 0) {
             (currAdapter as MediaAdapter).updateSources(emptyMap())
             (currAdapter as MediaAdapter).updateMedia(mAllMedia)
             handleGridSpacing(mAllMedia)

@@ -185,6 +185,7 @@
     <string name="azu_slideshow_started">Slideshow started, changing every %d seconds. Tap the screen to stop</string>
     <string name="azu_slideshow_stopped">Slideshow stopped</string>
     <string name="azu_search_no_results">No items found\n\nYou can search by:\n• Several keywords separated by spaces\n• Folder name\n• Date: 2026-11, 11/29, today, yesterday\n• Type: video, photo, gif, screenshot, edited, favorite</string>
+    <string name="azu_search_in_year">Taken in %d</string>
     <string name="azu_big_image_notice">Very large photo: drawing and straightening shrink it to about 40 MP</string>
     <string name="azu_book_open">Open comic file (zip/rar/7z)</string>
     <string name="azu_book_open_with">Azu Gallery (read comic)</string>

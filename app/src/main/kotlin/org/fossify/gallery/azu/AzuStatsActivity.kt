@@ -246,7 +246,8 @@ class AzuStatsActivity : SimpleActivity() {
             val max = stats.years.maxOf { it.second }
             stats.years.forEach { (year, count) ->
                 bar(year.toString(), count, max, primary) {
-                    startActivity(Intent(this, SearchActivity::class.java).putExtra(AzuTags.EXTRA_QUERY, year.toString()))
+                    // 12/30 走查：原本是文字搜尋「2020」，檔名有 2020、2024 年拍的也混進來；改成只列那一年拍的
+                    startActivity(Intent(this, SearchActivity::class.java).putExtra(SearchActivity.AZU_EXTRA_YEAR, year))
                 }
             }
         }

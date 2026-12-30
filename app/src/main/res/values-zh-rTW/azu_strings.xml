@@ -185,6 +185,7 @@
     <string name="azu_slideshow_started">投影片開始，每 %d 秒換一張。點一下畫面就會停止</string>
     <string name="azu_slideshow_stopped">投影片已停止</string>
     <string name="azu_search_no_results">找不到符合的項目\n\n可以這樣搜：\n• 多個關鍵字用空白隔開\n• 資料夾名稱\n• 日期：2026-11、11/29、今天、上週、上個月、去年\n• 類型：影片、圖片、GIF、截圖、編輯過、最愛</string>
+    <string name="azu_search_in_year">%d 年拍的照片</string>
     <string name="azu_big_image_notice">這張照片很大，畫圖、拉直會先縮到約 4000 萬像素</string>
     <string name="azu_book_open">打開漫畫檔（zip／rar／7z）</string>
     <string name="azu_book_open_with">阿梓相簿（看漫畫）</string>
