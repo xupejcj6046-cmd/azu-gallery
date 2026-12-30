@@ -817,11 +817,8 @@ class DirectoryAdapter(
                 }
 
                 val fileDirItem = getFirstSelectedItem() ?: return
-                val baseString = if (!config.useRecycleBin || config.tempSkipRecycleBin || (isOneItemSelected() && fileDirItem.areFavorites())) {
-                    org.fossify.commons.R.string.deletion_confirmation
-                } else {
-                    org.fossify.commons.R.string.move_to_recycle_bin_confirmation
-                }
+                // 12/31：回收桶關閉、暫時略過回收桶時是永久刪除，問句講明救不回來（跟多選、看圖頁刪除同一句）
+                val baseString = org.fossify.gallery.azu.AzuDeleteWording.folderQuestionRes(config.useRecycleBin, config.tempSkipRecycleBin, isOneItemSelected() && fileDirItem.areFavorites())
 
                 val question = String.format(resources.getString(baseString), items)
                 val warning = resources.getQuantityString(org.fossify.commons.R.plurals.delete_warning, itemsCnt, itemsCnt)

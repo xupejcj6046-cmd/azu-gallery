@@ -16,6 +16,18 @@ object AzuDeleteWording {
         else -> Kind.PERMANENT
     }
 
+    /**
+     * 12/31：刪資料夾（DirectoryAdapter）的問句。實際刪除（MainActivity.deleteFolders）：有開回收桶、沒有暫時略過 → 丟回收桶，
+     * 否則永久刪除；問句跟著講明永久刪除、救不回來（跟多選刪除、看圖頁刪除同一句）。
+     * 只選「我的最愛」那一格時只是清掉最愛標記、不刪檔，照上游用一般問句。
+     */
+    fun folderQuestionRes(useRecycleBin: Boolean, tempSkipRecycleBin: Boolean, onlyFavorites: Boolean): Int =
+        if (onlyFavorites) {
+            org.fossify.commons.R.string.deletion_confirmation
+        } else {
+            questionRes(kind(useRecycleBin, tempSkipRecycleBin, inRecycleBin = false))
+        }
+
     /** 問句的字串（裡面一個 %s 放檔名和大小） */
     fun questionRes(kind: Kind): Int = when (kind) {
         Kind.MOVE_TO_BIN -> org.fossify.commons.R.string.move_to_recycle_bin_confirmation
