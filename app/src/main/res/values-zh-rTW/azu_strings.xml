@@ -462,4 +462,5 @@
     <string name="azu_revert_keep_copy_hidden">這張照片現在放在隱藏的位置。另存的那一份會放在一般的資料夾，系統相簿和其他 App 都看得到。</string>
     <string name="azu_revert_keep_copy_done">原圖已經另存到「%1$s」，檔名是「%2$s」。現在這張照片沒有動，App 留著的原圖也還在。另存那一份的拍攝日期由系統判斷，系統相簿顯示的日期可能跟原本的不一樣</string>
     <string name="azu_revert_keep_copy_damaged">留著的原圖讀不到，或跟當初備份的不一樣（可能壞了），所以沒有另存，現在這張照片沒有動</string>
+    <string name="azu_edit_cannot_open">這張圖片打不開，可能檔案壞了或是編輯器不支援的格式。原檔沒有被動到。</string>
 </resources>

@@ -411,6 +411,16 @@ class EditActivity : BaseCropActivity() {
         binding.bottomAspectRatios.root.beVisible()
     }
 
+    /** 12/30 走查：這張圖一開始就讀不到：說明後關掉編輯頁（按確定、返回或點外面都會關） */
+    private fun azuCannotOpen() {
+        if (isFinishing || isDestroyed || azuFirstLoadDone) return
+        getAlertDialogBuilder()
+            .setMessage(R.string.azu_edit_cannot_open)
+            .setPositiveButton(org.fossify.commons.R.string.ok, null)
+            .setOnDismissListener { if (!isFinishing) finish() }
+            .show()
+    }
+
     override fun onDestroy() {
         super.onDestroy()
         ColorModeHelper.resetColorMode(this)
@@ -439,6 +449,10 @@ class EditActivity : BaseCropActivity() {
                         Handler().post {
                             loadDefaultImageView()
                         }
+                    } else if (!azuFirstLoadDone) {
+                        // 12/30 走查：打不開的圖（壞檔、不支援的格式）原本留一片空白，按存檔才跳整段英文錯誤；
+                        // 一開始就讀不到就用中文說明，關掉編輯頁（沒有東西可以存，原檔也不會被動到）
+                        Handler(android.os.Looper.getMainLooper()).post { azuCannotOpen() }
                     }
                     return false
                 }
