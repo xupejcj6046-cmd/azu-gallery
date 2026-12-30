@@ -306,8 +306,9 @@
             </intent-filter>
         </activity>
 
+        <!-- Azu 相簿 12/31：Android 9 以下系統認不得 heic，補上類型（AzuFileProvider），按編輯才會進自己的編輯器 -->
         <provider
-            android:name="androidx.core.content.FileProvider"
+            android:name="org.fossify.gallery.azu.AzuFileProvider"
             android:authorities="${applicationId}.provider"
             android:exported="false"
             android:grantUriPermissions="true">
