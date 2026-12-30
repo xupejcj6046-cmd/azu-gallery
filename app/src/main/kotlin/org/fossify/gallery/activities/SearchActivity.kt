@@ -49,9 +49,9 @@ class SearchActivity : SimpleActivity(), MediaOperationsListener {
     // Azu 相簿：0＝一般搜尋；不是 0＝只在這一年拍的照片裡找（打字的話再從裡面篩）
     private var azuYear = 0
 
-    // Azu 相簿 12/30 走查第 7 項、審查（Codex 5、6）：要搜的那一份照片。
+    // Azu 相簿 12/30 走查第 7 項、審查（Codex 5、6，Opus 1）：要搜的那一份照片。
     // 「這張算哪一年」跟統計頁同一套（AzuMediaYear）；資料庫裡是 0 的時間補成真的，補完照「全部照片」的排序重排；
-    // 每換一份清單（背景抓完）重查一次媒體庫的拍攝日期。都在背景執行緒做
+    // 每換一份清單（背景抓完）重查一次媒體庫的拍攝日期；檔案時間每張只讀一次。都在背景執行緒做
     private val azuPool = org.fossify.gallery.azu.AzuSearchPool(
         dateTakens = { MediaFetcher(applicationContext).getDateTakens() },
         fileModified = { File(it).lastModified() },
@@ -135,9 +135,10 @@ class SearchActivity : SimpleActivity(), MediaOperationsListener {
         val seq = azuSearchSeq.incrementAndGet()
         ensureBackgroundThread {
             try {
+                val azuT0 = android.os.SystemClock.elapsedRealtime()
                 // Azu 相簿：多個關鍵字、資料夾名稱、日期、類型都可以搜（AzuSearch）
                 val query = org.fossify.gallery.azu.AzuSearch.parse(applicationContext, text)
-                // 從統計頁點年份進來：先只留那一年拍的，打的字再從裡面找
+                // 從統計頁點年份進來：先只留那一年拍的，打的字再從裡面找（年份照補好的拍攝時間，打字時不讀檔案）
                 val pool = azuPool.media(mAllMedia, azuYear)
                 // 排序：檔名開頭的最前面，再來是圖上的字佔比較多的（AzuSearch.rank）
                 val filtered = ArrayList(
@@ -149,6 +150,7 @@ class SearchActivity : SimpleActivity(), MediaOperationsListener {
                 val grouped = MediaFetcher(applicationContext).groupMedia(filtered, "")
                 // Azu 相簿：每張結果是「圖上的字」還是「AI 看圖」找到的
                 val sources = org.fossify.gallery.azu.AzuSearch.sourcesOf(query, filtered)
+                android.util.Log.i("AzuPerf", "search text=${text.length} year=$azuYear pool=${pool.size} results=${filtered.size} ms=${android.os.SystemClock.elapsedRealtime() - azuT0}")
                 runOnUiThread {
                     if (seq != azuSearchSeq.get()) return@runOnUiThread
                     if (grouped.isEmpty()) {
@@ -306,6 +308,8 @@ class SearchActivity : SimpleActivity(), MediaOperationsListener {
     }
 
     override fun refreshItems() {
+        // 刪除、編輯之後：檔案時間重讀
+        azuPool.forget()
         startAsyncTask(true)
     }
 
