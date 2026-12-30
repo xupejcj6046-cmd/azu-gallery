@@ -1265,8 +1265,6 @@ fun BaseSimpleActivity.renameFile(
                             updateLastModified(newPath, System.currentTimeMillis())
                         }
                         azuDeleteStaleFromMediaStore(oldPath)
-                        // Azu 相簿 12/30 走查：記憶卡上的資料夾改名，裡面照片的紀錄也搬到新路徑（只有資料夾才有東西可搬）
-                        if (!azuIsFile) azuMoveDirChildrenInMediaStore(oldPath, newPath)
                         runOnUiThread {
                             callback?.invoke(true, Android30RenameFormat.NONE)
                         }
@@ -1431,11 +1429,7 @@ private fun BaseSimpleActivity.azuRenameCasually(
                 if (!oldPath.equals(newPath, true)) {
                     azuDeleteStaleFromMediaStore(oldPath)
                 }
-                // Azu 相簿 12/30 走查：Android 8～10 裡面照片的紀錄原本留在舊路徑（平板實測），先搬到新路徑再掃
-                org.fossify.commons.helpers.ensureBackgroundThread {
-                    azuMoveDirChildrenInMediaStore(oldPath, newPath)
-                    scanPathRecursively(newPath)
-                }
+                scanPathRecursively(newPath)
             }
         } else {
             if (!baseConfig.keepLastModified) {

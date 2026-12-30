@@ -442,46 +442,6 @@ fun Context.azuDeleteStaleFromMediaStore(path: String) {
     }
 }
 
-/**
- * Azu 相簿 12/30 走查：Android 8～10 資料夾改名後，把媒體庫裡舊資料夾底下的紀錄搬到新路徑（見 AzuDirMove）。
- * 系統只改了資料夾自己那一筆，裡面的照片原本一直留在舊路徑。在背景執行緒叫；Android 11 以上系統自己會改，不做。
- */
-fun Context.azuMoveDirChildrenInMediaStore(oldDir: String, newDir: String) {
-    if (isRPlus() || oldDir.equals(newDir, ignoreCase = true)) return
-    try {
-        val uri = Files.getContentUri("external")
-        fun rowsUnder(dir: String): List<Pair<Long, String>> {
-            val out = ArrayList<Pair<Long, String>>()
-            contentResolver.query(
-                uri, arrayOf(MediaColumns._ID, MediaColumns.DATA), "${MediaColumns.DATA} LIKE ? ESCAPE '\\'", arrayOf(AzuDirMove.likeChildren(dir)), null
-            )?.use { c ->
-                while (c.moveToNext()) {
-                    val path = c.getString(1) ?: continue
-                    out.add(c.getLong(0) to path)
-                }
-            }
-            return out
-        }
-
-        val rows = rowsUnder(oldDir)
-        if (rows.isEmpty()) return
-        val listed = rowsUnder(newDir).mapTo(HashSet()) { it.second }
-        AzuDirMove.plan(rows, oldDir, newDir, listed) { File(it).exists() }.forEach { action ->
-            try {
-                when (action) {
-                    is AzuDirMove.Action.Move -> contentResolver.update(
-                        ContentUris.withAppendedId(uri, action.id), ContentValues().apply { put(MediaColumns.DATA, action.newPath) }, null, null
-                    )
-
-                    is AzuDirMove.Action.Drop -> contentResolver.delete(ContentUris.withAppendedId(uri, action.id), null, null)
-                }
-            } catch (ignored: Exception) {
-            }
-        }
-    } catch (ignored: Exception) {
-    }
-}
-
 fun Context.rescanAndDeletePath(path: String, callback: () -> Unit) {
     val SCAN_FILE_MAX_DURATION = 1000L
     val scanFileHandler = Handler(Looper.getMainLooper())
