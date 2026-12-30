@@ -30,7 +30,6 @@ import org.fossify.commons.extensions.beVisibleIf
 import org.fossify.commons.extensions.convertToBitmap
 import org.fossify.commons.extensions.formatSize
 import org.fossify.commons.extensions.getFilenameFromPath
-import org.fossify.commons.extensions.getFormattedDuration
 import org.fossify.commons.extensions.getOTGPublicPath
 import org.fossify.commons.extensions.getParentPath
 import org.fossify.commons.extensions.getTimeFormat
@@ -815,7 +814,8 @@ class MediaAdapter(
 
             val showVideoDuration = medium.isVideo() && config.showThumbnailVideoDuration
             if (showVideoDuration) {
-                videoDuration?.text = medium.videoDuration.getFormattedDuration()
+                // 12/31 回測：短寫法（1:05，不是 01:05），窄格才放得下
+                videoDuration?.text = org.fossify.gallery.azu.AzuDurationFit.shortDuration(medium.videoDuration)
             }
             videoDuration?.beVisibleIf(showVideoDuration)
             if (isListViewType) {
@@ -823,6 +823,9 @@ class MediaAdapter(
             } else if (showVideoDuration) {
                 // Azu 相簿 12/30 走查：欄數多、格子窄時長度被截成「00...」，縮小字到放得下
                 videoDuration?.let { org.fossify.gallery.azu.AzuDurationFit.apply(it, recyclerView) }
+            } else {
+                // 12/31：窄格可能把播放圖示收起來過，回收來放別的（直式照片圖示）要放回原本大小
+                org.fossify.gallery.azu.AzuDurationFit.resetIcon(playPortraitOutline)
             }
 
             mediumCheck.beVisibleIf(isSelected)
