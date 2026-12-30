@@ -807,6 +807,9 @@ class MediaAdapter(
             videoDuration?.beVisibleIf(showVideoDuration)
             if (isListViewType) {
                 videoDuration?.setTextColor(textColor)
+            } else if (showVideoDuration) {
+                // Azu 相簿 12/30 走查：欄數多、格子窄時長度被截成「00...」，縮小字到放得下
+                videoDuration?.let { org.fossify.gallery.azu.AzuDurationFit.apply(it, recyclerView) }
             }
 
             mediumCheck.beVisibleIf(isSelected)
