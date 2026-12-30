@@ -847,13 +847,21 @@ class DirectoryAdapter(
                 }
 
                 var foldersToDelete = ArrayList<File>(selectedKeys.size)
-                // Azu 相簿：回收桶跟別的資料夾一起選時，這次不清空回收桶。
-                // 原本清空回收桶和「把資料夾丟進回收桶」同時進行，剛丟進去的可能跟著被清掉（變成永久刪除）。
-                val azuBinWithOthers = selectedDirs.any { it.isRecycleBin() } && selectedDirs.any { !it.isRecycleBin() && !it.areFavorites() }
+                // Azu 相簿：回收桶跟別的項目（一般資料夾、我的最愛都算）一起選時，這次不清空回收桶。
+                // 原本清空回收桶和「把資料夾丟進回收桶」同時進行，剛丟進去的可能跟著被清掉（變成永久刪除）；
+                // 跟我的最愛一起選時，確認框問的是一般刪除句，沒講會清空回收桶。只有單獨選回收桶才走清空（那條路有自己的確認）。
+                val azuDeletePlan = selectedDirs.map {
+                    when {
+                        it.isRecycleBin() -> org.fossify.gallery.azu.AzuFolderDeletePlan.Kind.RECYCLE_BIN
+                        it.areFavorites() -> org.fossify.gallery.azu.AzuFolderDeletePlan.Kind.FAVORITES
+                        else -> org.fossify.gallery.azu.AzuFolderDeletePlan.Kind.FOLDER
+                    }
+                }
+                val azuSkipBin = org.fossify.gallery.azu.AzuFolderDeletePlan.skipsRecycleBin(azuDeletePlan)
                 selectedDirs.forEach {
                     if (it.areFavorites() || it.isRecycleBin()) {
                         if (it.isRecycleBin()) {
-                            if (azuBinWithOthers) {
+                            if (azuSkipBin) {
                                 activity.toast(R.string.azu_bin_not_emptied, android.widget.Toast.LENGTH_LONG)
                             } else {
                                 tryEmptyRecycleBin(false)
