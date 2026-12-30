@@ -31,7 +31,6 @@ import org.fossify.gallery.models.Medium
 import java.io.File
 import java.text.DateFormat
 import java.text.NumberFormat
-import java.util.Calendar
 import java.util.Date
 
 /**
@@ -143,7 +142,9 @@ class AzuStatsActivity : SimpleActivity() {
         val formats = HashMap<String, Int>()
         val folders = HashMap<String, Int>()
         val tags = LinkedHashMap<String, Pair<String, Int>>()
-        val calendar = Calendar.getInstance()
+        // 12/30 走查：資料庫裡的拍攝、修改時間會因為資料夾的排序、分組設定存成 0（或存成修改時間），
+        // 年份不能照它算；跟「照拍攝日期排序」用同一套（AzuMediaYear）
+        val timeOf = AzuMediaYear.resolver(app)
         // App 的資料庫只在某些設定下才記大小和影片長度：沒記的，大小看檔案本身，長度問一次系統媒體庫
         val durations by lazy { videoDurationsFromMediaStore() }
 
@@ -161,13 +162,12 @@ class AzuStatsActivity : SimpleActivity() {
             if (m.path in favoritePaths) favorites++
             totalSize += if (m.size > 0) m.size else File(m.path).length()
 
-            // 拍攝日期；沒有就用檔案時間（跟排序、搜尋同一套）
-            val time = if (m.taken > 0) m.taken else m.modified
-            if (time > 0) {
+            // 拍攝日期；沒有就用檔案時間（跟「照拍攝日期排序」同一套，不受這個資料夾的排序、分組設定影響）
+            val time = timeOf(m)
+            val year = AzuMediaYear.yearOf(time)
+            if (year != null) {
                 if (time < oldest) oldest = time
                 if (time > newest) newest = time
-                calendar.timeInMillis = time
-                val year = calendar.get(Calendar.YEAR)
                 years[year] = (years[year] ?: 0) + 1
             }
 
