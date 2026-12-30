@@ -623,8 +623,10 @@ class MediaAdapter(
         }
 
         val isRecycleBin = firstPath.startsWith(activity.recycleBinPath)
-        val baseString =
-            if (config.useRecycleBin && !config.tempSkipRecycleBin && !isRecycleBin) org.fossify.commons.R.string.move_to_recycle_bin_confirmation else org.fossify.commons.R.string.deletion_confirmation
+        // 12/30 審查（Opus 3）：不會放進回收桶的（回收桶關掉、在回收桶裡刪）問句講明永久刪除、救不回來
+        val baseString = org.fossify.gallery.azu.AzuDeleteWording.questionRes(
+            org.fossify.gallery.azu.AzuDeleteWording.kind(config.useRecycleBin, config.tempSkipRecycleBin, isRecycleBin)
+        )
         val question = String.format(resources.getString(baseString), itemsAndSize)
         val showSkipRecycleBinOption = config.useRecycleBin && !isRecycleBin
 
