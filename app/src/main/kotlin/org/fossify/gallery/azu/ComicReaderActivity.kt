@@ -36,7 +36,6 @@ import com.bumptech.glide.load.resource.bitmap.DownsampleStrategy
 import com.bumptech.glide.request.RequestListener
 import com.bumptech.glide.request.target.Target
 import android.net.Uri
-import android.widget.Toast
 import org.fossify.commons.extensions.beGone
 import org.fossify.commons.helpers.ensureBackgroundThread
 import org.fossify.gallery.extensions.shareMediumPath
@@ -213,8 +212,7 @@ class ComicReaderActivity : SimpleActivity() {
             // Codex 審查 12/25 第 3 項：網址只解析一次，查上鎖跟開檔用同一份來源（提供者兩次回不同路徑也繞不過）
             val source = AzuBookArchive.fromOutsideUri(this, uri, "${org.fossify.gallery.BuildConfig.APPLICATION_ID}.provider")
             if (source == null) {
-                toast(R.string.azu_book_open_failed)
-                finish()
+                azuShowFailedAndFinish(getString(R.string.azu_book_open_failed))
                 return
             }
             AzuIntentGuard.checkLocked(this, listOfNotNull(source.file?.path)) { ok ->
@@ -306,15 +304,25 @@ class ComicReaderActivity : SimpleActivity() {
                         startReading()
                     }
 
-                    is AzuBookArchive.Result.Failed -> {
-                        toast(result.message, Toast.LENGTH_LONG)
-                        finish()
-                    }
+                    is AzuBookArchive.Result.Failed -> azuShowFailedAndFinish(result.message)
 
                     AzuBookArchive.Result.Cancelled -> finish()
                 }
             }
         }.start()
+    }
+
+    /**
+     * 12/30 走查：打不開的原因（「可能已損壞、有密碼、是分卷壓縮的其中一個…」）原本用 toast 顯示，
+     * Android 12 以上 toast 最多兩行，後面被切掉（realme 看到「…或不是漫畫壓…」）。改成對話框，看完再關掉這個畫面
+     */
+    private fun azuShowFailedAndFinish(message: String) {
+        if (isFinishing || isDestroyed) return
+        getAlertDialogBuilder()
+            .setMessage(message)
+            .setPositiveButton(org.fossify.commons.R.string.ok, null)
+            .setOnDismissListener { if (!isFinishing) finish() }
+            .show()
     }
 
     /** 頁面清單準備好之後才做的事 */
