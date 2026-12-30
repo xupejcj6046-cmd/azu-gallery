@@ -628,7 +628,9 @@ class MediaAdapter(
         val question = String.format(resources.getString(baseString), itemsAndSize)
         val showSkipRecycleBinOption = config.useRecycleBin && !isRecycleBin
 
-        DeleteWithRememberDialog(activity, question, showSkipRecycleBinOption) { remember, skipRecycleBin ->
+        // 12/30 走查：勾「略過回收桶」時問句換成永久刪除、救不回來
+        val skipQuestion = String.format(resources.getString(R.string.azu_delete_permanently_confirmation), itemsAndSize)
+        DeleteWithRememberDialog(activity, question, showSkipRecycleBinOption, skipQuestion) { remember, skipRecycleBin ->
             config.tempSkipDeleteConfirmation = remember
 
             if (remember) {

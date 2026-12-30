@@ -1538,7 +1538,9 @@ class ViewPagerActivity : BaseViewerActivity(), ViewPager.OnPageChangeListener, 
         val message = String.format(resources.getString(baseString), filenameAndSize)
         val showSkipRecycleBinOption = config.useRecycleBin && !isInRecycleBin
 
-        DeleteWithRememberDialog(this, message, showSkipRecycleBinOption) { remember, skipRecycleBin ->
+        // 12/30 走查：勾「略過回收桶」時問句換成永久刪除、救不回來
+        val skipMessage = String.format(resources.getString(R.string.azu_delete_permanently_confirmation), filenameAndSize)
+        DeleteWithRememberDialog(this, message, showSkipRecycleBinOption, skipMessage) { remember, skipRecycleBin ->
             config.tempSkipDeleteConfirmation = remember
 
             if (remember) {
