@@ -132,10 +132,26 @@ class AzuBatchRenameDialog(
             setPadding(0, dp(8), 0, dp(8))
             setOnClickListener { applyOptions(AzuRenamePlan.Options()) }
         }
+        // 12/30 走查：「用格式改名」原本是對話框的第三顆按鈕；窄的手機（realme 360dp 寬）三顆排不下，
+        // 按鈕列改成上下疊，按鈕列本身高度又被限制，「取消」被切掉、「用格式改名」整個看不到。
+        // 改成放在內容最上面的連結（跟「全部清空」同一種樣子），按鈕列只留「改名」「取消」兩顆，窄螢幕也排得下
+        val usePattern = onPattern?.let { open ->
+            MyTextView(ctx).apply {
+                text = ctx.getString(R.string.azu_brn_use_pattern)
+                setTextColor(ctx.getProperPrimaryColor())
+                textSize = 14f
+                setPadding(0, dp(8), 0, dp(8))
+                setOnClickListener {
+                    dialog?.dismiss()
+                    open()
+                }
+            }
+        }
         val column = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(8), dp(20), dp(8))
             addView(clear)
+            if (usePattern != null) addView(usePattern)
             addView(label(R.string.azu_brn_section_find))
             addView(find)
             addView(replace)
@@ -163,16 +179,18 @@ class AzuBatchRenameDialog(
         val builder = ctx.getAlertDialogBuilder()
             .setPositiveButton(R.string.azu_brn_run, null)
             .setNegativeButton(org.fossify.commons.R.string.cancel, null)
-        if (onPattern != null) builder.setNeutralButton(R.string.azu_brn_use_pattern, null)
+        // 捲動區上下留一點空、捲動時上下緣出現分隔線：往下捲時欄位才不會貼著標題被切一半（看起來像疊到標題上）
+        val scroll = ScrollView(ctx).apply {
+            setPadding(0, dp(8), 0, dp(4))
+            clipToPadding = true
+            scrollIndicators = View.SCROLL_INDICATOR_TOP or View.SCROLL_INDICATOR_BOTTOM
+            addView(column)
+        }
         builder.apply {
-            ctx.setupDialogStuff(ScrollView(ctx).apply { addView(column) }, this,
+            ctx.setupDialogStuff(scroll, this,
                 titleText = ctx.getString(if (isFolders) R.string.azu_brn_title_folders else R.string.azu_brn_title_files, items.size)) { alert ->
                 dialog = alert
                 alert.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener { run() }
-                alert.getButton(AlertDialog.BUTTON_NEUTRAL)?.setOnClickListener {
-                    alert.dismiss()
-                    onPattern?.invoke()
-                }
                 alert.setOnDismissListener { handler.removeCallbacksAndMessages(null) }
                 setRunEnabled(false)
                 ensureBackgroundThread {
