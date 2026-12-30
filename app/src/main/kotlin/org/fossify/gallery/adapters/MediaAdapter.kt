@@ -182,6 +182,17 @@ class MediaAdapter(
         bindViewHolder(holder)
     }
 
+    // Azu 相簿 12/30 審查（Codex 8、Opus 7）：雙指縮放變成更多欄之後，只重算影片長度的字級（不重載縮圖、不閃）
+    override fun onBindViewHolder(holder: MyRecyclerViewAdapter.ViewHolder, position: Int, payloads: MutableList<Any>) {
+        if (org.fossify.gallery.azu.AzuDurationFit.onlyRefit(payloads)) {
+            holder.itemView.findViewById<android.widget.TextView>(R.id.video_duration)?.let {
+                if (it.visibility == View.VISIBLE) org.fossify.gallery.azu.AzuDurationFit.apply(it, recyclerView)
+            }
+            return
+        }
+        super.onBindViewHolder(holder, position, payloads)
+    }
+
     override fun getItemCount() = media.size
 
     override fun getItemViewType(position: Int): Int {

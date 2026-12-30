@@ -1072,7 +1072,8 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
                     getMediaAdapter()?.apply {
                         finishActMode()
                         // 格子變大才需要重新載入縮圖（不然會糊）；帶 payload 避免閃爍的換頁動畫
-                        if (end < start) notifyItemRangeChanged(0, media.size, "azu_resize")
+                        // 12/30 審查：格子變窄時也要重算影片長度的字級（只重算字級，不重載縮圖）
+                        org.fossify.gallery.azu.AzuDurationFit.settledPayload(start, end)?.let { notifyItemRangeChanged(0, media.size, it) }
                     }
                 }
             )
