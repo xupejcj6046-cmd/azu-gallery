@@ -63,6 +63,24 @@ object AzuMediaYear {
         return out
     }
 
+    /**
+     * 12/30 走查第 7 項：搜尋頁（點標籤、打日期）用的是同一份資料庫，名稱排序的資料夾裡的照片拍攝時間是 0，
+     * 照拍攝日期分組時標題變成「未知的」，打「2020」也找不到。搜尋前把時間補成真的：
+     * 拍攝時間一律照 [timeOf]（跟統計同一套）；修改時間是 0 的才去看檔案。讀不到的維持原樣。
+     */
+    fun fixTimes(media: List<Medium>, timeOf: (Medium) -> Long, fileModified: (String) -> Long) {
+        media.forEach { m ->
+            val taken = timeOf(m)
+            val modified = if (m.modified > 0L) m.modified else try {
+                fileModified(m.path)
+            } catch (e: Exception) {
+                0L
+            }
+            if (taken > 0L) m.taken = taken
+            if (modified > 0L) m.modified = modified
+        }
+    }
+
     /** 只留那一年拍的（不看檔名、資料夾名稱） */
     fun inYear(media: List<Medium>, year: Int, timeOf: (Medium) -> Long, zone: TimeZone = TimeZone.getDefault()): List<Medium> =
         media.filter { yearOf(timeOf(it), zone) == year }
