@@ -35,6 +35,8 @@ class SearchActivity : SimpleActivity(), MediaOperationsListener {
     private var mLastSearchedText = ""
 
     private var mCurrAsyncTask: GetMediaAsynctask? = null
+    // Azu 相簿：背景執行緒會讀（搜尋）、畫面執行緒會換（背景抓完），換的時候要讓搜尋馬上看到新的
+    @Volatile
     private var mAllMedia = ArrayList<ThumbnailItem>()
 
     private val binding by viewBinding(ActivitySearchBinding::inflate)
@@ -47,8 +49,9 @@ class SearchActivity : SimpleActivity(), MediaOperationsListener {
     // Azu 相簿：0＝一般搜尋；不是 0＝只在這一年拍的照片裡找（打字的話再從裡面篩）
     private var azuYear = 0
 
-    // Azu 相簿 12/30 走查第 7 項、審查（Codex 5）：要搜的那一份照片。
-    // 「這張算哪一年」跟統計頁同一套（AzuMediaYear）；資料庫裡是 0 的時間補成真的，補完照「全部照片」的排序重排。都在背景執行緒做
+    // Azu 相簿 12/30 走查第 7 項、審查（Codex 5、6）：要搜的那一份照片。
+    // 「這張算哪一年」跟統計頁同一套（AzuMediaYear）；資料庫裡是 0 的時間補成真的，補完照「全部照片」的排序重排；
+    // 每換一份清單（背景抓完）重查一次媒體庫的拍攝日期。都在背景執行緒做
     private val azuPool = org.fossify.gallery.azu.AzuSearchPool(
         dateTakens = { MediaFetcher(applicationContext).getDateTakens() },
         fileModified = { File(it).lastModified() },
@@ -293,7 +296,8 @@ class SearchActivity : SimpleActivity(), MediaOperationsListener {
         mCurrAsyncTask?.stopFetching()
         mCurrAsyncTask = GetMediaAsynctask(applicationContext, "", showAll = true) {
             mAllMedia = it.clone() as ArrayList<ThumbnailItem>
-            if (updateItems) {
+            // Azu 相簿 12/30 審查（Codex 6）：畫面上是篩過的（年份、打了字）也要用新清單重篩，不然停在舊清單的結果
+            if (org.fossify.gallery.azu.AzuSearchPool.refilterAfterFetch(updateItems, azuYear, mLastSearchedText)) {
                 textChanged(mLastSearchedText)
             }
         }
