@@ -49,10 +49,11 @@ class AzuStatsYearClickTest {
         val search = code("activities/SearchActivity.kt")
         assertTrue(search.contains("const val AZU_EXTRA_YEAR = \"azu_search_year\""))
         assertTrue(search.contains("azuYear = intent.getIntExtra(AZU_EXTRA_YEAR, 0)"))
-        assertTrue(search.contains("private val azuTimeOf by lazy { org.fossify.gallery.azu.AzuMediaYear.resolver(applicationContext) }"))
+        // 12/30 審查後：跟統計頁同一套規則（AzuMediaYear.timeOf），由 AzuSearchPool 每換一份清單重查媒體庫
+        assertTrue(search.contains("dateTakens = { MediaFetcher(applicationContext).getDateTakens() },"))
         // 搜尋的結果只從那一年的照片裡挑
         val changed = search.substringAfter("private fun textChanged(").substringBefore("val grouped =")
-        assertTrue(changed.contains("if (azuYear > 0) org.fossify.gallery.azu.AzuMediaYear.inYear(it, azuYear, azuTimeOf) else it"))
+        assertTrue(changed.contains("val pool = azuPool.media(mAllMedia, azuYear)"))
         assertTrue(changed.contains("pool.filter { org.fossify.gallery.azu.AzuSearch.matches(query, it, includeFolder = true) }"))
         assertFalse(changed.contains("mAllMedia.filterIsInstance<Medium>().filter {"))
         // 沒打字也要篩（一般搜尋沒打字是顯示全部）

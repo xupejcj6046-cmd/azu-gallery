@@ -41,10 +41,12 @@ class AzuSearchTimesTest {
     fun item7_searchPage_fixesTimesBeforeFilteringAndGrouping() {
         val search = code("activities/SearchActivity.kt")
         val changed = search.substringAfter("private fun textChanged(").substringBefore("val grouped =")
-        assertTrue(changed.contains("val pool = azuFixTimes(mAllMedia).let {"))
+        // 12/30 審查後補時間搬到 AzuSearchPool（行為測試在 AzuSearchPoolTest），這裡釘住搜尋頁有用它
+        assertTrue(changed.contains("val pool = azuPool.media(mAllMedia, azuYear)"))
         assertFalse(changed.contains("mAllMedia.filterIsInstance<Medium>()"))
-        val fix = search.substringAfter("private fun azuFixTimes(").substringBefore("\n    }\n")
-        assertTrue(fix.contains("if (azuTimesFixedFor !== list) {"))
-        assertTrue(fix.contains("org.fossify.gallery.azu.AzuMediaYear.fixTimes(media, azuTimeOf) { File(it).lastModified() }"))
+        assertTrue(search.contains("private val azuPool = org.fossify.gallery.azu.AzuSearchPool("))
+        assertTrue(search.contains("fileModified = { File(it).lastModified() },"))
+        val pool = File(main, "kotlin/org/fossify/gallery/azu/AzuSearchPool.kt").readText().replace("\r\n", "\n")
+        assertTrue(pool.contains("val changed = AzuMediaYear.fixTimes(media, { m -> AzuMediaYear.timeOf(m.path, m.taken, m.modified, takens, file) }, file)"))
     }
 }

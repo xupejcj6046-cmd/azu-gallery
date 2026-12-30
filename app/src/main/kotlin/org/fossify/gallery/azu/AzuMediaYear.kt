@@ -68,7 +68,9 @@ object AzuMediaYear {
      * 照拍攝日期分組時標題變成「未知的」，打「2020」也找不到。搜尋前把時間補成真的：
      * 拍攝時間一律照 [timeOf]（跟統計同一套）；修改時間是 0 的才去看檔案。讀不到的維持原樣。
      */
-    fun fixTimes(media: List<Medium>, timeOf: (Medium) -> Long, fileModified: (String) -> Long) {
+    fun fixTimes(media: List<Medium>, timeOf: (Medium) -> Long, fileModified: (String) -> Long): Boolean {
+        // 回傳有沒有改到任何一張（有改到，照日期排的清單就要重排）
+        var changed = false
         media.forEach { m ->
             val taken = timeOf(m)
             val modified = if (m.modified > 0L) m.modified else try {
@@ -76,9 +78,16 @@ object AzuMediaYear {
             } catch (e: Exception) {
                 0L
             }
-            if (taken > 0L) m.taken = taken
-            if (modified > 0L) m.modified = modified
+            if (taken > 0L && taken != m.taken) {
+                m.taken = taken
+                changed = true
+            }
+            if (modified > 0L && modified != m.modified) {
+                m.modified = modified
+                changed = true
+            }
         }
+        return changed
     }
 
     /** 只留那一年拍的（不看檔名、資料夾名稱） */

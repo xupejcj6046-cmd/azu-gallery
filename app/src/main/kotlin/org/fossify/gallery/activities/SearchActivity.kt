@@ -47,22 +47,14 @@ class SearchActivity : SimpleActivity(), MediaOperationsListener {
     // Azu 相簿：0＝一般搜尋；不是 0＝只在這一年拍的照片裡找（打字的話再從裡面篩）
     private var azuYear = 0
 
-    // Azu 相簿：「這張算哪一年」，跟統計頁同一套（AzuMediaYear）；第一次用到才查媒體庫（在背景執行緒）
-    private val azuTimeOf by lazy { org.fossify.gallery.azu.AzuMediaYear.resolver(applicationContext) }
-
-    // Azu 相簿 12/30 走查第 7 項：哪一份清單的時間已經補過（清單換了就再補一次）
-    private val azuTimesLock = Any()
-    private var azuTimesFixedFor: Any? = null
-
-    /** 資料庫裡因為資料夾排序設定存成 0 的拍攝、修改時間補成真的（分組標題、日期搜尋才對）；在背景執行緒叫 */
-    private fun azuFixTimes(list: ArrayList<ThumbnailItem>): List<Medium> = synchronized(azuTimesLock) {
-        val media = list.filterIsInstance<Medium>()
-        if (azuTimesFixedFor !== list) {
-            org.fossify.gallery.azu.AzuMediaYear.fixTimes(media, azuTimeOf) { File(it).lastModified() }
-            azuTimesFixedFor = list
-        }
-        media
-    }
+    // Azu 相簿 12/30 走查第 7 項、審查（Codex 5）：要搜的那一份照片。
+    // 「這張算哪一年」跟統計頁同一套（AzuMediaYear）；資料庫裡是 0 的時間補成真的，補完照「全部照片」的排序重排。都在背景執行緒做
+    private val azuPool = org.fossify.gallery.azu.AzuSearchPool(
+        dateTakens = { MediaFetcher(applicationContext).getDateTakens() },
+        fileModified = { File(it).lastModified() },
+        sorting = { config.getFolderSorting(SHOW_ALL) },
+        sort = { media, sorting -> MediaFetcher(applicationContext).sortMedia(media, sorting) },
+    )
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -143,9 +135,7 @@ class SearchActivity : SimpleActivity(), MediaOperationsListener {
                 // Azu 相簿：多個關鍵字、資料夾名稱、日期、類型都可以搜（AzuSearch）
                 val query = org.fossify.gallery.azu.AzuSearch.parse(applicationContext, text)
                 // 從統計頁點年份進來：先只留那一年拍的，打的字再從裡面找
-                val pool = azuFixTimes(mAllMedia).let {
-                    if (azuYear > 0) org.fossify.gallery.azu.AzuMediaYear.inYear(it, azuYear, azuTimeOf) else it
-                }
+                val pool = azuPool.media(mAllMedia, azuYear)
                 // 排序：檔名開頭的最前面，再來是圖上的字佔比較多的（AzuSearch.rank）
                 val filtered = ArrayList(
                     org.fossify.gallery.azu.AzuSearch.rank(
